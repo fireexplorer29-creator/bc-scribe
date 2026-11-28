@@ -56,6 +56,7 @@ post = a private draft for review · auto = a draft that may auto-post when AUTO
 - crash_law_only: skip      (unless the road is blocked or closed for a while)
 - rescue: post
 - missing_search: post
+- landing_zone: post        (a fire department paged for a helicopter landing zone with no matching incident)
 - fight_disturbance: post
 - burglary_breakin: post
 - robbery: post
