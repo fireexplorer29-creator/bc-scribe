@@ -1,5 +1,31 @@
-# Railroad profile (planned)
+# Railroad profile
 
-Summaries of trains departing, arriving and passing through from railroad radio channels: defect detector
-readouts, track authority traffic and crew calls turned into digests. Not built yet; the public-safety
-profile is the working example of how a profile is laid out.
+Turns railroad radio channels into a private log for the owner: one tracking record per train (symbol, locomotives, loads/empties, tonnage, length, work enroute, destination, detector passings), a living **terminal digest** draft per yard per day (departures, arrivals, crew changes, problems), and a separate **problem draft** for each enroute problem (emergency brake applications, detector defects, crossing incidents, trespassers, track problems, derailments). Nothing is published.
+
+- `RULES.md`: what the agent does.
+- `templates/`: copy to `local/` when you set up: `LOCALRULES.md`, `channels.csv`, `subdivisions.csv`, `terminals.csv`, `places.csv`, `symbols.md`, `codes.md`.
+
+## Worker settings for a railroad instance
+The Worker is the same for every profile; these settings make it fit railroad traffic:
+
+| Setting | Value | Why |
+|---|---|---|
+| `CONTEXT` | `always` | keep all radio traffic, not just traffic after an alert |
+| `POLL_KEYWORDS` | `emergency,in emergency,undesired emergency,dragging equipment,hot box,hotbox,hot wheel,defect,derail,derailment,derailed,broken rail,pulled apart,trespasser,struck,blocked crossing,washout` | these lines become alerts (problems wake the main task) |
+| `ALERT_URGENT_WORDS` and `CONTEXT_URGENT_WORDS` | the regex below | replace the public-safety urgent lists |
+| `CONTEXT_MIN_WORDS` | `4` | rail calls are short |
+| `CONTEXT_FIRE_EVERY_MINUTES` | `15` | routine traffic wakes the agent at most this often |
+| `MAX_CHARS` | `600` | detector readouts are long; the default 280 cuts alerts short |
+| `STALE_DRAFT_HOURS` | `48` | yesterday's digest stays on the review page |
+| `WEATHER` | `off` | no NWS checks |
+| `POLL_TALKGROUPS`, `CONTEXT_TALKGROUPS` | empty | the TLR user behind `TLR_API_KEY` should see only the railroad channels |
+
+Urgent words regex (the same value for both):
+```
+\b(EMERGENCY|DERAIL\w*|DRAGGING EQUIPMENT|HOT ?BOX|DEFECT|STRUCK|TRESPASSER|BROKEN RAIL|WASHOUT|PULLED APART)\b
+```
+
+"defect" (singular) is deliberate: matching is whole-word, so "no defects" detector readouts are not alerts.
+
+## Channel IDs
+Give each railroad channel a TLR talkgroup ID equal to its AAR channel number (AAR096 = 96) if you can. The rules match by system and talkgroup ID first, so you can rename labels in TLR without breaking the key.
