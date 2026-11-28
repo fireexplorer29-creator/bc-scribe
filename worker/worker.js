@@ -73,7 +73,7 @@
  *                       CONTEXT_URGENT=off disables.
  *   HOT_MINUTES         After any draft/post change, use the _HOT timings for this long. Default 60.
  *   CONTEXT_EVERY_MINUTES_HOT (2), CONTEXT_FIRE_EVERY_MINUTES_HOT (3)
- *   ACTIVE_FIRE_EVERY_MINUTES  While an incident is ongoing, context wakes at most this far apart. Default 5.
+ *   ACTIVE_FIRE_EVERY_MINUTES  While an incident is ongoing, context wakes at most this far apart. Default 2 (also the radio batch interval while an incident is ongoing).
  *   ACTIVE_IDLE_MINUTES An ongoing incident stops speeding things up after this long unchanged. Default 90.
  *   --- Weather (NWS watches/warnings) ---
  *   WEATHER             "off" to stop checking. Default on.
@@ -410,7 +410,7 @@ function alertUrgentGap(env) {
   return Math.min(Number(env.ALERT_URGENT_FIRE_MINUTES ?? 3), Number(env.WAKE_EVERY_MINUTES ?? 3));
 }
 
-const URGENT_CONTEXT = /\b(SHOTS? FIRED|SHOOTING|SHOT AT|BEEN SHOT|STABB(ED|ING)|WORKING FIRE|FULLY INVOLVED|FIRE SHOWING|FLAMES SHOWING|ENTRAP(PED|MENT)|PINNED|EJECTED|ROLLOVER|ROLLED OVER|HEAD ON|PURSUIT|IN THE WATER|OFFICER DOWN)\b/i;
+const URGENT_CONTEXT = /\b(SHOTS? FIRED|SHOOTING|SHOT AT|BEEN SHOT|STABB(ED|ING)|WORKING FIRE|FULLY INVOLVED|FIRE SHOWING|FLAMES SHOWING|ENTRAP(PED|MENT)|PINNED|EJECTED|ROLLOVER|ROLLED OVER|HEAD ON|PURSUIT|IN THE WATER|OFFICER DOWN|(?:HAVE|HAS BEEN|BEEN|WE|THEY|THEYVE|WEVE) (?:LOCATED|FOUND) (?:HIM|HER|THE (?:MISSING|SUBJECT|JUVENILE|CHILD|MALE|FEMALE|GENTLEMAN|LADY|MAN|WOMAN|HUNTER))|MISSING (?:PERSON|SUBJECT|JUVENILE|CHILD|MALE|FEMALE) (?:HAS BEEN |WAS |IS )?(?:LOCATED|FOUND))\b/i;
 
 // Atomic wake lock. With the WAKELOCK D1 binding, one conditional UPDATE decides which invocation
 // may wake Claude, so concurrent invocations in different locations can't both fire. Without it,
@@ -722,7 +722,7 @@ async function ctxTiming(env) {
   let every = Math.max(1, Number(hot ? env.CONTEXT_EVERY_MINUTES_HOT ?? 2 : env.CONTEXT_EVERY_MINUTES || 5));
   let fireGap = Number(hot ? env.CONTEXT_FIRE_EVERY_MINUTES_HOT ?? 3 : env.CONTEXT_FIRE_EVERY_MINUTES || 30);
   if (active) {
-    const cap = Number(env.ACTIVE_FIRE_EVERY_MINUTES ?? 5);
+    const cap = Number(env.ACTIVE_FIRE_EVERY_MINUTES ?? 2);
     fireGap = Math.min(fireGap, cap);
     every = Math.min(every, cap);
   }
@@ -907,7 +907,7 @@ async function handleStatus(request, url, env, ctx) {
     DISCORD_DRAFTS: env.DISCORD_WEBHOOK_DRAFTS ? "set" : "default",
     DISCORD_POSTS: env.DISCORD_WEBHOOK_POSTS ? "set" : "default",
     DISCORD_LOG: env.DISCORD_WEBHOOK_LOG ? "set" : "default",
-    ACTIVE_INCIDENT: env.SEEN ? (Date.now() - Number((await env.SEEN.get("ctx:active")) || 0) < 300000 ? "yes (wakes every " + (env.ACTIVE_FIRE_EVERY_MINUTES ?? 5) + " min or faster)" : "no") : "n/a",
+    ACTIVE_INCIDENT: env.SEEN ? (Date.now() - Number((await env.SEEN.get("ctx:active")) || 0) < 300000 ? "yes (wakes every " + (env.ACTIVE_FIRE_EVERY_MINUTES ?? 2) + " min or faster)" : "no") : "n/a",
   };
 
   // Facebook
