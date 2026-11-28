@@ -234,7 +234,7 @@ Naming:
 WRITING THE POST
 THE SHAPE OF EVERY POST (the owner's expectation; nothing else gets a line):
 1. SUMMARY: the dispatch plus everything callers and dispatch add before anyone arrives.
-2. FIRST UPDATE: the first unit on scene together with its size-up (what it found).
+2. FIRST UPDATE: the first unit on scene together with its size-up (what it found). AN ARRIVAL ALONE IS NEVER AN UPDATE: "on scene", "on location", "arriving" or "out with" with nothing about what they found gets no line at all, not even "The first unit is on scene." Put it in the tracking record only, and write the first update when the size-up comes ("UPDATE 1:49 PM: The first unit on scene reports smoke showing from a single-story home."), timed at the size-up. If no size-up is ever heard, the next significant update (more help called, under control, cleared) is the first update.
 3. SIGNIFICANT UPDATES ONLY: a change in status or severity, more help called and why, injuries or none, entrapment or extrication, fire under control or out, roads closed or reopened, patients transported.
 4. CLEARED (ENDINGS AND CLEARING): when the radio gives it, a last line with the time ("UPDATE 4:35 PM: Crews have cleared the scene.") and the summary switched to past tense. If no clearing is heard, the timeout closes it silently.
 
