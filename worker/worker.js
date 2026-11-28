@@ -54,6 +54,8 @@
  *                       shooting... see URGENT_ALERT) wake Claude within this long instead. Default 3.
  *                       ALERT_URGENT=off disables; ALERT_URGENT_WORDS (regex) replaces the word list.
  *   MAX_RUN_MINUTES     A run counts as in progress until its run log arrives, or this long. Default 15.
+ *   RUN_MAX_ITEMS       Most alerts plus radio batches one run takes (urgent first). Work still waiting
+ *                       when its run log arrives starts the next run at once. Default 15.
  *   --- Backup transcript poller (catches alerts the webhook missed) ---
  *   POLL                "on" to enable (runs with the cron trigger "* * * * *").
  *   TLR_HOST            Your ThinLine address, e.g. https://scanner.example.com
@@ -1279,7 +1281,7 @@ const MCP_TOOLS = [
   {
     name: "get_work",
     description: "Everything a run needs to start: new alerts and new radio-traffic batches (oldest first), items another run has claimed, open incidents with their tracking notes, the latest weather levels, the storm tracker and the last run log. Read-only.",
-    inputSchema: { type: "object", properties: { max_items: { type: "integer", description: "Most alerts plus batches to return (default 40)." } } },
+    inputSchema: { type: "object", properties: { max_items: { type: "integer", description: "Most alerts plus batches to return (default RUN_MAX_ITEMS, 15). Urgent items come first." } } },
   },
   {
     name: "claim",
@@ -1394,9 +1396,13 @@ async function mcpTool(name, a, env) {
   const now = Date.now();
   const STALE = 15 * 60000;
   if (name === "get_work") {
-    const max = Math.min(Math.max(Number(a.max_items) || 40, 1), 100);
+    // SHORT RUNS: a run takes at most RUN_MAX_ITEMS items (default 15), urgent ones (incident keywords,
+    // found/located) first, then oldest first. When more are waiting, the run finishes and its run log
+    // starts the next run at once, so traffic that arrives during a busy run is never stuck behind it.
+    const max = Math.min(Math.max(Number(a.max_items) || Number(env.RUN_MAX_ITEMS || 15), 1), 100);
     const fresh = await db.prepare(`SELECT id, kind, created_at, urgent, body FROM items WHERE status = 'new' OR (status = 'claimed' AND claimed_at < ?1)
-      ORDER BY id LIMIT ?2`).bind(now - STALE, max).all();
+      ORDER BY COALESCE(urgent, 0) DESC, id LIMIT ?2`).bind(now - STALE, max).all();
+    if (fresh.results) fresh.results.sort((x, y) => x.id - y.id); // hand them over in time order
     const held = await db.prepare("SELECT id, kind, claimed_by, claimed_at FROM items WHERE status = 'claimed' AND claimed_at >= ?1 ORDER BY id").bind(now - STALE).all();
     const inc = await db.prepare("SELECT id, title, post_ref, track, created_at, updated_at FROM incidents WHERE status = 'open' ORDER BY id").all();
     const wx = await noteGet(env, "weather");
@@ -1480,7 +1486,16 @@ async function mcpTool(name, a, env) {
     // SINGLE FLIGHT: the woken task's own run log ends its run.
     if (env.SEEN) {
       const runKind = (await env.SEEN.get("run:kind")) || run;
-      if (runKind === run) await env.SEEN.put("run:done", String(now), { expirationTtl: 86400 });
+      if (runKind === run) {
+        await env.SEEN.put("run:done", String(now), { expirationTtl: 86400 });
+        // SHORT RUNS: work still waiting (the run hit RUN_MAX_ITEMS, or traffic came in while it ran)
+        // starts the next full run right away instead of waiting for the usual wake gap.
+        const waiting = await db.prepare("SELECT COUNT(*) AS n FROM items WHERE status = 'new'").first();
+        if (waiting && Number(waiting.n) > 0 && !/ESCALATE:/.test(body)) {
+          await env.SEEN.put("wake:pending", JSON.stringify({ reason: `${waiting.n} item(s) waiting after the last run`, gapMin: 0, light: false }));
+          await flushPendingWake(env).catch((e) => console.log("wake: next run not started yet", String(e)));
+        }
+      }
     }
     return { id: r.id, saved: true };
   }
