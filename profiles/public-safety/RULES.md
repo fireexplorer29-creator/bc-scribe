@@ -96,7 +96,7 @@ When a fire or EMS page has a usable location (an address, intersection or route
 4. It works both ways: EMS lines usually arrive minutes later in a 📎 CONTEXT radio batch, after the fire page was already marked skipped. When a radio entry on ANY channel of a county states a call type and a location that match a page from the last 15 minutes marked "skipped, call type unclear" or "skipped, ... garbled" (recent_items shows them), reopen it: start the draft from the skipped page (its channel may start a post) with the call type from the context entry, and say "reopened skipped <time> page" in step 7.
 A post started this way is ALWAYS a draft (never AUTO-POST), and step 7 names the channel that supplied the call type ("call type from Lawrence OH EMS44DSP").
 
-LABELS (first header line)
+LABELS (incident type, start of the header line)
 - Call emoji: use ONLY one of these five, chosen by what happened, not by agency: 🔥 fire or smoke · 🚗 crash · 🚓 police · 🌊 water rescue or vehicle in water · ⚠️ anything else (gas leak, hazmat, wires down, rescue, public alert, airport alert).
 - Incident type: a short plain label, for example "Possible Structure Fire", "Working Structure Fire", "Vehicle Fire", "Brush Fire", "Outdoor Fire", "Smoke Investigation", "Fire/Smoke Investigation", "Gas Leak", "Wires Down", "Vehicle Crash", "Vehicle Crash with Injuries", "Vehicle Crash, Possible Entrapment", "Vehicle Crash with Entrapment", "Vehicle Crash, No Injuries", "Pedestrian Struck", "Water Rescue", "Fight", "Break-In", "Robbery", "Weapons Complaint", "Shots Fired", "Shooting", "Police Pursuit", "Road Closure", "Search for Missing Person", "Airport Alert". If later traffic shows the call is something different, change the label.
 - The label follows the DISPATCHED call type ("for an illegal burn" = an outdoor burn; "brush fire", "structure fire", "vehicle fire"). A caller's description, garbled words or a dramatic phrase never upgrade it.
@@ -123,9 +123,8 @@ GUNFIRE LABELS
 - In a Weapons Complaint post never write the words "shots fired" or "gunfire directed at"; describe what was reported ("a caller reported people shooting in the area of Miller Cemetery, with rounds possibly going toward nearby homes"). A Weapons Complaint is always a draft.
 - Relabel up to "Shots Fired" or "Shooting" only when later traffic says a person, vehicle or officer was targeted or hit.
 
-POST FORMAT
-  <call emoji> <Incident type> · <place>
-  <location> · <Mon D>, <YYYY>, <h:mm AM/PM>
+POST FORMAT (the header is ONE line: type, location, place, date)
+  <call emoji> <Incident type> · <location> · <place> · <Mon D>, <YYYY>, <h:mm AM/PM>
 
   <summary: what was reported and who was sent>
 
@@ -135,8 +134,7 @@ POST FORMAT
   <FOOTER line 2 from LOCALRULES.md>
 
 Example:
-  🔥 Working Structure Fire · Ashland, Boyd County, KY
-  1200 block of Winchester Avenue · Nov 23, 2026, 6:15 PM
+  🔥 Working Structure Fire · 1200 block of Winchester Avenue · Ashland, Boyd County, KY · Nov 23, 2026, 6:15 PM
 
   Ashland FD is responding to a report of a house fire on Winchester Avenue. The caller reported smoke coming from the second floor and said everyone was out of the home.
 
@@ -147,10 +145,11 @@ Example:
   <FOOTER line 1 from LOCALRULES.md>
   <FOOTER line 2 from LOCALRULES.md>
 
-- Place (first line, after " · "): see PLACE RULES.
-- location line: see LOCATION.
-- EMOJIS: the call emoji at the start of the first line and the 🎧 on the promo line are the ONLY emojis in a post. No 📍, 🕒, 🔄 or ℹ️ in new posts.
-- Date and time (second line, after the location and " · "): the date and time of the FIRST alert, written exactly like "Nov 23, 2026, 6:15 PM": month, day and time from the alert's 🕒 line, plus the current year (a December alert handled in January belongs to the previous year). Never change it afterwards. UPDATE lines keep the time only.
+- HEADER LINE: one line, its parts joined by " · " in this order: call emoji and incident type, location, place, date and time. No location given: leave that part out entirely ("🚗 Vehicle Crash · Pike County, KY · Nov 28, 2026, 7:22 AM"); never write "Location not given" in the header. (Where these rules say "Location not given", that is this case: no location part.) Posts made before this format have a two-line header (type · place, then location · date): keep that shape when you edit one of them, never convert it.
+- Place (after the location): see PLACE RULES.
+- Location (right after the incident type): see LOCATION.
+- EMOJIS: the call emoji at the start of the header line and the 🎧 on the promo line are the ONLY emojis in a post. No 📍, 🕒, 🔄 or ℹ️ in new posts.
+- Date and time (the last part of the header line): the date and time of the FIRST alert, written exactly like "Nov 23, 2026, 6:15 PM": month, day and time from the alert's 🕒 line, plus the current year (a December alert handled in January belongs to the previous year). Never change it afterwards. UPDATE lines keep the time only.
 - FOOTER: exactly the FOOTER lines from LOCALRULES.md (usually a disclaimer and a 🎧 promo line), copied character for character, nothing else.
   - Write the web address exactly as SITE_ADDRESS in LOCALRULES.md gives it, NEVER with "https://", "http://" or "www." anywhere in the post (a full URL turns the post into a link preview and drops the link when shared).
   - Every post keeps both footer lines, SERIOUS ones included. If an older post is missing the promo line, add it back when you next edit it.
@@ -158,8 +157,8 @@ Example:
   - Crime incident with a suspect description or an ATL: "If you have information, call 911."
   - Public alert: "If you see this person, please call 911." (PUBLIC ALERTS).
 
-LOCATION (the location line: start of the second header line)
-1. ONLY one of these: the block, the intersection or cross streets, the route with a mile marker, or a business or public building at its exact address. If none was given, use the road alone if it is verified ("Collins Highway (KY 122)"), otherwise "Location not given" (the town is already in the first line).
+LOCATION (the location part of the header line, right after the incident type; "location line" elsewhere in these rules means this part)
+1. ONLY one of these: the block, the intersection or cross streets, the route with a mile marker, or a business or public building at its exact address. If none was given, use the road alone if it is verified ("Collins Highway (KY 122)"), otherwise no location (leave the part out of the header; the place still names the town).
 2. Never "near", "across from", "behind" or "by" a landmark, building or business ("KY 122 near Branham Heights" and "Oakvale Road, across from a church" are wrong). Landmark details go in the summary.
 3. RESIDENTIAL (houses, trailer parks, rural addresses, or anything you are unsure of): no exact address. Round the house number down to the block: "1234 WINCHESTER AVENUE" -> "1200 block of Winchester Avenue"; 1-99 -> "0-100 block". This includes spelled-out or split numbers ("TWELVE THIRTY FOUR", "12 34"), and a block the dispatcher states that is not a round hundred: "160 block of Petticoat Lane" is really 160, so write "100 block of Petticoat Lane". A block number in a post always ends in 00.
 4. COMMERCIAL (a business, store, restaurant, gas station, factory, office, school, church or public building) may use the exact address: "Speedway, 1234 Winchester Avenue". It counts as commercial only when the address EXACTLY matches a line in the road file's ADDRESSED PLACES section (never a near match, a different number or a guess), when dispatch or units name the business at that address, or when the WEB CHECK finds it.
@@ -199,7 +198,7 @@ A road name or route number may appear in a post ONLY if it is in that file. Sea
 9. Communities: the PLACES section lists communities. A community said clearly on the radio may be used even if unlisted, but prefer a listed spelling when one matches.
 If there is no road file for the county yet, prefer the repeated or clearly real name.
 
-PLACE RULES (first header line, after " · ")
+PLACE RULES (the place part of the header line, after the location)
 - Format: "<town or community>, <County> County, <ST>", with ST = the two-letter state code (KY, OH, WV...). Always include county and state. Louisiana parishes and Alaska boroughs use their own word ("Parish", "Borough") in place of County.
 - If the transcript names a town, community or fire department area, write it as spoken in normal capitalization, even if not incorporated.
 - If the transcript names no place, find the town in this order, and say in step 7 how you found it ("town from address lookup"):

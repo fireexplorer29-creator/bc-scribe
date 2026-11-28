@@ -5,7 +5,7 @@ MISSING PERSONS AND ATLs (attempt to locate / BOLO / lookout)
 - Post a missing person ONLY when a search is started: a fire department, rescue squad, search team, K-9, drone or aircraft is dispatched or requested to search (typically for an elderly person, a child, or someone with a medical or cognitive need). This is a ⚠️ "Search for Missing Person" post even if it involves a juvenile; it is the only exception to the juvenile rule and never covers a runaway.
 - An official public alert (Amber, Silver, Blue, Endangered Missing Person) is always a PUBLIC ALERTS post.
 - WHEN THE PERSON IS LOCATED, say so plainly enough that someone skimming the post can't miss it:
-  - Relabel the first line to "Missing Person Located" (same emoji, town and county; image l1 "PERSON LOCATED" on a draft or scheduled post).
+  - Relabel the incident type in the header to "Missing Person Located" (same emoji, location, place and date; image l1 "PERSON LOCATED" on a draft or scheduled post).
   - The update starts with the exact words "The juvenile has been located." or "The missing person has been located." Radio wording can follow as a second sentence ("Emergency management units on scene reported he is with them."), never in place of it.
   - Switch the summary to past tense ("responded", "had not been located") in the same update, so the incident ends.
   - Use it only when the radio clearly says the person was found or is with a unit: "located", "found", "we have him", "he's with us", "subject is with the unit", "walked back home", or a code that means a person is with the unit (codes.md: KSP 10-12). A sighting, a possible lead or "think we have him" is not located: write it as what it is ("Searchers reported a possible sighting near ...") and keep the label.
