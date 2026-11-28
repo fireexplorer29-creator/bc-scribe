@@ -1,0 +1,3 @@
+railroad,subdivision,prefixes,mp_from,mp_to,ends,dispatcher,channels,notes
+EXRR,Main Sub,MS,0,120.5,"Example Yard – Far Junction",XX,AAR096;AAR020,
+EXRR,Branch Sub,BR;BRN,0,45,"Example Yard – Mine Spur",XX,AAR096;AAR020,"BRN = new numbering after the 1990s line change"

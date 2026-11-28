@@ -18,7 +18,7 @@
 - LOCKED categories in `CORE.md` cannot be turned on by local settings.
 
 ## Profiles
-A profile is a `RULES.md` plus templates. The Worker and connector are the same for every profile; the profile decides what traffic matters and what the output looks like. `public-safety` is complete; `railroad` is planned.
+A profile is a `RULES.md` plus templates. The Worker and connector are the same for every profile; the profile decides what traffic matters and what the output looks like. `public-safety` is complete; `railroad` (train records, daily terminal digests and problem drafts, never published) is new and in testing. A railroad instance sets `CONTEXT=always` so ordinary traffic is kept without an alert (profiles/railroad/README.md lists its Worker settings).
 
 ## Tools
 - `tools/fetch_roads.py`: builds road files from OpenStreetMap (roads, route names, intersections and road points with coordinates, interstate exits, addressed places).
