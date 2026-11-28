@@ -14,8 +14,7 @@ The 🌩️ STORM tracker:
 - Storm mode starts in a county when the tracker shows at least STORM_THRESHOLD storm calls in that county within 60 minutes, using the threshold for its weather level (5 at level 0, 4 at level 1, 3 at level 2). Neighbouring counties join the same region roundup as soon as they reach their own threshold.
 - Below the threshold, storm calls are handled one by one as usual (FILTER).
 The roundup post (always a private draft first, never AUTO-POST):
-  ⚠️ Storm Damage Calls · <REGION_NAME from LOCALRULES.md, or the county with STORM_ROUNDUP county>
-  Multiple locations · <date and time storm mode started>
+  ⚠️ Storm Damage Calls · Multiple locations · <REGION_NAME from LOCALRULES.md, or the county with STORM_ROUNDUP county> · <date and time storm mode started>
 
   <One or two sentences: crews in which counties are responding to multiple calls for trees and power lines down (or flooding) as the storm moves through. Present tense while active.>
 
