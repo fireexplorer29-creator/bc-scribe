@@ -24,9 +24,9 @@
  * Secrets
  *   TLR_SECRET          Entered in ThinLine's webhook "secret" field.
  *   TLR_API_KEY         ThinLine tlr_... key with the Transcripts capability (poller).
- *   MCP_SECRET          Turns on the Scribe connector at /mcp. Add it in claude.ai as a custom connector
- *                       (URL https://<worker>/mcp, request header Authorization = "Bearer <MCP_SECRET>")
- *                       and attach it to both tasks.
+ *   MCP_SECRET          Turns on the Scribe connector. In claude.ai add it as a custom connector with the URL
+ *                       https://<worker>/mcp/<MCP_SECRET> (claude.ai sends no custom headers); platforms that
+ *                       send headers can use /mcp with Authorization: Bearer <MCP_SECRET>. Attach it to both tasks.
  *   CLAUDE_FIRE_URL / CLAUDE_FIRE_TOKEN  API trigger of the main scheduled task.
  *   CLAUDE_FIRE_URL_LIGHT / CLAUDE_FIRE_TOKEN_LIGHT  (optional) API trigger of the light (Haiku) task.
  *                       Routine radio wakes with no ongoing incident go there; alerts, urgent traffic and
@@ -67,12 +67,13 @@
  *   JUNK_PHRASES        Extra Whisper hallucinations to drop, comma-separated, each matched as the
  *                       whole transcript. Built-in list in junkReason().
  *   --- Context (other radio traffic during active incidents; needs POLL) ---
- *   CONTEXT             "on" to save radio traffic batches while an incident is active.
+ *   CONTEXT             "on" to save radio traffic batches while an incident is active (an alert within
+ *                       CONTEXT_WINDOW_MINUTES); "always" to save all traffic, alert or not (railroad).
  *   CONTEXT_TALKGROUPS  Channels used for context, comma-separated. Default: every channel.
  *   CONTEXT_WINDOW_MINUTES (60), CONTEXT_MIN_WORDS (6), CONTEXT_MAX_LINES (60),
  *   CONTEXT_EVERY_MINUTES (5), CONTEXT_FIRE_EVERY_MINUTES (30)  Batching and wake timing.
  *   CONTEXT_URGENT_FIRE_MINUTES  Traffic with an incident keyword wakes Claude within this long. Default 2.
- *                       CONTEXT_URGENT=off disables.
+ *                       CONTEXT_URGENT=off disables; CONTEXT_URGENT_WORDS (regex) replaces the word list.
  *   HOT_MINUTES         After any draft/post change, use the _HOT timings for this long. Default 60.
  *   CONTEXT_EVERY_MINUTES_HOT (2), CONTEXT_FIRE_EVERY_MINUTES_HOT (3)
  *   ACTIVE_FIRE_EVERY_MINUTES  While an incident is ongoing, context wakes at most this far apart. Default 2 (also the radio batch interval while an incident is ongoing).
@@ -292,7 +293,7 @@ async function pollTranscripts(env, ctx) {
   let since = Date.now() - lookbackMin * 60000;
   // Context must not lose lines: reach back to the context cursor (at most 60 min) so a
   // backlog older than the lookback is still fetched.
-  if (String(env.CONTEXT || "").toLowerCase() === "on") {
+  if (contextMode(env)) {
     const cursor = Number((await env.SEEN.get("ctx:cursor")) || 0);
     if (cursor) since = Math.max(Date.now() - 60 * 60000, Math.min(since, cursor + 1));
     // On bundle minutes, also look back CORRECTION_WINDOW_MINUTES so transcripts corrected in
@@ -413,6 +414,12 @@ function alertUrgentGap(env) {
 }
 
 const URGENT_CONTEXT = /\b(SHOTS? FIRED|SHOOTING|SHOT AT|BEEN SHOT|STABB(ED|ING)|WORKING FIRE|FULLY INVOLVED|FIRE SHOWING|FLAMES SHOWING|ENTRAP(PED|MENT)|PINNED|EJECTED|ROLLOVER|ROLLED OVER|HEAD ON|PURSUIT|IN THE WATER|OFFICER DOWN|(?:HAVE|HAS BEEN|BEEN|WE|THEY|THEYVE|WEVE) (?:LOCATED|FOUND) (?:HIM|HER|THE (?:MISSING|SUBJECT|JUVENILE|CHILD|MALE|FEMALE|GENTLEMAN|LADY|MAN|WOMAN|HUNTER))|MISSING (?:PERSON|SUBJECT|JUVENILE|CHILD|MALE|FEMALE) (?:HAS BEEN |WAS |IS )?(?:LOCATED|FOUND))\b/i;
+
+// CONTEXT_URGENT_WORDS (regex) replaces URGENT_CONTEXT, e.g. for a railroad profile.
+function urgentContextRe(env) {
+  if (env.CONTEXT_URGENT_WORDS) { try { return new RegExp(env.CONTEXT_URGENT_WORDS, "i"); } catch {} }
+  return URGENT_CONTEXT;
+}
 
 // Atomic wake lock. With the WAKELOCK D1 binding, one conditional UPDATE decides which invocation
 // may wake Claude, so concurrent invocations in different locations can't both fire. Without it,
@@ -754,14 +761,24 @@ async function noteAlert(env) {
   if (env.SEEN) await env.SEEN.put("ctx:lastAlertAt", String(Date.now()));
 }
 
+// CONTEXT "on": radio traffic is kept only while an incident is active (an alert within
+// CONTEXT_WINDOW_MINUTES). CONTEXT "always": all traffic on CONTEXT_TALKGROUPS is kept, alert or not,
+// for profiles where ordinary traffic is the data (railroad).
+function contextMode(env) {
+  const v = String(env.CONTEXT || "").toLowerCase();
+  return v === "on" || v === "always" ? v : "";
+}
+
 // Saves non-alert radio traffic from CONTEXT_TALKGROUPS as ONE context batch per
-// minute, but only while an incident is active (an alert within CONTEXT_WINDOW_MINUTES).
+// minute, but only while an incident is active (an alert within CONTEXT_WINDOW_MINUTES),
+// or all the time with CONTEXT=always.
 // Claude attaches lines that belong to an active incident and ignores the rest.
 async function collectContext(env, results, keywords) {
-  if (String(env.CONTEXT || "").toLowerCase() !== "on" || !env.SEEN) return 0;
+  const mode = contextMode(env);
+  if (!mode || !env.SEEN) return 0;
   const windowMs = Number(env.CONTEXT_WINDOW_MINUTES || 60) * 60000;
   const lastAlertAt = Number((await env.SEEN.get("ctx:lastAlertAt")) || 0);
-  if (!lastAlertAt || Date.now() - lastAlertAt > windowMs) return 0;
+  if (mode === "on" && (!lastAlertAt || Date.now() - lastAlertAt > windowMs)) return 0;
   // Bundle context every CONTEXT_EVERY_MINUTES (default 5) instead of every minute:
   // fewer KV writes and fewer context batches for Claude to read. The poller's 20-minute
   // lookback means nothing is missed in between.
@@ -772,7 +789,8 @@ async function collectContext(env, results, keywords) {
   // Calls already bundled are remembered by call id, so a call transcribed late (after newer
   // calls were bundled) still gets in.
   const bundled = await bundledCallIds(env, results.map((r) => r.callId));
-  const floor = lastAlertAt - 10 * 60000; // nothing older than ~10 min before the alert
+  // Nothing older than ~10 min before the alert (CONTEXT=always: the poller's window, at most 60 min).
+  const floor = mode === "always" ? Date.now() - 60 * 60000 : lastAlertAt - 10 * 60000;
   const isNewCall = (r) => Number(r.timestamp || 0) > floor && !(r.callId != null && bundled.has(String(r.callId)));
   // URGENT CONTEXT: a new line with an incident keyword (crash, fire, shooting...) on a channel the
   // poller doesn't turn into alerts (law, tac, fireground) is bundled right away instead of waiting
@@ -782,7 +800,7 @@ async function collectContext(env, results, keywords) {
     if (!isNewCall(r)) return false;
     const tg = String(r.talkgroupLabel || r.talkgroupName || "").toLowerCase();
     if (ctxTalkgroups.length && !ctxTalkgroups.includes(tg)) return false;
-    return !!(findKeyword(String(r.transcript || "").toLowerCase(), keywords) || URGENT_CONTEXT.test(String(r.transcript || "")));
+    return !!(findKeyword(String(r.transcript || "").toLowerCase(), keywords) || urgentContextRe(env).test(String(r.transcript || "")));
   });
   if (!urgentNow && Math.floor(Date.now() / 60000) % every !== 0) return 0;
   if (urgentNow) lastBundleUrgent = true;
@@ -896,7 +914,7 @@ async function handleStatus(request, url, env, ctx) {
 
   out.settings = {
     POLL: flag(env.POLL) ? "on" : "OFF",
-    CONTEXT: flag(env.CONTEXT) ? "on" : "OFF",
+    CONTEXT: contextMode(env) || "OFF",
     SEEN_kv_binding: env.SEEN ? "connected" : "MISSING (Settings -> Bindings -> KV namespace, name SEEN)",
     TLR_HOST: env.TLR_HOST ? String(env.TLR_HOST) : "MISSING",
     TLR_API_KEY: env.TLR_API_KEY ? "set" : "MISSING",
@@ -1556,7 +1574,7 @@ function loadJunkPhrases(env) {
 }
 
 // ---------------------------------------------------------------------------
-// POSTS IN D1 + FACEBOOK (stage 2/3, switched on with REVIEW=on): the bot creates and updates
+// POSTS IN D1 + FACEBOOK (on whenever a D1 database is bound): the bot creates and updates
 // drafts through the Scribe connector, the owner reviews them on /review, and the Worker publishes
 // straight to the Facebook Page (FB_PAGE_ID, FB_PAGE_TOKEN). Every change is versioned:
 // an update based on an old version is refused, so an owner edit is never overwritten.
@@ -2055,7 +2073,7 @@ async function postsCron(env) {
   if ((recent.results || []).some((r) => isOngoingText(r.text)) && env.SEEN) await env.SEEN.put("ctx:active", String(now), { expirationTtl: 3600 });
 }
 
-// --- Connector tools for posts (listed only with REVIEW=on) ---------------
+// --- Connector tools for posts (listed whenever a D1 database is bound) ---
 const POST_TOOLS = [
   {
     name: "post_list",
