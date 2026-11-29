@@ -313,7 +313,7 @@ def call_local_function(name: str, arguments: str) -> dict[str, Any]:
 
 def as_dict(item: Any) -> dict[str, Any]:
     if hasattr(item, "model_dump"):
-        return item.model_dump()
+        return item.model_dump(by_alias=True)
     if isinstance(item, dict):
         return item
     return {}
