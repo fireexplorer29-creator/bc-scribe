@@ -308,6 +308,8 @@ async function showFix(id) {
     toast("Latitude and longitude filled; tap Preview map");
   };
   ["#f_lat", "#f_lon", "#f_q"].forEach((id) => $(id).addEventListener("input", (e) => splitLatLon(e.target)));
+  // A new search text replaces the saved point: clear the coordinates so the map is looked up again.
+  $("#f_q").addEventListener("input", () => { if ($("#f_q").value.trim()) { $("#f_lat").value = ""; $("#f_lon").value = ""; } });
   $("#lookup").onclick = async () => {
     const q = $("#f_q").value.trim();
     if (!q) { toast("Type the address in \u201cFind this place\u201d first."); return; }
