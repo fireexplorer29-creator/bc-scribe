@@ -4,6 +4,7 @@ Turns railroad radio channels into a private log for the owner: one tracking rec
 
 - `RULES.md`: what the agent does.
 - `templates/`: copy to `local/` when you set up: `LOCALRULES.md`, `channels.csv`, `subdivisions.csv`, `terminals.csv`, `places.csv`, `symbols.md`, `codes.md`.
+- Symbol lists: save a railfan wiki's symbol page (for example RailroadfanWiki "CSX Train Symbols" or "NS Train Symbols") from your browser, then `py tools\import_symbols.py --railroad CSX --page <saved .htm>` writes `local/symbols/csx.csv`. The bot uses it to confirm garbled symbols and for usual origins and destinations. Keep these lists in your private instance repo: the wiki's content belongs to its authors. Re-run it when the wiki updates.
 
 ## Worker settings for a railroad instance
 The Worker is the same for every profile; these settings make it fit railroad traffic:
