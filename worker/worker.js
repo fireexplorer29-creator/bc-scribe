@@ -73,6 +73,10 @@
  *   CONTEXT_WINDOW_MINUTES (60), CONTEXT_MIN_WORDS (6), CONTEXT_MAX_LINES (60),
  *   CONTEXT_EVERY_MINUTES (5), CONTEXT_FIRE_EVERY_MINUTES (30)  Batching and wake timing.
  *   CONTEXT_URGENT_FIRE_MINUTES  Traffic with an incident keyword wakes Claude within this long. Default 2.
+ *   CONTEXT_FOLLOW_MINUTES  For this long after an alert (default 20), a line that gives an address, a
+ *                       route or a mile marker on the same system (EMS and law pages often carry the
+ *                       address the fire page lacked), or on a state police system, is bundled and
+ *                       wakes Claude like urgent traffic. 0 turns it off.
  *                       CONTEXT_URGENT=off disables; CONTEXT_URGENT_WORDS (regex) replaces the word list.
  *   HOT_MINUTES         After any draft/post change, use the _HOT timings for this long. Default 60.
  *   CONTEXT_EVERY_MINUTES_HOT (2), CONTEXT_FIRE_EVERY_MINUTES_HOT (3)
@@ -237,7 +241,7 @@ async function handleAlert(request, url, env, ctx) {
   }
   if (saved.ok) {
     await markSeen(env, callId, "webhook");
-    await noteAlert(env);
+    await noteAlert(env, meta.systemLabel);
     await rememberSent(env, [{ callId, transcript: alert.transcription, timestamp: alert.timestamp }]).catch(() => {});
   }
 
@@ -375,7 +379,8 @@ async function pollTranscripts(env, ctx) {
     console.log(`poll: saved missed call ${r.callId} on ${tgLabel} (keyword "${hit}")`, out.status);
     if (out.ok) saved++;
   }
-  if (saved) await noteAlert(env);
+  if (saved) for (const sys of new Set(sentNow.map((r) => r.systemLabel).filter(Boolean))) await noteAlert(env, sys);
+  if (saved && !sentNow.some((r) => r.systemLabel)) await noteAlert(env);
 
   if (sentNow.length) await rememberSent(env, sentNow);
 
@@ -757,8 +762,35 @@ function isOngoingText(text) {
   return true;
 }
 
-async function noteAlert(env) {
-  if (env.SEEN) await env.SEEN.put("ctx:lastAlertAt", String(Date.now()));
+async function noteAlert(env, systemLabel) {
+  if (!env.SEEN) return;
+  await env.SEEN.put("ctx:lastAlertAt", String(Date.now()));
+  if (systemLabel) {
+    // Which systems had an alert recently (FOLLOW-UP traffic below), kept for an hour.
+    const m = safeParse((await env.SEEN.get("ctx:alertSys")) || "{}") || {};
+    const now = Date.now();
+    m[String(systemLabel).toLowerCase()] = now;
+    for (const k of Object.keys(m)) if (now - m[k] > 3600000) delete m[k];
+    await env.SEEN.put("ctx:alertSys", JSON.stringify(m));
+  }
+}
+
+// FOLLOW-UP TRAFFIC: the fire page often has only a landmark; the EMS or law page on the same system, or a
+// state police unit, gives the address minutes later. Such a line is bundled and wakes Claude at once.
+const FOLLOW_PLACE = /\b\d{1,6}\s+(?:[A-Z0-9'.-]+\s+){0,4}(?:ROAD|RD|STREET|ST|DRIVE|DR|AVENUE|AVE|LANE|LN|HIGHWAY|HWY|ROUTE|RT|PIKE|BRANCH|HOLLOW|HOLLER|FORK|CREEK|COURT|CT|CIRCLE|WAY|BOULEVARD|BLVD|LOOP|PLACE|TRAIL|RIDGE|BOTTOM|PARKWAY)\b|\b(?:US|KY|WV|OH|VA|STATE ROUTE|STATE HIGHWAY|ROUTE|INTERSTATE|I)[- ]?\d{1,3}\b.{0,40}\b(?:MILE ?MARKER|MM|EXIT|AT|AND|NEAR)\b|\bMILE ?MARKER\s+\d+/i;
+const STATE_POLICE_SYS = /state police|highway patrol|\bksp\b|\bwvsp\b|\bvsp\b|\boshp\b/i;
+async function followUpCheck(env) {
+  const mins = Number(env.CONTEXT_FOLLOW_MINUTES ?? 20);
+  if (!(mins > 0) || !env.SEEN) return () => false;
+  const m = safeParse((await env.SEEN.get("ctx:alertSys")) || "{}") || {};
+  const now = Date.now();
+  const recent = new Set(Object.keys(m).filter((k) => now - m[k] < mins * 60000));
+  if (!recent.size) return () => false;
+  return (r) => {
+    const sys = String(r.systemLabel || "").toLowerCase();
+    if (!recent.has(sys) && !STATE_POLICE_SYS.test(sys)) return false;
+    return FOLLOW_PLACE.test(String(r.transcript || ""));
+  };
 }
 
 // CONTEXT "on": radio traffic is kept only while an incident is active (an alert within
@@ -796,12 +828,20 @@ async function collectContext(env, results, keywords) {
   // poller doesn't turn into alerts (law, tac, fireground) is bundled right away instead of waiting
   // for the next CONTEXT_EVERY_MINUTES tick, and wakes Claude within CONTEXT_URGENT_FIRE_MINUTES.
   lastBundleUrgent = false;
-  const urgentNow = String(env.CONTEXT_URGENT || "on").toLowerCase() !== "off" && results.some((r) => {
-    if (!isNewCall(r)) return false;
-    const tg = String(r.talkgroupLabel || r.talkgroupName || "").toLowerCase();
-    if (ctxTalkgroups.length && !ctxTalkgroups.includes(tg)) return false;
-    return !!(findKeyword(String(r.transcript || "").toLowerCase(), keywords) || urgentContextRe(env).test(String(r.transcript || "")));
-  });
+  const followUp = await followUpCheck(env);
+  let urgentNow = false;
+  if (String(env.CONTEXT_URGENT || "on").toLowerCase() !== "off") {
+    for (const r of results) {
+      if (!isNewCall(r)) continue;
+      const tg = String(r.talkgroupLabel || r.talkgroupName || "").toLowerCase();
+      if (ctxTalkgroups.length && !ctxTalkgroups.includes(tg)) continue;
+      if (junkReason(String(r.transcript || "").trim())) continue;
+      if (!(findKeyword(String(r.transcript || "").toLowerCase(), keywords) || urgentContextRe(env).test(String(r.transcript || "")) || followUp(r))) continue;
+      if (await alreadySeen(env, r.callId)) continue; // already an alert: it will not be in the bundle
+      urgentNow = true;
+      break;
+    }
+  }
   if (!urgentNow && Math.floor(Date.now() / 60000) % every !== 0) return 0;
   if (urgentNow) lastBundleUrgent = true;
 
