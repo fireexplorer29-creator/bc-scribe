@@ -356,6 +356,14 @@ Use match_brazoria_road only when road matching is needed and the rules call
 for it. The road matcher accepts transcript lines as input and the runner sends
 them through stdin. Road reference files are optional. If the road directory, Brazoria road file, or matcher is unavailable, continue processing and omit unverified road names. Never guess a road.
 
+When LOCALRULES.md sets IMAGES to drafts or all, every eligible new
+incident post must include the complete image object in post_create.
+Follow the MAP IMAGE section in public-safety RULES.md exactly.
+Use only verified incident locations and the prescribed privacy rules.
+Never invent addresses, roads, coordinates, or locations. Do not attach
+images to storm roundups, public alerts, or missing-person searches.
+If a map cannot safely be created, explain why in step 7.
+
 At the start of each work item, follow the required file-reading and reference
 lookup sequence. Complete the work using the MCP connector. Every run must
 finish with exactly one runlog_write as required by CORE.md. If the connector
