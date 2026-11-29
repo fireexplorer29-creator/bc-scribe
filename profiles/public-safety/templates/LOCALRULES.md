@@ -16,7 +16,7 @@ COVERAGE
 - Air medical channels that serve these counties, if any.
 - Counties with the same name in different states are different counties: never confuse or combine them.
 
-STATE POLICE (modules/state-police.md; for rules of your own, write a local/state-police.md instead)
+STATE POLICE (modules/state-police.md; for extra rules of your own, add a local/state-police.md, read after the module)
 - <Agency and post/troop>: covers <counties>.
 
 AIRPORTS (modules/airport.md)
