@@ -21,3 +21,7 @@ local/channels-seen.csv
 /tonesets.csv
 tests/cle_w.mjs
 tests/geo_w.mjs
+
+# local development files
+.venv/
+worker/wrangler.toml.backup

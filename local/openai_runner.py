@@ -149,10 +149,10 @@ def local_reference_search(kind: str, query: str) -> dict[str, Any]:
     elif kind == "roads":
         roads_dir = ROOT / "local" / "roads"
         if not roads_dir.is_dir():
-            return {"missing": "local/roads/"}
+            return {"unavailable": "Road reference directory is not installed. Continue processing; omit unverified road names."}
         files = sorted(roads_dir.glob("*.txt"))
         if not files:
-            return {"missing": "local/roads/*.txt"}
+            return {"unavailable": "No road reference files are installed. Continue processing; omit unverified road names."}
         needle = q.casefold()
         matches_by_file: dict[str, list[str]] = {}
         for file in files:
@@ -209,9 +209,9 @@ def road_match(county: str, transcript_lines: str) -> dict[str, Any]:
     road_file = ROOT / "local" / "roads" / "brazoria-tx.txt"
     script = ROOT / "tools" / "roadmatch.py"
     if not road_file.is_file():
-        return {"missing": "local/roads/brazoria-tx.txt"}
+        return {"unavailable": "Brazoria road reference file is not installed. Continue processing; omit unverified road names."}
     if not script.is_file():
-        return {"missing": "tools/roadmatch.py"}
+        return {"unavailable": "Road matcher is not installed. Continue processing; omit unverified road names."}
 
     try:
         completed = subprocess.run(
@@ -280,7 +280,7 @@ FUNCTIONS = [
             "Run the approved road matcher for Brazoria County. Supply "
             "transcript lines as the function argument; the runner passes "
             "them to the script through stdin, never on the command line. "
-            "Returns missing if the local road reference file is absent."
+            "Road verification is optional. If unavailable, continue processing and omit unverified road names."
         ),
         "parameters": {
             "type": "object",
@@ -354,14 +354,14 @@ label. Do not read channels.csv or departments.csv in full. Use
 read_public_safety_module only when the rules say the module is triggered.
 Use match_brazoria_road only when road matching is needed and the rules call
 for it. The road matcher accepts transcript lines as input and the runner sends
-them through stdin. If the road file is missing, do not guess a road.
+them through stdin. Road reference files are optional. If the road directory, Brazoria road file, or matcher is unavailable, continue processing and omit unverified road names. Never guess a road.
 
 At the start of each work item, follow the required file-reading and reference
 lookup sequence. Complete the work using the MCP connector. Every run must
 finish with exactly one runlog_write as required by CORE.md. If the connector
 or any required tool is unavailable, do not improvise or partially process
 items; report the exact missing connector/tool name. If required files are
-missing, report: "Reference files or connector missing: <names>" and stop.
+missing, report the missing names and stop. Road references are optional; continue without road verification.
 
 Repository instructions and local references for this run:
 {repository_context}

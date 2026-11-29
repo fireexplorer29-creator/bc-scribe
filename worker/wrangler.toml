@@ -13,17 +13,18 @@ crons = ["* * * * *"]
 [[d1_databases]]
 binding = "DB"
 database_name = "scribe-db"
-database_id = "<your-d1-database-id>"
+database_id = "277d3333-a449-4d61-83d4-73ae97582587"
 
 [[kv_namespaces]]
 binding = "SEEN"
-id = "<your-kv-namespace-id>"
+id = "fc2345460f9e45e2ae1ad3269ce9293f"
 
 [vars]
-PAGE_NAME = "Example Scanner Page"
-TIMEZONE = "America/New_York"
+PAGE_NAME = "Radio.bc-scanner.org"
+TIMEZONE = "America/Chicago"
 POLL = "on"
 CONTEXT = "on"
-# TLR_HOST = "https://scanner.example.com"
-# REVIEW_URL = "https://review.example.com"
+TLR_HOST = "https://radio.bc-scanner.org"
+REVIEW_URL = "https://scribe.bc-scanner.org"
 # WX_COUNTIES = "KYC019=Boyd County, KY"
+AUTO_POST = "off"
