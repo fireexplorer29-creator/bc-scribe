@@ -1,6 +1,6 @@
 # symbols.md: train symbols heard on this instance
 
-One section per railroad. RULES.md READING RAIL TRAFFIC uses this to normalize symbols and, only when no destination is heard, to give a "(usual)" destination.
+One section per railroad: how symbols are built, local nicknames and corrections. Full symbol lists go in local/symbols/<railroad>.csv (tools/import_symbols.py); this file wins over them.
 
 ## <Railroad>
 - Format: <e.g. one letter + 3 digits, plus a 2-digit origin day ("Q40428" = Q404 that left on the 28th)>
