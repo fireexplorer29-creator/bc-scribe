@@ -11,7 +11,7 @@ The Worker is the same for every profile; these settings make it fit railroad tr
 | Setting | Value | Why |
 |---|---|---|
 | `CONTEXT` | `always` | keep all radio traffic, not just traffic after an alert |
-| `POLL_KEYWORDS` | `emergency,in emergency,undesired emergency,dragging equipment,hot box,hotbox,hot wheel,defect,derail,derailment,derailed,broken rail,pulled apart,trespasser,struck,blocked crossing,washout` | these lines become alerts (problems wake the main task) |
+| `POLL_KEYWORDS` | `emergency,in emergency,undesired emergency,dragging equipment,hot box,hotbox,hot wheel,hot bearing,derail,derailment,derailed,broken rail,pulled apart,trespasser,struck,blocked crossing,washout` | these lines become alerts (problems wake the main task) |
 | `ALERT_URGENT_WORDS` and `CONTEXT_URGENT_WORDS` | the regex below | replace the public-safety urgent lists |
 | `CONTEXT_MIN_WORDS` | `4` | rail calls are short |
 | `CONTEXT_FIRE_EVERY_MINUTES` | `15` | routine traffic wakes the agent at most this often |
@@ -22,10 +22,10 @@ The Worker is the same for every profile; these settings make it fit railroad tr
 
 Urgent words regex (the same value for both):
 ```
-\b(EMERGENCY|DERAIL\w*|DRAGGING EQUIPMENT|HOT ?BOX|DEFECT|STRUCK|TRESPASSER|BROKEN RAIL|WASHOUT|PULLED APART)\b
+\b(EMERGENCY|DERAIL\w*|DRAGGING EQUIPMENT|HOT ?BOX|HOT WHEEL|HOT BEARING|STRUCK|TRESPASSER|BROKEN RAIL|WASHOUT|PULLED APART)\b|(?<!NO )\bDEFECTS?\b(?! DETECTOR)
 ```
 
-"defect" (singular) is deliberate: matching is whole-word, so "no defects" detector readouts are not alerts.
+Don't put "defect" in `POLL_KEYWORDS`: CSX detectors announce themselves as "equipment defect detector", so every readout would become an alert and wake the main task. Detector readouts arrive as radio traffic instead, and the urgent regex above catches a real defect ("defect, axle 112") while ignoring "defect detector" and "no defects".
 
 ## Channel IDs
 Give each railroad channel a TLR talkgroup ID equal to its AAR channel number (AAR096 = 96) if you can. The rules match by system and talkgroup ID first, so you can rename labels in TLR without breaking the key.
