@@ -78,7 +78,7 @@ Set up the scheduled agent on the owner's AI platform ([RUNTIMES.md](RUNTIMES.md
 ### Phase 7: First day
 - Leave `AUTO_POST: off`. Have the owner review a day of drafts.
 - Each wrong post is a fix in `local/`: a misheard place name goes in `places.md`, an unknown unit in `units.md`, a road the map lacks in `local/roads/manual/`. Or use the review page's "teach the bot" box. Never edit the profile rules for a local quirk.
-- When drafts look right, the owner may set `AUTO_POST: on` and pick which categories are `auto`.
+- When drafts look right, the owner may set `AUTO_POST: on` and pick which categories are `auto`. Setting a category to `dry` first runs a trial: everything stays a draft, and each run log lists `WOULD AUTO-POST:` lines to compare against what the owner would have approved.
 
 ### When you're done
 Summarize for the owner: what is set up, which settings are still off, where to change things (`local/`), and how to update (`git fetch upstream; git merge upstream/main`, see [UPDATING.md](UPDATING.md)).

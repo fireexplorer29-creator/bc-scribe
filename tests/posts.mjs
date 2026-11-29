@@ -61,3 +61,12 @@ console.log("list:", Object.entries((await rv("list"))[1]).map(([k, v]) => k + "
 console.log("image:", (await rv("image?l1=A&mode=town&q=Ashland"))[0]);
 console.log("page:", (await W.fetch(new Request("https://x/review?token=rt"), env, {})).status, (await W.fetch(new Request("https://x/review"), env, {})).status);
 console.log("off:", (await mcp.call(null, "post_list", {}, { ...env })) && "");
+// DRY RUN: a note on post_create stays a draft and lands in the post's history
+{
+  const assert = (await import("node:assert")).default;
+  const d = await mcp("post_create", { text: "🚗 Vehicle Crash · US 23 near exit 1 · Ashland, Boyd County, KY · Nov 29, 2026, 2:00 AM\n\nAshland FD is responding to a crash.", note: "dry run: would auto-post (crash_injury: respond for an MVA)" });
+  assert.equal(d.state, "draft");
+  const v = (await rv("post?id=" + d.id))[1].versions[0];
+  assert.ok(/^draft · dry run: would auto-post/.test(v.note), v.note);
+  console.log("dry run ok");
+}

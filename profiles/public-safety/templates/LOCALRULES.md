@@ -34,6 +34,8 @@ DAILY TESTS (RULES.md FILTER, pager tests)
 SETTINGS
 - AUTO_POST: off   (off = every incident is a private draft, nothing is ever scheduled; on = AUTO-POST may schedule posts)
 - AUTO_POST_DELAY_MINUTES: 5   (an auto-post is published this many minutes after it is created, so you can hold or edit it on the review page)
+- CRASH_AUTO_POST_DELAY_MINUTES: 10   (crashes set to auto wait this long instead, so cancels and wrong addresses are caught first)
+- SERIOUS_CRASHES: draft   (draft = a crash with a death, coroner, CPR or other SERIOUS sign never auto-posts; auto = it may, with no word about a death)
 - DRAFT_ONLY_COUNTIES: none   (incidents in these counties are never auto-posted)
 - IMAGES: drafts   (off = no map images; drafts = map image on new private drafts only; all = also on new auto-posts)
 - STORM_MODE: on   (off = storm calls are always handled one by one)
@@ -42,7 +44,7 @@ SETTINGS
 - STORM_END_HOURS: 2   (storm mode ends this long after the last storm call)
 
 CATEGORIES (what each kind of incident does on this page; RULES.md FILTER says what each one covers)
-post = a private draft for review · auto = a draft that may auto-post when AUTO-POST's conditions are met · skip = never posted
+post = a private draft for review · auto = a draft that may auto-post when AUTO-POST's conditions are met · dry = a trial of auto: always a draft, and the run log says "WOULD AUTO-POST" for each one that would have gone out · skip = never posted
 - structure_fire: post      (set to auto to let confirmed working fires auto-post)
 - vehicle_fire: post
 - brush_fire: post
@@ -51,7 +53,7 @@ post = a private draft for review · auto = a draft that may auto-post when AUTO
 - gas_leak_hazmat: post
 - wires_trees_down: post    (storm mode rolls these into one post)
 - transformer_arcing: post
-- crash_injury: post
+- crash_injury: post        (try dry before auto: crashes auto-post only when dispatched with a location reference)
 - crash_fire_ems: post      (non-injury crashes that fire or EMS are sent to)
 - crash_law_only: skip      (unless the road is blocked or closed for a while)
 - rescue: post

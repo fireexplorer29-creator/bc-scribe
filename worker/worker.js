@@ -1905,7 +1905,7 @@ async function updateLivePost(env, cur, by, newText, note) {
 function postLink(env, id) {
   return env.REVIEW_URL ? `${String(env.REVIEW_URL).replace(/\/+$/, "")}/review#post-${id}` : undefined;
 }
-async function notifyPost(env, row, event) {
+async function notifyPost(env, row, event, note) {
   try {
     const text = String(row.text || "");
     const lines = text.split("\n");
@@ -1915,7 +1915,9 @@ async function notifyPost(env, row, event) {
     const body = text.split(/\nInformation is from live scanner/)[0].trim();
     if (event === "created") {
       const hook = env.DISCORD_WEBHOOK_DRAFTS || env.DISCORD_WEBHOOK_URL;
-      const title = row.state === "scheduled" ? `⏱️ Auto-post at ${localTime(row.auto_post_at)}: ${header}` : `📝 New draft: ${header}`;
+      // DRY RUN drafts (a category set to "dry") say so, so the owner can compare them with what they would approve.
+      const dry = row.state !== "scheduled" && /^dry run/i.test(String(note || ""));
+      const title = row.state === "scheduled" ? `⏱️ Auto-post at ${localTime(row.auto_post_at)}: ${header}` : dry ? `🧪 Would auto-post (dry run): ${header}` : `📝 New draft: ${header}`;
       if (hook) await sendDiscord(env, title, body, urgent ? 0xe74c3c : 0x3498db, hook, postLink(env, row.id));
       if (env.PUSHOVER_TOKEN && env.PUSHOVER_USER) await sendPushover(env, title.slice(0, 100), body.slice(0, 900), urgent ? Number(env.PUSHOVER_URGENT_PRIORITY ?? 1) : row.state === "scheduled" ? Number(env.PUSHOVER_AUTO_PRIORITY ?? 1) : null);
     } else if (event === "updated") {
@@ -2116,6 +2118,7 @@ const POST_TOOLS = [
     description: "Create a private draft (default) or, only for an incident that meets AUTO-POST, a scheduled auto-post (auto_post_minutes = AUTO_POST_DELAY_MINUTES). text is the complete post. image is the map image parameters (e, l1, l2, l3, mode, q or lat+lon, optional z), never a URL. incident_id links the tracking record. Returns id and version, and with a q image also image: where the map landed (the point is saved as lat/lon) or 'map NOT FOUND' with how to fix it (post_update with a better q or lat/lon).",
     inputSchema: { type: "object", required: ["text"], properties: {
       text: { type: "string" }, incident_id: { type: "integer" }, auto_post_minutes: { type: "integer" },
+      note: { type: "string", description: "DRY RUN only: \"dry run: would auto-post (<category>: <confirming words>)\". Saved in the post's history and shown in the new-draft notice." },
       image: { type: "object", properties: { e: { type: "string" }, l1: { type: "string" }, l2: { type: "string" }, l3: { type: "string" }, mode: { type: "string" }, q: { type: "string" }, lat: { type: "string" }, lon: { type: "string" }, z: { type: "string" } } },
     } },
   },
@@ -2160,8 +2163,9 @@ async function postTool(name, a, env) {
     const r = await db.prepare(`INSERT INTO posts (incident_id, state, text, image, auto_post_at, created_at, updated_at, version, last_by)
       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1, 'bot') RETURNING *`)
       .bind(a.incident_id == null ? null : Number(a.incident_id), scheduled ? "scheduled" : "draft", text, img ? JSON.stringify(img) : null, scheduled ? now + mins * 60000 : null, now).first();
-    await savePostVersion(db, r.id, 1, "bot", text, scheduled ? `auto-post in ${mins} min` : "draft");
-    await notifyPost(env, r, "created");
+    const note = String(a.note || "").trim().slice(0, 300);
+    await savePostVersion(db, r.id, 1, "bot", text, (scheduled ? `auto-post in ${mins} min` : "draft") + (note ? ` · ${note}` : ""));
+    await notifyPost(env, r, "created", note);
     return { id: r.id, version: 1, state: r.state, auto_post_at: scheduled ? localTime(r.auto_post_at) : null, ...(mapNote ? { image: mapNote } : {}) };
   }
   if (name === "post_update") {
