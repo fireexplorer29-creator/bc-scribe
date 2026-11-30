@@ -296,20 +296,44 @@ FUNCTIONS = [
 ]
 
 
-def call_local_function(name: str, arguments: str) -> dict[str, Any]:
+def call_local_function(
+    name: str,
+    arguments: str,
+    cache: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     try:
         args = json.loads(arguments or "{}")
     except json.JSONDecodeError:
         return {"error": "Invalid JSON arguments."}
 
-    if name == "local_reference_search":
-        return local_reference_search(args["kind"], args["query"])
-    if name == "read_public_safety_module":
-        return read_module(args["module"])
-    if name == "match_brazoria_road":
-        return road_match(args["county"], args["transcript_lines"])
-    return {"error": "Unknown local function."}
+    if not isinstance(args, dict):
+        return {"error": "Function arguments must be a JSON object."}
 
+    cache_key = json.dumps(
+        {"name": name, "arguments": args},
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+
+    if cache is not None and cache_key in cache:
+        return cache[cache_key]
+
+    try:
+        if name == "local_reference_search":
+            result = local_reference_search(args["kind"], args["query"])
+        elif name == "read_public_safety_module":
+            result = read_module(args["module"])
+        elif name == "match_brazoria_road":
+            result = road_match(args["county"], args["transcript_lines"])
+        else:
+            return {"error": "Unknown local function."}
+    except (KeyError, TypeError, ValueError):
+        return {"error": "Invalid function arguments."}
+
+    if cache is not None:
+        cache[cache_key] = result
+
+    return result
 
 def as_dict(item: Any) -> dict[str, Any]:
     if hasattr(item, "model_dump"):
@@ -369,12 +393,16 @@ Never invent addresses, roads, coordinates, or locations. Do not attach
 images to storm roundups, public alerts, or missing-person searches.
 If a map cannot safely be created, explain why in step 7.
 
-At the start of each work item, follow the required file-reading and reference
-lookup sequence. Complete the work using the MCP connector. Every run must
-finish with exactly one runlog_write as required by CORE.md. If the connector
-or any required tool is unavailable, do not improvise or partially process
-items; report the exact missing connector/tool name. If required files are
-missing, report the missing names and stop. Road references are optional; continue without road verification.
+At the start of the run, complete the required file-reading and reference
+lookup sequence. For later work items in the same run, reuse the repository
+context and all completed tool results. Repeat a lookup only when new
+information materially changes what must be checked. Complete the work
+using the MCP connector. Every run must finish with exactly one runlog_write
+as required by CORE.md. If the connector or any required tool is unavailable,
+do not improvise or partially process items; report the exact missing
+connector/tool name. If required files are missing, report the missing
+names and stop. Road references are optional; continue without road
+verification.
 
 Repository instructions and local references for this run:
 {repository_context}
@@ -408,6 +436,8 @@ Repository instructions and local references for this run:
         {"role": "developer", "content": developer_prompt},
         {"role": "user", "content": user_prompt},
     ]
+
+    local_tool_cache: dict[str, dict[str, Any]] = {}
 
     try:
         for _ in range(15):
@@ -450,8 +480,11 @@ Repository instructions and local references for this run:
 
             for call in local_calls:
                 result = call_local_function(
-                    call["name"], call.get("arguments", "{}")
+                    call["name"],
+                    call.get("arguments", "{}"),
+                    local_tool_cache,
                 )
+
                 history.append({
                     "type": "function_call_output",
                     "call_id": call["call_id"],
