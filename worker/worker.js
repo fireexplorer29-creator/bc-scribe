@@ -1380,8 +1380,8 @@ const MCP_TOOLS = [
   },
   {
     name: "recent_items",
-    description: "Alerts and batches handled in the last N minutes with their outcomes, for late matches (default 60, at most 240). Read-only.",
-    inputSchema: { type: "object", properties: { minutes: { type: "integer" }, kind: { type: "string", enum: ["alert", "context"] } } },
+    description: "Alerts and batches handled in the last N minutes with their outcomes, for late matches (default 60, at most 240). Read-only. To look further back (tracing an older post), give ending_minutes_ago: the window then ends that many minutes ago (up to D1_KEEP_DAYS), and contains narrows it to items whose text includes a word (a town, road or channel).",
+    inputSchema: { type: "object", properties: { minutes: { type: "integer" }, kind: { type: "string", enum: ["alert", "context"] }, ending_minutes_ago: { type: "integer" }, contains: { type: "string" } } },
   },
   {
     name: "incident_save",
@@ -1705,8 +1705,13 @@ async function mcpTool(name, a, env) {
   if (name === "recent_items") {
     const min = Math.min(Math.max(Number(a.minutes) || 60, 1), 240);
     const kind = a.kind === "alert" || a.kind === "context" ? a.kind : null;
-    const rows = await db.prepare(`SELECT id, kind, created_at, done_at, outcome, body FROM items WHERE status = 'done' AND done_at >= ?1 ${kind ? "AND kind = ?2" : ""} ORDER BY id DESC LIMIT 60`)
-      .bind(...(kind ? [now - min * 60000, kind] : [now - min * 60000])).all();
+    const ago = Math.min(Math.max(Number(a.ending_minutes_ago) || 0, 0), Number(env.D1_KEEP_DAYS || 3) * 1440);
+    const contains = String(a.contains || "").trim().slice(0, 80);
+    const end = now - ago * 60000;
+    const where = ["status = 'done'", "done_at >= ?", "done_at <= ?"], args = [end - min * 60000, end];
+    if (kind) { where.push("kind = ?"); args.push(kind); }
+    if (contains) { where.push("instr(lower(body), lower(?)) > 0"); args.push(contains); }
+    const rows = await db.prepare(`SELECT id, kind, created_at, done_at, outcome, body FROM items WHERE ${where.join(" AND ")} ORDER BY id DESC LIMIT 60`).bind(...args).all();
     return { items: (rows.results || []).map((r) => ({ id: r.id, kind: r.kind, saved: localTime(r.created_at), outcome: r.outcome, text: r.kind === "alert" ? r.body : r.body.slice(0, 3000) })) };
   }
   if (name === "incident_save") {
