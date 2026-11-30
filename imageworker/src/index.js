@@ -54,7 +54,7 @@ async function geocodeAll(q, types, token, { bbox, proximity, limit = 5 } = {}) 
     return { source: "Mapbox", lon, lat, name: p.full_address || p.name || "", type: p.feature_type || "",
       county: (ctx.district && ctx.district.name) || (p.feature_type === "district" ? p.name || "" : ""),
       st: ((ctx.region && ctx.region.region_code) || "").toUpperCase(),
-      place: (ctx.place && ctx.place.name) || "", zip: (ctx.postcode && ctx.postcode.name) || "", street: (ctx.street && ctx.street.name) || (p.feature_type === "street" ? p.name || "" : ""), bbox: Array.isArray(p.bbox) && p.bbox.length === 4 ? p.bbox : null };
+      place: (ctx.place && ctx.place.name) || "", locality: (ctx.locality && ctx.locality.name) || "", zip: (ctx.postcode && ctx.postcode.name) || "", street: (ctx.street && ctx.street.name) || (p.feature_type === "street" ? p.name || "" : ""), bbox: Array.isArray(p.bbox) && p.bbox.length === 4 ? p.bbox : null };
   });
 }
 async function geocode(q, mode, token) { return (await geocodeAll(q, GEO_TYPES[mode], token, { limit: 1 }))[0] || null; }
@@ -251,7 +251,9 @@ export default {
       if (r.pick) {
         const newMode = r.streetOnly && (mode === "pin" || mode === "block") ? "road" : mode;
         return Response.json({ found: true, lat: r.pick.lat, lon: r.pick.lon, name: r.pick.name, source: r.pick.source, mode: newMode,
-          exact: r.pick.type === "address", street_only: !!r.streetOnly, county, checked: !!want });
+          exact: r.pick.type === "address", street_only: !!r.streetOnly, county, checked: !!want,
+          // The community (or else the post office town) the map puts this point in, for a post whose place has no town.
+          town: r.pick.locality || r.pick.place || "" });
       }
       if (r.area) return Response.json({ found: false, area_only: true, lat: r.area.lat, lon: r.area.lon, name: r.area.name, mode: r.area.mode, county, checked: true });
       return Response.json({ found: false, county, checked: !!want });

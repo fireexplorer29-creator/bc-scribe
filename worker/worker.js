@@ -1705,7 +1705,8 @@ async function locateImage(env, img) {
       const out = { ...img, lat: (+d.lat).toFixed(5), lon: (+d.lon).toFixed(5) };
       if (d.mode && d.mode !== img.mode) out.mode = d.mode;
       const how = d.street_only ? ` (street only: "${img.q}" was not matched, so the map shows the road without a pin; ${fix.charAt(0).toLowerCase() + fix.slice(1)})` : "";
-      return { img: out, note: `map: ${d.name || "found"} [${d.source || "map"}]${d.county ? ", in " + d.county : ""}${how}${noCounty}` };
+      const town = d.town && d.county ? `; town on the map: ${d.town} (use it when the post's place has no town: "${d.town}, ${d.county.replace(/, ([A-Z]{2})$/, ", $1")}")` : "";
+      return { img: out, note: `map: ${d.name || "found"} [${d.source || "map"}]${d.county ? ", in " + d.county : ""}${how}${town}${noCounty}` };
     }
     if (d.area_only) return { img, note: `map NOT FOUND: "${img.q}" has no match in ${d.county || "the county"}; the image shows ${d.name || "the area"} without a marker. ${fix}` };
     return { img, note: `map NOT FOUND: "${img.q}" was not found and the image cannot be drawn.${noCounty} ${fix}` };

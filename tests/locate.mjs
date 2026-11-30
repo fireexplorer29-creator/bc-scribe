@@ -32,6 +32,10 @@ answer = { found: true, lat: 38.5031234, lon: -82.6471234, name: "100 High St, C
 const c1 = await mcp("post_create", { text: "🚗 Vehicle Crash · X\nY", image: base });
 assert.match(c1.image, /^map: 100 High St.*\[Census\], in Lawrence County, OH$/);
 assert.deepEqual([img(c1.id).lat, img(c1.id).lon, img(c1.id).q], ["38.50312", "-82.64712", base.q]);
+// The map's town comes back for a post whose place has no town.
+answer = { ...answer, town: "Coal Grove" };
+const c1t = await mcp("post_create", { text: "🚗 Vehicle Crash · X\nY", image: base });
+assert.match(c1t.image, /town on the map: Coal Grove .*"Coal Grove, Lawrence County, OH"/);
 
 // Street only: saved as a road area, and the scribe is told the house number was not matched.
 answer = { found: true, lat: 38.5, lon: -82.6, name: "High Street", source: "Mapbox", mode: "road", street_only: true, county: "Lawrence County, OH", checked: true };
