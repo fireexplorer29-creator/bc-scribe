@@ -350,12 +350,17 @@ rules.
 
 Use local_reference_search for channel, department, and road checks. Search
 channels by exact reference first; if no reference is available, search by
-label. Do not read channels.csv or departments.csv in full. Use
-read_public_safety_module only when the rules say the module is triggered.
-Use match_brazoria_road only when road matching is needed and the rules call
-for it. The road matcher accepts transcript lines as input and the runner sends
-them through stdin. Road reference files are optional. If the road directory, Brazoria road file, or matcher is unavailable, continue processing and omit unverified road names. Never guess a road.
-
+label. Reuse completed lookup results throughout this run. Do not repeat an
+identical lookup for the same kind and query. If a lookup returns no match,
+treat that result as checked and do not repeat it unless new information
+materially changes the query. Do not search for information already present
+in repository_context or in a previous tool result. Do not read channels.csv
+or departments.csv in full. Use read_public_safety_module only when the rules
+say the module is triggered. Use match_brazoria_road only when road matching
+is needed and the rules call for it. The road matcher accepts transcript lines
+as input and the runner sends them through stdin. Road reference files are
+optional. If the road directory, Brazoria road file, or matcher is unavailable,
+continue processing and omit unverified road names. Never guess a road.
 When LOCALRULES.md sets IMAGES to drafts or all, every eligible new
 incident post must include the complete image object in post_create.
 Follow the MAP IMAGE section in public-safety RULES.md exactly.
