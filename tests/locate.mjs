@@ -43,12 +43,12 @@ answer = { found: false, area_only: true, lat: 38.5, lon: -82.6, name: "Coal Gro
 const c3 = await mcp("post_create", { text: "🚗 Vehicle Crash · X\nY", image: base });
 assert.match(c3.image, /^map NOT FOUND/); assert.match(c3.image, /ROAD POINTS/); assert.equal(img(c3.id).lat, undefined);
 
-// lat/lon given: no lookup. Old image Worker (404): post saved as before, no note.
+// lat/lon given: no lookup. Old image Worker (404): post saved as before, note says the check is unavailable.
 seen = []; answer = "old";
 const c4 = await mcp("post_create", { text: "🚗 Vehicle Crash · X\nY", image: { ...base, q: undefined, lat: "38.1", lon: "-82.1" } });
 assert.equal(seen.length, 0); assert.equal(c4.image, undefined);
 const c5 = await mcp("post_create", { text: "🚗 Vehicle Crash · X\nY", image: base });
-assert.equal(seen.length, 1); assert.equal(c5.image, undefined); assert.equal(img(c5.id).lat, undefined);
+assert.equal(seen.length, 1); assert.match(c5.image, /map check unavailable.*404/); assert.equal(img(c5.id).lat, undefined);
 
 // post_update: a partial image keeps the saved point; a new q is looked up again.
 answer = { found: true, lat: 38.4, lon: -82.5, name: "200 Main St", source: "Mapbox", mode: "block", county: "Lawrence County, OH", checked: true };

@@ -1696,7 +1696,9 @@ async function locateImage(env, img) {
     u.searchParams.set("sig", await imageSig(env.IMAGE_KEY, u.searchParams));
     const r = await fetch(u, { signal: AbortSignal.timeout(25000) });
     const d = r.ok ? safeParse(await r.text()) : null;
-    if (!d || typeof d.found !== "boolean") return { img, note: null };
+    // Say so when the check itself fails (old image Worker without /locate = 404, signature = 403), so the
+    // scribe and the run log show it instead of the post silently going out without saved coordinates.
+    if (!d || typeof d.found !== "boolean") { console.warn("locate", r.status); return { img, note: `map check unavailable (image Worker /locate answered ${r.status}); the map is looked up when it is drawn.` }; }
     const fix = "Fix it with post_update: lat and lon from the road file (ROAD POINTS or INTERSECTIONS), or a q the map can find (the block's first house number and the street with an incorporated town, or the cross streets).";
     const noCounty = d.checked ? "" : ` Line 3 has no county ("<town>, <County> Co, <ST>"), so the result could not be checked.`;
     if (d.found && Number.isFinite(+d.lat) && Number.isFinite(+d.lon)) {
@@ -1709,7 +1711,7 @@ async function locateImage(env, img) {
     return { img, note: `map NOT FOUND: "${img.q}" was not found and the image cannot be drawn.${noCounty} ${fix}` };
   } catch (e) {
     console.warn("locate failed", String(e));
-    return { img, note: null };
+    return { img, note: `map check unavailable (${String(e && e.message ? e.message : e).slice(0, 80)}); the map is looked up when it is drawn.` };
   }
 }
 async function imageSig(key, params) {
