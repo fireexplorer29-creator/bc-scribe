@@ -64,7 +64,7 @@ npx wrangler secret put STATUS_SECRET -c local\wrangler.toml
 ```
 Put every Text variable in `local/wrangler.toml` `[vars]`: a variable added only in the dashboard is removed by the next `wrangler deploy`.
 
-**Check it.** Every setting is documented at the top of `worker/worker.js`. Open `/status` with the `X-Status-Secret` header:
+**Check it.** Every setting is documented at the top of `worker/worker.js`. Easiest: once the review page works, open `https://<your-worker>/review/setup`. It checks every binding and secret, what the ThinLine key is allowed to do, which systems it can hear, the connector, the task triggers, publishing and notices, and says how to fix each missing piece. Or open `/status` with the `X-Status-Secret` header:
 ```powershell
 Invoke-RestMethod -Headers @{ "X-Status-Secret" = (Read-Host "STATUS_SECRET") } https://<your-worker>.<account>.workers.dev/status | ConvertTo-Json -Depth 5
 ```

@@ -399,7 +399,7 @@ async function showLogs(quiet) {
   setHeader("Run logs", false, true);
   const r = await api("runlogs");
   const sig = JSON.stringify(r.runlogs || []); if (quiet && sig === state.logSig) return; state.logSig = sig;
-  $("#main").innerHTML = (r.runlogs || []).map((l) => `<div class="log">${esc(l.text)}</div>`).join("") || `<div class="empty">No run logs yet.</div>`;
+  $("#main").innerHTML = `<div class="log"><a href="/review/setup">⚙️ Setup check</a>: what's connected, what the ThinLine key can hear, and talkgroup changes.</div>` + ((r.runlogs || []).map((l) => `<div class="log">${esc(l.text)}</div>`).join("") || `<div class="empty">No run logs yet.</div>`);
 }
 route();
 </script>

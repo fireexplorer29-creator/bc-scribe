@@ -26,5 +26,7 @@ A profile is a `RULES.md` plus templates. The Worker and connector are the same 
 - `tools/roadmatch.py`: sound-alike road matching for garbled transcripts (consonant skeletons, weighted edits for radio and accent confusions, cross-road boost).
 - `tools/fetch_channels.py`: lists every system and talkgroup the API key can see (ThinLine 26.12.01+ `/systems` and `/talkgroups`; recent calls on older servers, or a database export from `tools/talkgroups.sql`) and fills the refs in `local/channels.csv`.
 - Connector tool `talkgroups` (Worker): the same lists live from ThinLine's `/systems` and `/talkgroups`, for an assistant setting up or checking `channels.csv`. Read-only; only what the API key's ThinLine user can hear.
+- Worker talkgroup check: once a day it saves ThinLine's talkgroup list and reports new, renamed and removed talkgroups (Discord log channel, `/status`, `/review/setup`, the `talkgroups` tool). `TALKGROUP_CHECK=off` turns it off.
+- `/review/setup` (Worker): one-page setup check behind the review sign-in, with a fix for every missing piece.
 - `tools/build_worker.py`: inlines `worker/review.html` into `worker.js`.
 - `tools/import_symbols.py`: turns a saved railfan wiki symbol page into `local/symbols/<railroad>.csv` for the railroad profile.
