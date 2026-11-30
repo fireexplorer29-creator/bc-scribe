@@ -758,8 +758,16 @@ function isOngoingText(text) {
   const summary = lines.find((x, i) => i >= 1 && !isUpdateLine(x) && !x.startsWith("📍") && !(i === 1 && OLD_HEAD2.test(x))) || "";
   if (/\b(responded|was dispatched|were dispatched)\b/i.test(summary)) return false;
   const upd = lines.filter(isUpdateLine);
-  if (upd.length && CLOSED_WORDS.test(upd[upd.length - 1])) return false;
+  if (upd.length && closesPost(upd[upd.length - 1])) return false;
   return true;
+}
+// "Morehead FD was asked to disregard, and a wrecker was requested" is a partial cancel, not the end:
+// disregard/cancelled/nothing found close the post only when the line says nothing is still going on.
+const STRONG_CLOSED = /\b(cleared|clear(ed)? the scene|command (is |has been )?terminated|terminated command|back in (service|quarters)|returning to (the )?station|returning to quarters|units? (are |were )?returning|placed? back in service)\b/i;
+const STILL_GOING = /\b(requested|responding|en route|on scene|still|working|shut down|closed|blocked|backing up|searching|looking for|remains?)\b/i;
+function closesPost(line) {
+  if (STRONG_CLOSED.test(line)) return true;
+  return CLOSED_WORDS.test(line) && !STILL_GOING.test(line);
 }
 
 async function noteAlert(env, systemLabel) {
