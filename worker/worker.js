@@ -1386,6 +1386,11 @@ const MCP_TOOLS = [
     inputSchema: { type: "object", required: ["run", "text"], properties: { run: { type: "string", enum: ["main", "light"] }, text: { type: "string" } } },
   },
   {
+    name: "talkgroups",
+    description: "ThinLine's own list of systems and talkgroups this Worker's API key can hear (ThinLine 26.12.01+ /systems and /talkgroups), for building or checking local/channels.csv. With no system_ref: every system with its ref and talkgroup count. With system_ref (one or more system refs): their talkgroups as \"[systemRef/talkgroupRef] label | name | tag | groups\", quiet channels included. search narrows by label, name, tag or group. Read-only.",
+    inputSchema: { type: "object", properties: { system_ref: { type: "array", items: { type: "integer" } }, search: { type: "string" } } },
+  },
+  {
     name: "storm_save",
     description: "Replace the storm tracker text (WEATHER MODE). Send an empty text to clear it.",
     inputSchema: { type: "object", required: ["text"], properties: { text: { type: "string" } } },
@@ -1437,7 +1442,7 @@ async function mcpOne(m, env) {
         const isPostTool = postToolsOn(env) && POST_TOOLS.some((t) => t.name === name);
         if (!isPostTool && !MCP_TOOLS.some((t) => t.name === name)) return fail(-32602, `unknown tool: ${name}`);
         try {
-          const result = isPostTool ? await postTool(name, args, env) : await mcpTool(name, args, env);
+          const result = isPostTool ? await postTool(name, args, env) : name === "talkgroups" ? await tlrTalkgroups(args, env) : await mcpTool(name, args, env);
           return reply({ content: [{ type: "text", text: JSON.stringify(result) }] });
         } catch (e) {
           return reply({ content: [{ type: "text", text: `error: ${e && e.message ? e.message : e}` }], isError: true });
@@ -1449,6 +1454,37 @@ async function mcpOne(m, env) {
   } catch (e) {
     return fail(-32603, String(e && e.message ? e.message : e));
   }
+}
+
+// TALKGROUPS: ThinLine's system and talkgroup list, straight from its public API (needs ThinLine 26.12.01+).
+// Only what the key's ThinLine user may hear is listed: give that user a county's talkgroups first.
+async function tlrGet(env, path) {
+  requireEnv(env, ["TLR_HOST", "TLR_API_KEY"]);
+  const host = String(env.TLR_HOST).trim().replace(/\/+$/, "");
+  const res = await fetch(host + path, { headers: { Authorization: `Bearer ${String(env.TLR_API_KEY).trim()}`, Accept: "application/json" } });
+  if (res.status === 404) throw new Error("this ThinLine server has no " + path.split("?")[0] + " endpoint (needs ThinLine 26.12.01 or later)");
+  if (!res.ok) throw new Error(`ThinLine ${path.split("?")[0]} returned HTTP ${res.status}` + (res.status === 401 || res.status === 403 ? " (the key needs the Transcripts capability)" : ""));
+  return res.json();
+}
+async function tlrTalkgroups(a, env) {
+  const refs = [...new Set((Array.isArray(a.system_ref) ? a.system_ref : a.system_ref != null ? [a.system_ref] : []).map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 20);
+  const q = String(a.search || "").trim().toLowerCase();
+  const note = "Only systems and talkgroups the API key's ThinLine user can hear are listed.";
+  if (!refs.length && !q) {
+    const d = await tlrGet(env, "/api/public/v1/systems");
+    const systems = (d.systems || []).map((x) => ({ system_ref: x.systemRef, label: x.label, talkgroups: x.talkgroupCount }))
+      .sort((x, y) => String(x.label).localeCompare(String(y.label)));
+    return { systems, note };
+  }
+  const lists = refs.length
+    ? await Promise.all(refs.map((r) => tlrGet(env, "/api/public/v1/talkgroups?systemRef=" + r)))
+    : [await tlrGet(env, "/api/public/v1/talkgroups")];
+  let tgs = lists.flatMap((d) => d.talkgroups || []);
+  if (q) tgs = tgs.filter((t) => [t.label, t.name, t.tag, t.systemLabel, ...(t.groups || [])].some((v) => String(v || "").toLowerCase().includes(q)));
+  tgs.sort((x, y) => String(x.systemLabel).localeCompare(String(y.systemLabel)) || String(x.label).localeCompare(String(y.label)));
+  const LIMIT = 600;
+  const lines = tgs.slice(0, LIMIT).map((t) => `${t.systemLabel} [${t.systemRef}/${t.talkgroupRef}] ${t.label} | ${t.name || ""} | ${t.tag || ""} | ${(t.groups || []).join("; ")}`);
+  return { count: tgs.length, talkgroups: lines, ...(tgs.length > LIMIT ? { truncated: `first ${LIMIT} shown; narrow with system_ref or search` } : {}), ...(refs.length && !tgs.length ? { hint: "none visible for those system refs: " + note } : { note }) };
 }
 
 function localTime(ms) {
