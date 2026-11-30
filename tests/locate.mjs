@@ -52,7 +52,7 @@ seen = []; answer = "old";
 const c4 = await mcp("post_create", { text: "🚗 Vehicle Crash · X\nY", image: { ...base, q: undefined, lat: "38.1", lon: "-82.1" } });
 assert.equal(seen.length, 0); assert.equal(c4.image, undefined);
 const c5 = await mcp("post_create", { text: "🚗 Vehicle Crash · X\nY", image: base });
-assert.equal(seen.length, 1); assert.match(c5.image, /map check unavailable.*404/); assert.equal(img(c5.id).lat, undefined);
+assert.equal(seen.length, 1); assert.match(c5.image, /map check unavailable.*404: not found/); assert.equal(img(c5.id).lat, undefined);
 
 // post_update: a partial image keeps the saved point; a new q is looked up again.
 answer = { found: true, lat: 38.4, lon: -82.5, name: "200 Main St", source: "Mapbox", mode: "block", county: "Lawrence County, OH", checked: true };

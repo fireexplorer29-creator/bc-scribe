@@ -99,6 +99,7 @@
  *                       Read docs/PUBLISHING.md for the drawbacks first.
  *   IMAGE_BASE          Your image Worker's map URL, e.g. https://<name>.<account>.workers.dev/map.png
  *                       (images are off until IMAGE_BASE and IMAGE_KEY are set).
+ *   IMAGE_WORKER        (optional binding, not a variable) a Service binding to the image Worker; lookups then go straight to it.
  *   STALE_DRAFT_HOURS   Drafts untouched this long expire. Default 12.
  *   --- Safety limits (enforced by the Worker, whatever the agent does) ---
  *   AUTO_POST           "on" to allow scheduled auto-posts at all. Default off: auto-posts become drafts.
@@ -1694,11 +1695,12 @@ async function locateImage(env, img) {
     u.search = "";
     for (const k of ["q", "l3", "mode"]) if (img[k]) u.searchParams.set(k, img[k]);
     u.searchParams.set("sig", await imageSig(env.IMAGE_KEY, u.searchParams));
-    const r = await fetch(u, { signal: AbortSignal.timeout(25000) });
-    const d = r.ok ? safeParse(await r.text()) : null;
+    const r = await imageFetch(env, u, 25000);
+    const body = await r.text();
+    const d = r.ok ? safeParse(body) : null;
     // Say so when the check itself fails (old image Worker without /locate = 404, signature = 403), so the
     // scribe and the run log show it instead of the post silently going out without saved coordinates.
-    if (!d || typeof d.found !== "boolean") { console.warn("locate", r.status); return { img, note: `map check unavailable (image Worker /locate answered ${r.status}); the map is looked up when it is drawn.` }; }
+    if (!d || typeof d.found !== "boolean") { console.warn("locate", r.status); return { img, note: `map check unavailable (image Worker ${u.host}${u.pathname} answered ${r.status}: ${body.replace(/\s+/g, " ").slice(0, 60)}${env.IMAGE_WORKER ? "; via binding" : ""}); the map is looked up when it is drawn.` }; }
     const fix = "Fix it with post_update: lat and lon from the road file (ROAD POINTS or INTERSECTIONS), or a q the map can find (the block's first house number and the street with an incorporated town, or the cross streets).";
     const noCounty = d.checked ? "" : ` Line 3 has no county ("<town>, <County> Co, <ST>"), so the result could not be checked.`;
     if (d.found && Number.isFinite(+d.lat) && Number.isFinite(+d.lon)) {
@@ -1714,6 +1716,13 @@ async function locateImage(env, img) {
     console.warn("locate failed", String(e));
     return { img, note: `map check unavailable (${String(e && e.message ? e.message : e).slice(0, 80)}); the map is looked up when it is drawn.` };
   }
+}
+// Calls to the image Worker. With a service binding named IMAGE_WORKER (main Worker > Settings > Bindings >
+// Service binding > tssn-imageworker) the call goes straight to it, not over the public workers.dev URL.
+function imageFetch(env, u, ms) {
+  const signal = AbortSignal.timeout(ms);
+  if (env.IMAGE_WORKER && typeof env.IMAGE_WORKER.fetch === "function") return env.IMAGE_WORKER.fetch(new Request(String(u)), { signal });
+  return fetch(u, { signal });
 }
 async function imageSig(key, params) {
   const canon = [...params.entries()].filter(([k]) => k !== "sig" && k !== "key").sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, v]) => `${k}=${v}`).join("&");
@@ -2475,7 +2484,7 @@ async function handleReview(request, url, env, ctx) {
       u.searchParams.set("q", q);
       if (l3) u.searchParams.set("l3", l3);
       u.searchParams.set("sig", await imageSig(env.IMAGE_KEY, u.searchParams));
-      const r = await fetch(u, { signal: AbortSignal.timeout(20000) });
+      const r = await imageFetch(env, u, 20000);
       const data = safeParse(await r.text());
       if (!r.ok || !data) return json({ error: "lookup failed (is the image Worker updated?)" }, 502);
       return ok(data);
@@ -2484,7 +2493,7 @@ async function handleReview(request, url, env, ctx) {
       const img = cleanImage(Object.fromEntries(url.searchParams));
       const u = await imageUrl(env, img);
       if (!u) return json({ error: "no image (IMAGE_KEY not set or no parameters)" }, 400);
-      const r = await fetch(u, { signal: AbortSignal.timeout(30000) });
+      const r = await imageFetch(env, u, 30000);
       return new Response(r.body, { status: r.status, headers: { "Content-Type": r.headers.get("Content-Type") || "image/png", "Cache-Control": "private, max-age=3600" } });
     }
     if (route === "corrections" && request.method === "GET") {
