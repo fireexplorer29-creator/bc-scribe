@@ -1,24 +1,29 @@
 """Collect ThinLine system and talkgroup refs, and fill them into local/channels.csv.
 
 The scribe rules match channels by ref ("[21019/1234]" in alert headers) before names, so you can
-rename talkgroups in ThinLine without breaking the key. This script reads recent calls from your
-TLR server's public API (/api/public/v1/transcripts), lists every system and talkgroup it saw with
-its refs and names, and fills the system_ref / talkgroup_ref columns of local/channels.csv for rows
-it can match by name.
+rename talkgroups in ThinLine without breaking the key. This script asks your TLR server's public API
+for every system and talkgroup your key can see (/api/public/v1/systems and /talkgroups, ThinLine
+26.12.01 and later), writes them to local/channels-seen.csv, and can fill the system_ref / talkgroup_ref
+columns of local/channels.csv for rows it can match by name. Older servers without those endpoints:
+it falls back to reading recent calls (/api/public/v1/transcripts), which only finds channels that had calls.
+
+The API only shows the systems and talkgroups the key's ThinLine user is allowed to hear. To add a new
+county, give that user the county's talkgroups in ThinLine first; then they appear here at once,
+quiet channels included.
 
 Needs TLR_HOST (https://scanner.example.com) and TLR_API_KEY (a tlr_... key with the Transcripts
 capability) in the environment or in a git-ignored .env file in the repo root. Read-only.
 
-  py tools\\fetch_channels.py                 list what was seen in the last 24 h -> local/channels-seen.csv
-  py tools\\fetch_channels.py --hours 168     look back a week (quiet channels only appear when they had calls)
+  py tools\\fetch_channels.py                 list every talkgroup the key can see -> local/channels-seen.csv
+  py tools\\fetch_channels.py --system 39053  only systems with this ref (comma-separated for several)
   py tools\\fetch_channels.py --fill          also fill refs in local/channels.csv (existing refs are kept)
   py tools\\fetch_channels.py --fill --force  overwrite existing refs too
+  py tools\\fetch_channels.py --calls --hours 168
+                                             old way: channels seen in recent calls (servers before 26.12.01)
   py tools\\fetch_channels.py --from C:\\temp\\talkgroups.csv --fill
-                                             fill from a full list exported from the TLR database
-                                             (tools/talkgroups.sql), including channels with no recent calls
+                                             fill from a list exported from the TLR database (tools/talkgroups.sql)
 
-Pages are fetched --delay seconds apart (default 1.5) and a 429 rate limit waits and retries.
-Only channels that had a call in the window appear. Run it again later (or with more --hours) for the rest.
+In --calls mode pages are fetched --delay seconds apart (default 1.5) and a 429 rate limit waits and retries.
 """
 import csv
 import json
@@ -55,14 +60,68 @@ def norm(x):
     return " ".join(str(x or "").lower().split())
 
 
+UA = "tlr-scribe-fetch-channels/1.1 (+https://github.com/msullivan1993/tlr-scribe)"  # Cloudflare blocks "Python-urllib"
+
+
+def get_json(host, key, path):
+    """GET host+path. Returns parsed JSON, or None on 404 (endpoint missing on older servers)."""
+    req = urllib.request.Request(f"{host}{path}", headers={"Authorization": f"Bearer {key}",
+                                                           "Accept": "application/json", "User-Agent": UA})
+    for attempt in range(12):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", "replace")[:300]
+            if e.code == 404:
+                return None
+            if e.code == 429 or e.code >= 500:
+                wait = int(e.headers.get("Retry-After") or 0) or min(15 * (attempt + 1), 90)
+                print(f"  HTTP {e.code} (rate limit or busy server), waiting {wait}s ...", flush=True)
+                time.sleep(wait)
+                continue
+            if e.code in (401, 403):
+                sys.exit(f"ThinLine returned HTTP {e.code}: {body}\n401/403: check the key has the Transcripts "
+                         "capability. A Cloudflare HTML page instead: a WAF or bot rule is blocking the request.")
+            sys.exit(f"ThinLine returned HTTP {e.code}: {body}")
+        except Exception as e:
+            print(f"  request failed ({e}), retrying ...", flush=True)
+            time.sleep(5)
+    sys.exit(f"Gave up on {path}")
+
+
+def fetch_list(host, key, only_refs):
+    """Every system and talkgroup the key's user can hear. None if the server has no /talkgroups endpoint."""
+    systems = get_json(host, key, "/api/public/v1/systems")
+    if systems is None:
+        return None
+    talkgroups = get_json(host, key, "/api/public/v1/talkgroups")
+    if talkgroups is None:
+        return None
+    syss = [x for x in systems.get("systems") or [] if not only_refs or str(x.get("systemRef")) in only_refs]
+    print(f"{len(syss)} systems visible to this key:")
+    for x in sorted(syss, key=lambda x: str(x.get("label", "")).lower()):
+        print(f"  [{x.get('systemRef')}] {x.get('label')}: {x.get('talkgroupCount')} talkgroups")
+    rows = []
+    for t in talkgroups.get("talkgroups") or []:
+        sref, tref = t.get("systemRef"), t.get("talkgroupRef")
+        if sref in (None, "") or tref in (None, ""):
+            continue
+        if only_refs and str(sref) not in only_refs:
+            continue
+        rows.append({"system": t.get("systemLabel") or "", "label": t.get("label") or "", "name": t.get("name") or "",
+                     "system_ref": str(sref), "talkgroup_ref": str(tref), "tag": t.get("tag") or "",
+                     "groups": "; ".join(t.get("groups") or []), "calls": ""})
+    return rows
+
+
 def fetch(host, key, since_ms, max_pages, delay):
     seen = {}
     for page in range(max_pages):
         q = urllib.parse.urlencode({"dateFrom": since_ms, "limit": 200, "offset": page * 200})
         req = urllib.request.Request(f"{host}/api/public/v1/transcripts?{q}",
                                      headers={"Authorization": f"Bearer {key}", "Accept": "application/json",
-                                              # Cloudflare blocks Python's default "Python-urllib" agent with a 403
-                                              "User-Agent": "tlr-scribe-fetch-channels/1.0 (+https://github.com/msullivan1993/tlr-scribe)"})
+                                              "User-Agent": UA})
         data = None
         for attempt in range(12):
             try:
@@ -127,12 +186,24 @@ def main():
         key = (env.get("TLR_API_KEY") or "").strip()
         if not host or not key:
             sys.exit("Set TLR_HOST and TLR_API_KEY in the environment or in .env (never commit .env).")
-        print(f"Reading calls from the last {hours:g} h ...")
-        seen = fetch(host, key, int((time.time() - hours * 3600) * 1000), max_pages, float(arg("--delay", "1.5")))
-        rows = sorted(seen.values(), key=lambda e: (e["system"].lower(), e["label"].lower()))
+        only = {x.strip() for x in (arg("--system") or "").split(",") if x.strip()}
+        rows = None
+        if "--calls" not in sys.argv:
+            rows = fetch_list(host, key, only)
+            if rows is None:
+                print("This ThinLine server has no /systems and /talkgroups endpoints (before 26.12.01): reading recent calls instead.")
+        if rows is None:
+            print(f"Reading calls from the last {hours:g} h ...")
+            seen = fetch(host, key, int((time.time() - hours * 3600) * 1000), max_pages, float(arg("--delay", "1.5")))
+            rows = [e for e in seen.values() if not only or e["system_ref"] in only]
+            for e in rows:
+                e.setdefault("tag", "")
+                e.setdefault("groups", "")
+        rows = sorted(rows, key=lambda e: (e["system"].lower(), e["label"].lower()))
         out = local / "channels-seen.csv"
         with out.open("w", newline="", encoding="utf-8") as f:
-            w = csv.DictWriter(f, fieldnames=["system", "label", "name", "system_ref", "talkgroup_ref", "calls"], lineterminator="\n")
+            w = csv.DictWriter(f, fieldnames=["system", "label", "name", "system_ref", "talkgroup_ref", "tag", "groups", "calls"],
+                               lineterminator="\n")
             w.writeheader()
             w.writerows(rows)
         print(f"{len(rows)} channels -> {out}")
@@ -189,7 +260,7 @@ def main():
     for a in ambiguous:
         print("  ambiguous (fill by hand from channels-seen.csv):", a)
     for m in missing:
-        print("  not found" + (" in the export:" if src else " in the window:"), m)
+        print("  not found:", m)
 
 
 if __name__ == "__main__":

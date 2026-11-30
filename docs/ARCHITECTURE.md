@@ -24,6 +24,6 @@ A profile is a `RULES.md` plus templates. The Worker and connector are the same 
 - `tools/fetch_roads.py`: builds road files from OpenStreetMap (roads, route names, intersections and road points with coordinates, interstate exits, addressed places).
 - `tools/fetch_milepoints.py`: KY, WV and OH. Writes `local/roads/mp/<county>-<st>.txt` from the state DOT map services (a point per route per whole mile), used for route mile marker map pins.
 - `tools/roadmatch.py`: sound-alike road matching for garbled transcripts (consonant skeletons, weighted edits for radio and accent confusions, cross-road boost).
-- `tools/fetch_channels.py`: fills the system and talkgroup refs in `local/channels.csv`, from recent calls on the API or from a database export (`tools/talkgroups.sql`).
+- `tools/fetch_channels.py`: lists every system and talkgroup the API key can see (ThinLine 26.12.01+ `/systems` and `/talkgroups`; recent calls on older servers, or a database export from `tools/talkgroups.sql`) and fills the refs in `local/channels.csv`.
 - `tools/build_worker.py`: inlines `worker/review.html` into `worker.js`.
 - `tools/import_symbols.py`: turns a saved railfan wiki symbol page into `local/symbols/<railroad>.csv` for the railroad profile.
