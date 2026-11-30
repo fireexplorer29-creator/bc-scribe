@@ -260,7 +260,8 @@ async function showFix(id) {
     <img class="mapimg" id="prev" alt="Map preview" src="${p.image ? imgSrc(p.image) : ""}">
     ${p.state === "published" ? `<div class="box small">This post is live. Text changes go to Facebook when you save. Facebook can't swap the photo automatically: redraw it here, tap <b>Download image</b>, then on Facebook edit the post, remove the old photo and add the new one.</div>
     <a class="btn" id="dl" download="map.png" style="display:flex;align-items:center;justify-content:center;text-decoration:none" href="${p.image ? imgSrc(p.image) : "#"}">Download image</a>` : ""}
-    <h2>Post</h2>
+    <h2>Post header</h2>
+    <div class="small">The first line of the post text, not the image. Fix it here when the location is wrong; Look up coordinates uses it when the search box is empty.</div>
     <label>Label<input id="f_label" value="${esc(labelPart || "")}"></label>
     <label>Town, county and state<input id="f_place" value="${esc(placePart || "")}"></label>
     <label>Location line<input id="f_loc" value="${esc(locPart || "")}"></label>
@@ -311,7 +312,9 @@ async function showFix(id) {
   // A new search text replaces the saved point: clear the coordinates so the map is looked up again.
   $("#f_q").addEventListener("input", () => { if ($("#f_q").value.trim()) { $("#f_lat").value = ""; $("#f_lon").value = ""; } });
   $("#lookup").onclick = async () => {
-    const q = $("#f_q").value.trim();
+    // Empty search box: look up the post's own location line and town instead.
+    let q = $("#f_q").value.trim();
+    if (!q && $("#f_loc").value.trim()) { q = [$("#f_loc").value.trim(), $("#f_place").value.trim()].filter(Boolean).join(", "); $("#f_q").value = q; }
     if (!q) { toast("Type the address in \u201cFind this place\u201d first."); return; }
     const btn = $("#lookup"); btn.disabled = true; btn.textContent = "Looking up\u2026";
     try {

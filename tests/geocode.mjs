@@ -18,7 +18,7 @@ globalThis.fetch = async (u) => {
     calls.push(`${types}|${q}|${u.searchParams.get("bbox") ? "box" : ""}`);
     if (types === "district") return new Response(JSON.stringify({ features: [feat(null, "district", "Lawrence County", { bbox: [-82.9, 38.4, -82.4, 38.8] })] }));
     const hits = mb[q] || [];
-    return new Response(JSON.stringify({ features: hits.map(([c, t]) => feat(c, t, q)) }));
+    return new Response(JSON.stringify({ features: hits.map(([c, t, x]) => { const f = feat(c, t, (x && x.name) || q); if (x && x.ctx) Object.assign(f.properties.context, x.ctx); return f; }) }));
   }
   if (u.hostname === "geocoding.geo.census.gov") {
     const q = u.searchParams.get("address"); calls.push(`census|${q}`);
@@ -63,6 +63,13 @@ assert.ok(r.pick && !r.streetOnly);
 mb = { "Hall Road, Lawrence County, OH": [["Lawrence County", "street"]] }; cen = {};
 r = await locate("4400 Hall Road, Lawrence County, OH", "block", "Windsor Twp, Lawrence Co, OH", "t");
 assert.ok(r.pick); assert.equal(r.streetOnly, true);
+// House number not found as written, but the street is: ask again with the street's ZIP and post office
+// town (the Census needs them) and use the exact address when that finds it.
+mb = { "Hall Road, Lawrence County, OH": [["Lawrence County", "street", { name: "Hall Road", ctx: { place: { name: "Ironton" }, postcode: { name: "45638" } } }]] };
+cen = { "4400 Hall Road, Ironton, OH 45638": "Lawrence County" }; calls = [];
+r = await locate("4400 Hall Road, Lawrence County, OH", "block", "Windsor Twp, Lawrence Co, OH", "t");
+assert.ok(r.pick); assert.equal(r.pick.source, "Census"); assert.ok(!r.streetOnly);
+assert.ok(calls.includes("census|4400 Hall Road, Ironton, OH 45638"));
 // Nothing in the county: area view of the town from line 3, never a pin elsewhere.
 mb = { "100 High Street, Coal Grove, OH": [["Rowan County", "address"]], "Coal Grove, Lawrence County, OH": [["Lawrence County", "place"]] }; cen = {};
 r = await locate("100 High Street, Coal Grove, OH", "pin", L3, "t");

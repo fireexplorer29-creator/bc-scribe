@@ -53,7 +53,8 @@ async function geocodeAll(q, types, token, { bbox, proximity, limit = 5 } = {}) 
     const p = f.properties || {}, ctx = p.context || {};
     return { source: "Mapbox", lon, lat, name: p.full_address || p.name || "", type: p.feature_type || "",
       county: (ctx.district && ctx.district.name) || (p.feature_type === "district" ? p.name || "" : ""),
-      st: ((ctx.region && ctx.region.region_code) || "").toUpperCase(), bbox: Array.isArray(p.bbox) && p.bbox.length === 4 ? p.bbox : null };
+      st: ((ctx.region && ctx.region.region_code) || "").toUpperCase(),
+      place: (ctx.place && ctx.place.name) || "", zip: (ctx.postcode && ctx.postcode.name) || "", street: (ctx.street && ctx.street.name) || (p.feature_type === "street" ? p.name || "" : ""), bbox: Array.isArray(p.bbox) && p.bbox.length === 4 ? p.bbox : null };
   });
 }
 async function geocode(q, mode, token) { return (await geocodeAll(q, GEO_TYPES[mode], token, { limit: 1 }))[0] || null; }
@@ -166,7 +167,20 @@ async function locate(q, mode, l3, token) {
       const rs = (await geocodeAll(s, "street", token, opts).catch(() => [])).map(judge);
       candidates.push(...rs);
       const hit = rs.find(good);
-      if (hit) return { pick: hit, candidates, streetOnly: true };
+      if (!hit) continue;
+      // The street is there but the house number was not found as written. Ask again with the street's own
+      // name, post office town and ZIP code from the map ("800 Pounding Mill Rd, Freeburn, KY 41528"): the
+      // Census geocoder needs a real postal town, and the scribe usually only has the county or community.
+      const num = (q.match(/^\s*(\d+)[A-Z]?\s/) || [])[1];
+      if (address && num && hit.street && (hit.zip || hit.place)) {
+        const postal = `${num} ${hit.street}, ${[hit.place, `${hit.st || (want && want.st) || ""} ${hit.zip}`.trim()].filter(Boolean).join(", ")}`;
+        const [c2, m2] = await Promise.all([censusGeocode(postal), geocodeAll(postal, "address", token, opts).catch(() => [])]);
+        const more = [c2, ...m2].filter(Boolean).map(judge);
+        candidates.push(...more);
+        const exact = more.find((c) => good(c) && c.type === "address");
+        if (exact) return { pick: exact, candidates };
+      }
+      return { pick: hit, candidates, streetOnly: true };
     }
   }
   // Nothing in the county: the town from line 3 (searched inside the county), else the county itself.
@@ -214,8 +228,12 @@ export default {
       const want = expectedCounty(url.searchParams.get("l3"));
       const cq = normQuery(q), tq = withTown(cq, url.searchParams.get("l3"));
       const [a, b, c, d] = await Promise.all([geocode(cq, "pin", env.MAPBOX_TOKEN).catch(() => null), geocode(cq, "town", env.MAPBOX_TOKEN).catch(() => null), censusGeocode(cq), tq && tq !== cq ? censusGeocode(tq) : null]);
+      // The bot's own search (inside the county, every spelling, street ZIP retry) goes first, so this button
+      // and the scribe see the same answer.
+      const bot = await locate(q, "pin", url.searchParams.get("l3"), env.MAPBOX_TOKEN).catch(() => ({ pick: null }));
+      const botPick = bot.pick ? { ...bot.pick, source: `Bot's pick (${bot.pick.source}${bot.streetOnly ? ", street only" : ""})` } : null;
       const seen = new Set();
-      const candidates = [a, c, d, b].filter(Boolean).filter((x) => { const k = x.lat.toFixed(4) + x.lon.toFixed(4); if (seen.has(k)) return false; seen.add(k); return true; })
+      const candidates = [botPick, a, c, d, b].filter(Boolean).filter((x) => { const k = x.lat.toFixed(4) + x.lon.toFixed(4); if (seen.has(k)) return false; seen.add(k); return true; })
         .map((x) => ({ ...x, inCounty: inCounty(x, want) }));
       return Response.json({ candidates, county: want });
     }
