@@ -88,6 +88,14 @@ assert.equal(ok.state, "scheduled");
 sq.prepare("UPDATE posts SET text = ?, auto_post_at = 0 WHERE id = ?").run(C("Ashland, Boyd County, KY", "UPDATE 7:04 AM: One person is deceased."), ok.id);
 await cron();
 assert.equal(sq.prepare("SELECT state FROM posts WHERE id = ?").get(ok.id).state, "draft");
+// 9b. an old incident never auto-posts: a draft from 2 hours ago touched by new traffic stays a draft
+env = { ...base, AUTO_POST: "on" };
+const old = await mcp("post_create", { text: C("Ashland, Boyd County, KY", "Crews responded."), incident_id: 777 });
+sq.prepare("UPDATE posts SET created_at = ? WHERE id = ?").run(Date.now() - 2 * 3600000, old.id);
+const again = await mcp("post_create", { text: C("Ashland, Boyd County, KY", "Crews responded. UPDATE: cleared."), incident_id: 777, auto_post_minutes: 5 });
+assert.equal(again.state, "draft");
+assert.ok(/older than 60/.test(again.held), JSON.stringify(again));
+assert.equal((await mcp("post_create", { text: C("Ashland, Boyd County, KY", "Fresh crash."), incident_id: 778, auto_post_minutes: 5 })).state, "scheduled");
 // 10. an auto-post's push is normal priority even when urgent, and links to the post so it can be held
 let push = null;
 const realFetch = globalThis.fetch;

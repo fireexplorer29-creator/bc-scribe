@@ -109,6 +109,7 @@
  *   AUTO_POST           "on" to allow scheduled auto-posts at all. Default off: auto-posts become drafts.
  *   AUTO_POST_DELAY_MINUTES  Minimum delay before an auto-post publishes. Default 5.
  *   AUTO_POST_MAX_PER_HOUR (6), AUTO_POST_MAX_PER_DAY (30)  Over the cap, a due auto-post becomes a draft.
+ *   AUTO_POST_MAX_AGE_MINUTES (60)  An incident first seen longer ago than this never auto-posts (stays a draft).
  *   AUTO_POST_DRAFT_ONLY_COUNTIES  Counties never auto-posted, separated by ";" ("Raleigh County, WV; Adams County, OH"),
  *                       matched against the post's first line. Default none. Every auto-post is also checked, when
  *                       it is scheduled and again when it is due, for death, LOCKED-topic and phone-number wording
@@ -2438,7 +2439,15 @@ async function postTool(name, a, env) {
     // sooner than AUTO_POST_DELAY_MINUTES (default 5), so the owner always has time to hold one.
     if (scheduled && String(env.AUTO_POST || "off").toLowerCase() !== "on") scheduled = false;
     if (scheduled) mins = Math.max(mins, Number(env.AUTO_POST_DELAY_MINUTES || 5), 1);
-    const held = scheduled ? autoPostHold(env, text) : null;
+    let held = scheduled ? autoPostHold(env, text) : null;
+    // SAFETY: only a fresh incident may auto-post. An incident (or its first post) older than
+    // AUTO_POST_MAX_AGE_MINUTES (default 60) stays a draft, so old drafts are never bulk-posted
+    // when auto-posting is widened or new traffic touches them hours later.
+    if (scheduled && !held && a.incident_id != null) {
+      const maxAge = Number(env.AUTO_POST_MAX_AGE_MINUTES || 60);
+      const inc = await db.prepare("SELECT MIN(t) AS t FROM (SELECT created_at AS t FROM incidents WHERE id = ?1 UNION ALL SELECT created_at AS t FROM posts WHERE incident_id = ?1)").bind(Number(a.incident_id)).first().catch(() => null);
+      if (inc && inc.t && now - inc.t > maxAge * 60000) held = `incident is older than ${maxAge} minutes`;
+    }
     if (held) scheduled = false;
     const r = await db.prepare(`INSERT INTO posts (incident_id, state, text, image, auto_post_at, created_at, updated_at, version, last_by)
       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1, 'bot') RETURNING *`)
