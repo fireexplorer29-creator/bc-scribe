@@ -479,9 +479,28 @@ Repository instructions and local references for this run:
                 return 0
 
             for call in local_calls:
+                name = call["name"]
+                arguments = call.get("arguments", "{}")
+
+                try:
+                    parsed = json.loads(arguments or "{}")
+                    cache_key = json.dumps(
+                        {"name": name, "arguments": parsed},
+                        sort_keys=True,
+                        ensure_ascii=False,
+                    )
+                    cache_hit = cache_key in local_tool_cache
+                except (json.JSONDecodeError, TypeError):
+                    cache_hit = False
+
+                print(
+                    f"Local tool round: {name}; "
+                    f"cache={'hit' if cache_hit else 'miss'}"
+                )
+
                 result = call_local_function(
-                    call["name"],
-                    call.get("arguments", "{}"),
+                    name,
+                    arguments,
                     local_tool_cache,
                 )
 
