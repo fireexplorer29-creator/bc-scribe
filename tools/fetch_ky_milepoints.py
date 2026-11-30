@@ -68,6 +68,11 @@ def fetch_county(num):
         offset += len(feats)
 
 
+def near(a, b, km=0.3):
+    (la1, lo1), (la2, lo2) = [tuple(map(float, x.split(","))) for x in (a, b)]
+    return ((la1 - la2) * 111.0) ** 2 + ((lo1 - lo2) * 87.0) ** 2 <= km * km
+
+
 def lines_for(feats):
     pts = {}
     for f in feats:
@@ -78,10 +83,13 @@ def lines_for(feats):
         if not name:
             continue
         mile = int(round(float(a["MILEPOINT"])))
-        # A route can appear twice at one mile (a second section of the same number): keep the first, and
-        # write the other as "<route> MM <n> (2)" so neither is lost.
+        # A route can appear twice at one mile. The two sides of a divided highway (points a few dozen metres
+        # apart) are one place: keep the first. A genuinely separate section of the same route number is kept
+        # as "<route> MM <n> (2)" so neither is lost.
         key = f"{name} MM {mile}"
         val = f"{g['y']:.5f},{g['x']:.5f}"
+        if key in pts and near(pts[key], val):
+            continue
         if key in pts and pts[key] != val:
             k2 = key + " (2)"
             if k2 not in pts:
