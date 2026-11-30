@@ -13,12 +13,15 @@ Sources (public state DOT map services):
       mile, measured along the road. KY and US route miles restart at each county line; interstates run statewide.
   WV  WVDOT Mile Markers ("provided for general reference and not warranted"): the posted mile marker signs, read
       from the sign text (interstates, corridors and the other signed routes in the data).
-  OH  ODOT State Milepost (Interstate, US and State Routes; ODOT Office of Technical Services): county mileposts.
+  OH  ODOT County Milepost (ODOT Office of Technical Services): county miles, the way Ohio posts them (US 52 in
+      Lawrence County runs about 0-21), for Interstate, US, State, County and Township routes. ODOT's State
+      Milepost layer is statewide mileage (US 52 is 159-180 there) and does not match the posts.
 Milepoints are not always the exact sign location (usually within a few hundred feet).
 
 Uses only the Python standard library. Run from the repository root (Windows PowerShell):
   py tools\\fetch_milepoints.py                          (every KY, WV and OH county in local/counties.txt)
   py tools\\fetch_milepoints.py Rowan:KY:21205 Putnam:WV:54079   (also counties outside the list)
+  py tools\\fetch_milepoints.py --states OH                     (only the Ohio counties)
 """
 import json
 import re
@@ -31,11 +34,11 @@ from pathlib import Path
 
 KY_URL = "https://services2.arcgis.com/CcI36Pduqd0OR4W9/arcgis/rest/services/State_Road_Milepoints/FeatureServer/1/query"
 WV_URL = "https://services2.arcgis.com/xLpB90lOmCXYDAWo/arcgis/rest/services/WVDOT_Mile_Markers/FeatureServer/0/query"
-OH_URL = "https://tims.dot.state.oh.us/ags/rest/services/Roadway_Information/State_Milepost/MapServer/0/query"
+OH_URL = "https://tims.dot.state.oh.us/ags/rest/services/Roadway_Information/County_Milepost/MapServer/0/query"
 SOURCES = {
     "KY": "the Kentucky Transportation Cabinet's State Road Milepoints layer (public domain, CC0)",
     "WV": "WVDOT's Mile Markers layer (posted signs; general reference, not warranted)",
-    "OH": "ODOT's State Milepost layer (Office of Technical Services)",
+    "OH": "ODOT's County Milepost layer (Office of Technical Services; county miles, as posted)",
 }
 # ODOT county codes that are not simply the first three letters of the name.
 OH_CODES = {"ashland": "ASD", "ashtabula": "ATB", "champaign": "CHP", "harrison": "HAS", "monroe": "MOE",
@@ -132,7 +135,7 @@ def oh_points(name, fips):
     out = []
     for f in query_all(OH_URL, f"COUNTY='{code}'", "ROUTE_CODE,RTE_NUMBER,MILEPOST", page=10000):
         a, p = f.get("attributes") or {}, xy(f.get("geometry"))
-        kind = {"IR": "I", "US": "US", "SR": "SR"}.get(str(a.get("ROUTE_CODE") or "").upper())
+        kind = {"IR": "I", "US": "US", "SR": "SR", "CR": "County Road", "TR": "Township Road"}.get(str(a.get("ROUTE_CODE") or "").upper())
         if p and kind and a.get("MILEPOST") is not None:
             out.append((f"{kind} {num(a.get('RTE_NUMBER'))}", int(round(float(a["MILEPOST"]))), p))
     return out
@@ -185,7 +188,13 @@ def load_counties(extra):
 
 
 def main():
-    counties = load_counties(sys.argv[1:])
+    args = sys.argv[1:]
+    only = None
+    if "--states" in args:  # e.g. --states OH  (only rebuild those states' files)
+        i = args.index("--states")
+        only = {x.strip().upper() for x in args[i + 1].split(",")}
+        args = args[:i] + args[i + 2:]
+    counties = [c for c in load_counties(args) if not only or c[1] in only]
     if not counties:
         sys.exit("No KY, WV or OH counties found (local/counties.txt lines like Boyd:KY:21019).")
     outdir = Path("local/roads/mp")
