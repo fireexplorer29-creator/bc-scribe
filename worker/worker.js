@@ -109,6 +109,10 @@
  *   AUTO_POST           "on" to allow scheduled auto-posts at all. Default off: auto-posts become drafts.
  *   AUTO_POST_DELAY_MINUTES  Minimum delay before an auto-post publishes. Default 5.
  *   AUTO_POST_MAX_PER_HOUR (6), AUTO_POST_MAX_PER_DAY (30)  Over the cap, a due auto-post becomes a draft.
+ *   AUTO_POST_DRAFT_ONLY_COUNTIES  Counties never auto-posted, separated by ";" ("Raleigh County, WV; Adams County, OH"),
+ *                       matched against the post's first line. Default none. Every auto-post is also checked, when
+ *                       it is scheduled and again when it is due, for death, LOCKED-topic and phone-number wording
+ *                       (autoPostHold); a match keeps it a draft for the owner.
  *   LIVE_EDIT_MAX_ADD (700), LIVE_EDIT_MAX_REMOVE (400, or 20% of the post)  How much one agent edit may
  *                       change a published post; the footer and header emoji must stay. Every live edit is
  *                       announced in Discord.
@@ -123,8 +127,10 @@
  *   PAGE_NAME           Your page's name: review page, privacy page and notices. Default "TLR Scribe".
  *   DISCORD_USERNAME    Name the Discord webhooks post as. Default: PAGE_NAME.
  *   --- Notices ---
- *   PUSHOVER_SOUND, PUSHOVER_PRIORITY (0), PUSHOVER_AUTO_PRIORITY (1), PUSHOVER_URGENT_PRIORITY (1)
- *                       New drafts and auto-posts push; routine updates go to Discord only.
+ *   PUSHOVER_SOUND, PUSHOVER_PRIORITY (0), PUSHOVER_AUTO_PRIORITY (0), PUSHOVER_URGENT_PRIORITY (1)
+ *                       New drafts and auto-posts push; routine updates go to Discord only. An auto-post's
+ *                       push uses PUSHOVER_AUTO_PRIORITY even when the incident is urgent, and links straight to
+ *                       the post, where "Hold as draft" stops it.
  *   NOTIFY_UPDATES      "off" to skip Discord notices for draft and live-post updates.
  *   NOTIFY_URGENT_TYPES / NOTIFY_URGENT_UPDATES  Optional regex overrides for what counts as urgent.
  */
@@ -699,13 +705,13 @@ function formatLocalTime(iso) {
   return d.toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
 }
 
-async function sendPushover(env, title, message, priority) {
+async function sendPushover(env, title, message, priority, link) {
   const form = new URLSearchParams({
     token: String(env.PUSHOVER_TOKEN).trim(),
     user: String(env.PUSHOVER_USER).trim(),
     title,
     message,
-    ...(env.REVIEW_URL ? { url: String(env.REVIEW_URL).replace(/\/+$/, "") + "/review", url_title: "Open the review page" } : {}),
+    ...(link && link.url ? { url: link.url, url_title: link.title || "Open" } : env.REVIEW_URL ? { url: String(env.REVIEW_URL).replace(/\/+$/, "") + "/review", url_title: "Open the review page" } : {}),
   });
   if (env.PUSHOVER_SOUND) form.set("sound", String(env.PUSHOVER_SOUND).trim());
   const prio = priority != null ? priority : env.PUSHOVER_PRIORITY;
@@ -2140,6 +2146,25 @@ async function updateLivePost(env, cur, by, newText, note) {
   return await changePost(env, cur.id, by, null, { text: newText }, note);
 }
 
+// --- Auto-post content gate ---------------------------------------------------
+// SAFETY (not left to the prompt): a scheduled auto-post is checked when it is created and again when it
+// is due. Wording about a death, a LOCKED topic or a phone number, or a county in
+// AUTO_POST_DRAFT_ONLY_COUNTIES, keeps it a private draft for the owner. Returns the reason, or null.
+const AUTO_HOLD_DEATH = /\b(deceased|fatal(ity|ities)?|died|dies|killed|DOA|dead on arrival|coroner|medical examiner|cardiac arrest|CPR|pulseless|code 900|black tag)\b/i;
+const AUTO_HOLD_LOCKED = /\b(suicid\w*|self[- ]harm|overdos\w*|sexual(ly)? (assault|abuse|offen\w+)|rape[ds]?|molest\w*|child abuse|juvenile)\b/i;
+const AUTO_HOLD_PHONE = /(?<![\d.])\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}(?!\d)/;
+function autoPostHold(env, text) {
+  const t = String(text || "").split(/\nInformation is from live scanner/)[0];
+  if (AUTO_HOLD_DEATH.test(t)) return "death or patient-condition wording";
+  if (AUTO_HOLD_LOCKED.test(t)) return "LOCKED-topic wording";
+  if (AUTO_HOLD_PHONE.test(t)) return "phone number";
+  const header = t.split("\n")[0].toLowerCase();
+  for (const c of String(env.AUTO_POST_DRAFT_ONLY_COUNTIES || "").split(";").map((x) => x.trim().toLowerCase()).filter(Boolean)) {
+    if (header.includes(c)) return "draft-only county";
+  }
+  return null;
+}
+
 // --- Notifications for D1 posts ---------------------------------------------
 function postLink(env, id) {
   return env.REVIEW_URL ? `${String(env.REVIEW_URL).replace(/\/+$/, "")}/review#post-${id}` : undefined;
@@ -2158,7 +2183,10 @@ async function notifyPost(env, row, event, note) {
       const dry = row.state !== "scheduled" && /^dry run/i.test(String(note || ""));
       const title = row.state === "scheduled" ? `⏱️ Auto-post at ${localTime(row.auto_post_at)}: ${header}` : dry ? `🧪 Would auto-post (dry run): ${header}` : `📝 New draft: ${header}`;
       if (hook) await sendDiscord(env, title, body, urgent ? 0xe74c3c : 0x3498db, hook, postLink(env, row.id));
-      if (env.PUSHOVER_TOKEN && env.PUSHOVER_USER) await sendPushover(env, title.slice(0, 100), body.slice(0, 900), urgent ? Number(env.PUSHOVER_URGENT_PRIORITY ?? 1) : row.state === "scheduled" ? Number(env.PUSHOVER_AUTO_PRIORITY ?? 1) : null);
+      // An auto-post's push is never a critical alert by default (PUSHOVER_AUTO_PRIORITY, 0): it links to the post so the owner can hold it.
+      const prio = row.state === "scheduled" ? Number(env.PUSHOVER_AUTO_PRIORITY ?? 0) : urgent ? Number(env.PUSHOVER_URGENT_PRIORITY ?? 1) : null;
+      const link = postLink(env, row.id);
+      if (env.PUSHOVER_TOKEN && env.PUSHOVER_USER) await sendPushover(env, title.slice(0, 100), body.slice(0, 900), prio, link ? { url: link, title: row.state === "scheduled" ? "Hold or edit before it posts" : "Open this draft" } : null);
     } else if (event === "updated") {
       const hook = env.DISCORD_WEBHOOK_DRAFTS || env.DISCORD_WEBHOOK_URL;
       const last = updates.length ? updates[updates.length - 1] : "(summary changed)";
@@ -2318,7 +2346,7 @@ async function postsCron(env) {
   const db = await postsDb(env);
   const now = Date.now();
   if (publisherReady(env)) {
-    const due = await db.prepare("SELECT id FROM posts WHERE state = 'scheduled' AND auto_post_at <= ?1 ORDER BY id LIMIT 5").bind(now).all();
+    const due = await db.prepare("SELECT id, text FROM posts WHERE state = 'scheduled' AND auto_post_at <= ?1 ORDER BY id LIMIT 5").bind(now).all();
     // SAFETY: cap auto-posts per hour and per day (AUTO_POST_MAX_PER_HOUR, default 6; AUTO_POST_MAX_PER_DAY, default 30).
     // Over the cap, a due auto-post becomes a draft for the owner instead.
     const perHour = Number(env.AUTO_POST_MAX_PER_HOUR || 6), perDay = Number(env.AUTO_POST_MAX_PER_DAY || 30);
@@ -2328,6 +2356,12 @@ async function postsCron(env) {
       if (hourN >= perHour || dayN >= perDay || String(env.AUTO_POST || "off").toLowerCase() !== "on") {
         await changePost(env, r.id, "worker", null, { state: "draft", auto_post_at: null }, String(env.AUTO_POST || "off").toLowerCase() !== "on" ? "held: AUTO_POST is off" : "held: auto-post limit reached");
         console.warn("auto-post held as draft", r.id);
+        continue;
+      }
+      const held = autoPostHold(env, r.text);
+      if (held) {
+        await changePost(env, r.id, "worker", null, { state: "draft", auto_post_at: null }, `held: ${held}`);
+        console.warn("auto-post held by content gate", r.id, held);
         continue;
       }
       hourN++; dayN++;
@@ -2399,13 +2433,15 @@ async function postTool(name, a, env) {
     // sooner than AUTO_POST_DELAY_MINUTES (default 5), so the owner always has time to hold one.
     if (scheduled && String(env.AUTO_POST || "off").toLowerCase() !== "on") scheduled = false;
     if (scheduled) mins = Math.max(mins, Number(env.AUTO_POST_DELAY_MINUTES || 5), 1);
+    const held = scheduled ? autoPostHold(env, text) : null;
+    if (held) scheduled = false;
     const r = await db.prepare(`INSERT INTO posts (incident_id, state, text, image, auto_post_at, created_at, updated_at, version, last_by)
       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1, 'bot') RETURNING *`)
       .bind(a.incident_id == null ? null : Number(a.incident_id), scheduled ? "scheduled" : "draft", text, img ? JSON.stringify(img) : null, scheduled ? now + mins * 60000 : null, now).first();
     const note = String(a.note || "").trim().slice(0, 300);
-    await savePostVersion(db, r.id, 1, "bot", text, (scheduled ? `auto-post in ${mins} min` : "draft") + (note ? ` · ${note}` : ""));
+    await savePostVersion(db, r.id, 1, "bot", text, (scheduled ? `auto-post in ${mins} min` : held ? `draft (auto-post held by Worker: ${held})` : "draft") + (note ? ` · ${note}` : ""));
     await notifyPost(env, r, "created", note);
-    return { id: r.id, version: 1, state: r.state, auto_post_at: scheduled ? localTime(r.auto_post_at) : null, ...(mapNote ? { image: mapNote } : {}) };
+    return { id: r.id, version: 1, state: r.state, auto_post_at: scheduled ? localTime(r.auto_post_at) : null, ...(held ? { held: `auto-post held by Worker: ${held}; it is a private draft` } : {}), ...(mapNote ? { image: mapNote } : {}) };
   }
   if (name === "post_update") {
     const cur = await db.prepare("SELECT * FROM posts WHERE id = ?1").bind(Number(a.id)).first();
