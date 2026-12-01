@@ -8,7 +8,7 @@
 5. **Publish.** The Worker posts to the Facebook Page (Graph API), or through Publer with `PUBLISHER=publer` (docs/PUBLISHING.md), and edits live posts as updates arrive. Discord and Pushover get notices.
 
 ## Storage
-- **D1** (`DB`): alerts, context batches, incidents (tracking records), posts and their versions, run logs, corrections, storm tracker, prayer counts. Tables are created on first use; old alerts and batches are cleaned after `D1_KEEP_DAYS`.
+- **D1** (`DB`): alerts, context batches, incidents (tracking records), posts and their versions, run logs, corrections, storm tracker, prayer counts, learned radio IDs and the radio network map (the review page's Radios tab). Tables are created on first use; old alerts and batches are cleaned after `D1_KEEP_DAYS`.
 - **KV** (`SEEN`): poller cursors, wake timing, notice de-duplication.
 
 ## Safety

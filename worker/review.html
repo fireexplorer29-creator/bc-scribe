@@ -91,13 +91,13 @@ function buildHead(h) {
 }
 const pubName = () => (state.list && state.list.publisher) || "Facebook";
 function imgSrc(image) { if (!image) return ""; const q = new URLSearchParams(image); return API + "image?" + q.toString(); }
-const TABS = [["draft", "Drafts"], ["scheduled", "Auto-posts"], ["published", "Live"], ["prayers", "🙏"], ["fixes", "Fixes"], ["logs", "Run logs"]];
+const TABS = [["draft", "Drafts"], ["scheduled", "Auto-posts"], ["published", "Live"], ["prayers", "🙏"], ["fixes", "Fixes"], ["radios", "Radios"], ["logs", "Run logs"]];
 function setHeader(title, showBack, showTabs) {
   $("#htitle").textContent = title; $("#back").style.display = showBack ? "flex" : "none";
   $("#tabs").style.display = showTabs ? "flex" : "none";
   $("#tabs").innerHTML = TABS.filter(([k]) => k !== "prayers" || (state.list && state.list.prayers)).map(([k, v]) => {
     const n = state.list && state.list[k] ? " · " + state.list[k].length : "";
-    return `<button class="tab ${state.tab === k ? "on" : ""}" onclick="state.tab='${k}';location.hash='';route()">${v}${["fixes", "logs", "prayers"].includes(k) ? "" : n}</button>`;
+    return `<button class="tab ${state.tab === k ? "on" : ""}" onclick="state.tab='${k}';location.hash='';route()">${v}${["fixes", "logs", "prayers", "radios"].includes(k) ? "" : n}</button>`;
   }).join("");
 }
 async function route() {
@@ -107,6 +107,7 @@ async function route() {
     if (state.tab === "logs") return await showLogs();
     if (state.tab === "prayers") return await showPrayers();
     if (state.tab === "fixes") return await showFixes();
+    if (state.tab === "radios") return await showRadios();
     await showList();
   } catch (e) { $("#main").innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
 }
@@ -122,7 +123,7 @@ async function autoRefresh() {
     if (m) { if (!m[2]) await showPost(Number(m[1]), true); }
     else if (state.tab === "logs") await showLogs(true);
     else if (state.tab === "prayers") await showPrayers(true);
-    else if (state.tab !== "fixes") await showList(true);
+    else if (state.tab !== "fixes" && state.tab !== "radios") await showList(true);
   } catch (e) {}
 }
 setInterval(autoRefresh, 20000);
@@ -370,6 +371,63 @@ async function showFixes() {
     ((r.corrections || []).map((c) => `<div class="card" style="cursor:default"><div class="meta" style="flex:1"><span class="title">${esc(c.heard)} → ${esc(c.means)}</span><span class="small">${esc(c.scope || "everywhere")} · added ${esc(c.created)}</span></div><button class="btn danger" data-del="${c.id}" style="height:44px">Remove</button></div>`).join("") || `<div class="empty">No fixes saved yet.</div>`);
   $("#add").onclick = async () => { try { await api("corrections", { heard: $("#c_heard").value, means: $("#c_means").value, scope: $("#c_scope").value }); toast("Saved"); showFixes(); } catch (e) { toast(e.message); } };
   document.querySelectorAll("[data-del]").forEach((b) => (b.onclick = async () => { if (!confirm("Remove this fix?")) return; await api("corrections/delete", { id: Number(b.dataset.del) }); showFixes(); }));
+}
+
+// RADIOS: what the Worker learned about each 🆔 radio ID, and the network map. Your choices win and are never relearned.
+async function showRadios() {
+  setHeader("Radios", false, true);
+  state.rq = state.rq || ""; state.rshow = state.rshow || "";
+  const r = await api("radios?q=" + encodeURIComponent(state.rq) + "&show=" + state.rshow);
+  const t = r.totals || {};
+  const roleText = (x) => {
+    if (x.owner_state === "ignored") return "Ignored (no label)";
+    if (x.owner_state === "set") return "✔ " + (x.owner_label || x.owner_role || "");
+    if (x.learned_role === "dispatch") return "~Dispatch" + (x.learned_tgs.length ? " on " + x.learned_tgs.map((tg) => (x.talkgroups.find((g) => g.tg === tg) || {}).label || tg).join(", ") : "");
+    if (x.learned_role === "unit") return "~" + x.learned_label + (r.unitLabels ? "" : " (shadow: not sent to the bot)");
+    return "Not sure yet";
+  };
+  const card = (x) => `<div class="card" style="cursor:default;flex-direction:column;gap:6px">
+      <div><span class="title">${esc(x.unit_ref)} · ${esc(roleText(x))}</span></div>
+      <div class="small">${esc(x.network)}${x.system ? " · " + esc(x.system) : ""} · heard ${x.heard}× · last ${esc(x.last)}</div>
+      <div class="small">${x.talkgroups.map((g) => esc((g.label || g.tg) + " ×" + g.n)).join(" · ")}${x.says.length ? " · says " + x.says.map(esc).join(", ") : ""}</div>
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        ${!x.owner_state && x.learned_role ? `<button class="btn" data-k="${esc(x.k)}" data-a="confirm">Confirm</button>` : ""}
+        <button class="btn" data-k="${esc(x.k)}" data-a="rename">Rename</button>
+        ${x.owner_state !== "ignored" ? `<button class="btn danger" data-k="${esc(x.k)}" data-a="ignore">Ignore</button>` : ""}
+        ${x.owner_state ? `<button class="btn" data-k="${esc(x.k)}" data-a="reset">Back to learning</button>` : ""}
+      </div></div>`;
+  const sugg = (r.suggestions || []).map((s, i) => `<div class="box" style="gap:6px"><div><b>${esc(s.from)}</b> and <b>${esc(s.into)}</b> share ${s.shared} radios (${s.examples.map(esc).join(", ")}…). Same network?</div>
+      <div class="small">Talkgroups on ${esc(s.from)} where they were heard: ${s.talkgroups.map((g) => esc((g.label || "") + " [" + g.tg + "]")).join(", ")}</div>
+      <button class="btn" data-sugg="${i}">Map those talkgroups into ${esc(s.into.startsWith("sys:") ? "one network" : s.into)}</button></div>`).join("");
+  $("#main").innerHTML = `<div class="box"><div class="small">${r.on ? "" : "<b>Learning is off (RADIO_LEARN=off).</b> "}${t.radios || 0} radios · ${t.dispatch || 0} learned dispatch · ${t.units || 0} learned units · ${t.owner || 0} set by you.
+      Learned dispatch labels go to the bot as "~Dispatch". Learned unit labels ${r.unitLabels ? "go to the bot too" : "stay here until RADIO_UNIT_LABELS=on"}. Labels never appear in posts.</div>
+      <div class="row" style="gap:8px"><input id="rq" placeholder="Search ID, network, system, talkgroup" value="${esc(state.rq)}">
+      <select id="rshow" style="max-width:160px">${[["", "All"], ["dispatch", "Dispatch"], ["unit", "Learned units"], ["owner", "Set by you"]].map(([v, l]) => `<option value="${v}" ${state.rshow === v ? "selected" : ""}>${l}</option>`).join("")}</select></div></div>
+    <div class="box"><h2 style="margin:0">Network map</h2>
+      <div class="small">Radio IDs belong to the radio network, not the ThinLine system. Map a ThinLine system (e.g. 5454) or one system/talkgroup (e.g. 54011/4109) to a network name. A talkgroup rule beats a system rule; anything unmapped is its own network.</div>
+      ${(r.networks || []).map((n) => `<div class="row" style="gap:8px;align-items:center"><span style="flex:1">${esc(n.rule)} → <b>${esc(n.network)}</b></span><button class="btn danger" data-rmnet="${esc(n.rule)}" style="height:40px">Remove</button></div>`).join("") || `<div class="small">No rules yet.</div>`}
+      <div class="row" style="gap:8px"><input id="n_rule" placeholder="5454 or 54011/4109"><input id="n_net" placeholder="Network, e.g. WVSIRN"><button class="btn" id="n_add">Add</button></div>
+      ${sugg}</div>` + ((r.radios || []).map(card).join("") || `<div class="empty">No radios yet. They appear a few minutes after traffic with radio IDs comes in.</div>`);
+  $("#rq").onchange = () => { state.rq = $("#rq").value.trim(); showRadios(); };
+  $("#rshow").onchange = () => { state.rshow = $("#rshow").value; showRadios(); };
+  const net = async (body) => { try { await api("radios/network", body); toast("Saved"); showRadios(); } catch (e) { toast(e.message, 6000); } };
+  $("#n_add").onclick = () => net({ rule: $("#n_rule").value.trim(), network: $("#n_net").value.trim() });
+  document.querySelectorAll("[data-rmnet]").forEach((b) => (b.onclick = () => { if (confirm("Remove this rule?")) net({ rule: b.dataset.rmnet, remove: true }); }));
+  document.querySelectorAll("[data-sugg]").forEach((b) => (b.onclick = async () => {
+    const s = r.suggestions[Number(b.dataset.sugg)];
+    const name = s.into.startsWith("sys:") ? prompt("Name for this network (e.g. WVSIRN):", "") : s.into;
+    if (!name) return;
+    try {
+      if (s.into.startsWith("sys:")) await api("radios/network", { rule: s.into.slice(4), network: name });
+      for (const g of s.talkgroups) await api("radios/network", { rule: g.tg, network: name });
+      toast("Mapped"); showRadios();
+    } catch (e) { toast(e.message, 6000); }
+  }));
+  document.querySelectorAll("[data-a]").forEach((b) => (b.onclick = async () => {
+    const body = { k: b.dataset.k, action: b.dataset.a };
+    if (body.action === "rename") { const l = prompt("Unit or role for this radio (e.g. Medic 5, Engine 8, Dispatch). Never a person's name:", ""); if (!l) return; body.label = l; }
+    try { await api("radios/set", body); toast("Saved"); showRadios(); } catch (e) { toast(e.message, 6000); }
+  }));
 }
 
 async function showPrayers(quiet, refresh, scan) {

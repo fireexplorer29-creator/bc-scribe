@@ -106,6 +106,8 @@ The review page (`/review`) is where you read, edit and publish drafts. It must 
 - `REVIEW_TOKEN` is only for testing before Access is set up; it stops working once Access is configured.
 - `/status` needs the header `X-Status-Secret` (set `STATUS_SECRET`, or it uses `TLR_SECRET`).
 
+**Radios tab.** When ThinLine sends radio IDs (P25, DMR, MDC1200, FleetSync), the Worker learns which radio is the dispatch console on each talkgroup and which unit each radio probably is, and tags radio lines for the bot ("🆔 6 (~Dispatch)"). Dispatch labels go to the bot right away. Learned unit labels stay on the Radios tab until you set `RADIO_UNIT_LABELS=on`. On the tab you can **Confirm**, **Rename** (a unit or role, never a person's name) or **Ignore** a radio, and your choice is never relearned. Fill in the **network map** first if you have a statewide network: radio IDs belong to the radio network, not the ThinLine system, so map each ThinLine system (e.g. `5454 → WVSIRN`) or a single talkgroup (`54011/4109 → WVSIRN`) to its network. Anything unmapped counts as its own network. The tab suggests merges when the same radios show up under two networks. Channels with no radio IDs (most analog) work as before. `RADIO_LEARN=off` turns all of this off.
+
 ## 4. Facebook
 **No publishing?** Skip this step (and `PRIVACY_*`). The review page still works for drafts; Publish stays off. The railroad profile always works this way.
 
