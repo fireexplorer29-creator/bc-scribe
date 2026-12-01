@@ -410,7 +410,10 @@ async function showRadios() {
   const uniq = (xs) => [...new Set(xs.filter(Boolean))].sort((a, b) => String(a).localeCompare(String(b)));
   const nets = uniq(all.map((x) => x.network)), systems = uniq(all.map((x) => x.system));
   const tgOpts = new Map();
-  for (const x of all) for (const g of x.talkgroups) if (!tgOpts.has(g.tg)) tgOpts.set(g.tg, g.label || tgName.get(g.tg) || g.tg);
+  // With a System picked, the Talkgroup filter lists only that system's talkgroups (and drops a choice from another system).
+  const sysRefs = new Set(rf.sys ? all.filter((x) => x.system === rf.sys).flatMap((x) => x.talkgroups.map((g) => g.tg.split("/")[0])) : []);
+  for (const x of all) for (const g of x.talkgroups) if (!tgOpts.has(g.tg) && (!rf.sys || sysRefs.has(g.tg.split("/")[0]))) tgOpts.set(g.tg, g.label || tgName.get(g.tg) || g.tg);
+  if (rf.tg && !tgOpts.has(rf.tg)) rf.tg = "";
   const opt = (v, l, cur) => `<option value="${esc(v)}" ${cur === v ? "selected" : ""}>${esc(l)}</option>`;
   const sel = (id, label, cur, list) => `<select id="${id}" aria-label="${label}">${opt("", label + ": all", cur)}${list.map(([v, l]) => opt(v, l, cur)).join("")}</select>`;
   const COLS = [["unit_ref", "ID"], ["label", "Label"], ["role", "Role"], ["network", "Network"], ["system", "System"], ["tg", "Top talkgroup"], ["heard", "Heard"], ["last", "Last heard"], ["", ""]];
