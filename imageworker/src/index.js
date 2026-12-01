@@ -14,7 +14,7 @@ import oswaldBold from "../fonts/Oswald_700Bold.ttf";
 import interSemi from "../fonts/Inter_600SemiBold.ttf";
 import interReg from "../fonts/Inter_400Regular.ttf";
 // Your logo, drawn in the bottom-right of the text band: replace logo.png with a PNG (transparent background,
-// square, about 300x300 px or larger). The 1x1 placeholder in the repo means no logo.
+// square, about 600x600 px). The 1x1 placeholder in the repo means no logo.
 import logoPng from "../logo.png";
 import { buildSvg, mapboxStaticUrl, accentFor, toBase64 } from "./render.js";
 
