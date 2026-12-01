@@ -62,7 +62,22 @@ npx wrangler secret put TLR_SECRET -c local\wrangler.toml
 npx wrangler secret put MCP_SECRET -c local\wrangler.toml
 npx wrangler secret put STATUS_SECRET -c local\wrangler.toml
 ```
-Put every Text variable in `local/wrangler.toml` `[vars]`: a variable added only in the dashboard is removed by the next `wrangler deploy`.
+Put every Text variable in `local/wrangler.toml` `[vars]`: a variable added only in the dashboard is removed by the next `wrangler deploy`. Or add `keep_vars = true` and keep them in the dashboard.
+
+**C. Auto-deploy from GitHub (Workers Builds)**
+Every push to `main` that changes the Worker deploys it; no pasting. Works for a Worker made with A or B.
+1. Write `local/wrangler.toml` (copy `worker/wrangler.toml`) to match the live Worker exactly: its name, `main = "../worker/worker.js"`, `compatibility_date`, the D1 binding (`DB` or `WAKELOCK`, with its database id), KV `SEEN` (its namespace id), the `* * * * *` cron, any `[[services]]` (e.g. `IMAGE_WORKER`), custom domains under `routes`, `[observability] enabled = true` if Workers Logs is on, and `keep_vars = true` so the dashboard's Text variables stay. Read each id from the dashboard (Storage & Databases → D1 / KV). A wrong or missing binding is removed from the live Worker on deploy. Secrets are never touched.
+2. Check it: `node tools/check_deploy.mjs local/wrangler.toml` (fails on placeholders, missing bindings, missing cron, or an old copy of the review page in `worker.js`). Commit and push it.
+3. Cloudflare: Workers & Pages → your Worker → **Settings → Build → Connect** → GitHub → your instance repo:
+   - Branch: `main`
+   - Build command: `node tools/check_deploy.mjs local/wrangler.toml && node tests/run-all.mjs`
+   - Deploy command: `npx wrangler deploy -c local/wrangler.toml`
+   - Root directory: `/` (blank)
+   - Build watch paths, include: `worker/*`, `local/wrangler.toml` (rule and road edits then don't redeploy)
+   - Builds for non-production branches: off
+4. Watch the first build under **Deployments**; it should end with the new version active. If the tests fail with an error about `node:sqlite`, add the build variable `NODE_VERSION` = `22`.
+
+After this, don't edit code in the dashboard: the next build replaces it. A failing build deploys nothing and the live version keeps running.
 
 **Check it.** Every setting is documented at the top of `worker/worker.js`. Easiest: once the review page works, open `https://<your-worker>/review/setup`. It checks every binding and secret, what the ThinLine key is allowed to do, which systems it can hear, the connector, the task triggers, publishing and notices, and says how to fix each missing piece. Or open `/status` with the `X-Status-Secret` header:
 ```powershell

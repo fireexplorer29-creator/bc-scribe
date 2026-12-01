@@ -29,4 +29,5 @@ A profile is a `RULES.md` plus templates. The Worker and connector are the same 
 - Worker talkgroup check: once a day it saves ThinLine's talkgroup list and reports new, renamed and removed talkgroups (Discord log channel, `/status`, `/review/setup`, the `talkgroups` tool). `TALKGROUP_CHECK=off` turns it off.
 - `/review/setup` (Worker): one-page setup check behind the review sign-in, with a fix for every missing piece.
 - `tools/build_worker.py`: inlines `worker/review.html` into `worker.js`.
+- `tools/check_deploy.mjs`: pre-deploy check of a wrangler config (ids, bindings, cron, keep_vars, review page inlined); the build command of a GitHub auto-deploy.
 - `tools/import_symbols.py`: turns a saved railfan wiki symbol page into `local/symbols/<railroad>.csv` for the railroad profile.
