@@ -38,7 +38,7 @@ assert.equal(c.state, "scheduled");
 const at = sq.prepare("SELECT auto_post_at, created_at FROM posts WHERE id = ?").get(c.id);
 assert.ok(at.auto_post_at - at.created_at >= 5 * 60000 - 10);
 // 3. caps: 2 per hour; the third due auto-post becomes a draft
-env = { ...base, AUTO_POST: "on", AUTO_POST_MAX_PER_HOUR: "2" };
+env = { ...base, AUTO_POST: "on", AUTO_POST_MAX_PER_HOUR: "2", AUTO_POST_NEEDS_MAP: "off" }; // map gate: tests/mapfill.mjs
 const ids = [c.id, (await mcp("post_create", { text: T("C"), auto_post_minutes: 5, image: { e: "🔥", l1: "FIRE", mode: "town", q: "Ashland, KY" } })).id, (await mcp("post_create", { text: T("D"), auto_post_minutes: 5 })).id];
 sq.prepare("UPDATE posts SET auto_post_at = 0 WHERE state = 'scheduled'").run();
 await cron();

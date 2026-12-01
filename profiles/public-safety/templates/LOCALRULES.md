@@ -39,7 +39,7 @@ SETTINGS
 - STRUCTURE_FIRE_AUTO: confirmed   (confirmed = a structure fire auto-posts only on a working fire or multiple callers; dispatched = on the dispatch, labeled "Possible Structure Fire" until confirmed)
 - AUTO_POST_LOCATION: reference   (reference = an auto-posted crash, fire or road block needs a point of reference: block, intersection, mile marker, business or landmark; road = a verified road name is enough. A town or county alone never auto-posts)
 - DRAFT_ONLY_COUNTIES: none   (incidents in these counties are never auto-posted)
-- IMAGES: drafts   (off = no map images; drafts = map image on new private drafts only; all = also on new auto-posts)
+- IMAGES: on   (off = no map images; on = a map image on every new incident post, drafts and auto-posts; older "drafts"/"all" also mean on)
 - STORM_MODE: on   (off = storm calls are always handled one by one)
 - STORM_ROUNDUP: region   (region = one storm roundup post for every affected county; county = a separate roundup per county)
 - STORM_THRESHOLD: 5 / 4 / 3   (storm calls in one county within 60 minutes that start storm mode at weather level 0 / 1 / 2)

@@ -108,6 +108,8 @@
  *   --- Safety limits (enforced by the Worker, whatever the agent does) ---
  *   AUTO_POST           "on" to allow scheduled auto-posts at all. Default off: auto-posts become drafts.
  *   AUTO_POST_DELAY_MINUTES  Minimum delay before an auto-post publishes. Default 5.
+ *   AUTO_POST_NEEDS_MAP With map images set up, an auto-post that has no saved map point when it comes due
+ *                       becomes a draft instead. Default on; "off" posts it anyway (text, or the image drawn as it can).
  *   AUTO_POST_MAX_PER_HOUR (6), AUTO_POST_MAX_PER_DAY (30)  Over the cap, a due auto-post becomes a draft.
  *   AUTO_POST_MAX_AGE_MINUTES (60)  An incident first seen longer ago than this never auto-posts (stays a draft).
  *   AUTO_POST_DRAFT_ONLY_COUNTIES  Counties never auto-posted, separated by ";" ("Raleigh County, WV; Adams County, OH"),
@@ -1863,6 +1865,73 @@ function cleanImage(img) {
   }
   return out.l1 || out.q || out.lat ? out : null;
 }
+// Map images are on when the image Worker is set up (IMAGE_BASE and IMAGE_KEY).
+function imagesOn(env) { return !!(env.IMAGE_BASE && env.IMAGE_KEY); }
+// SAFETY NET for map images: the scribe is told to send an image with every incident post, but when it leaves
+// it out (or sends only some of the lines), the Worker fills what is missing from the post's header line
+// ("<emoji> <Label> · <location> · <town>, <County> County, <ST> · <date>"), so an image is always attempted
+// and its lines are never blank. Storm roundups and official public alerts get none (RULES.md MAP IMAGE).
+const IMG_NO_FILL = /\b(storm|weather|amber alert|silver alert|blue alert|endangered|roundup)\b/i;
+function imageFromHeader(text) {
+  const header = String(text || "").split("\n")[0].trim();
+  const parts = header.split(" · ").map((x) => x.trim()).filter(Boolean);
+  if (parts.length < 3) return null;
+  const m = parts[0].match(/^(\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic})*)\s*(.+)$/u);
+  if (!m) return null;
+  const [, e, label] = m;
+  if (IMG_NO_FILL.test(label)) return null;
+  const place = parts[parts.length - 2];
+  const pm = place.match(/^(?:(.+?), )?([^,]+?) County, ([A-Z]{2})$/);
+  if (!pm) return null;
+  const [, town, county, st] = pm;
+  const loc = parts.slice(1, -2).join(" · ").replace(/\s*\([^)]*\)/g, "").trim();
+  // Line 1 is the broad label; "with Injuries", "No Injuries", "Possible Entrapment" after it go to line 2.
+  const lm = label.match(/^(.+?)(?:,\s*|\s+with\s+)(.+)$/i);
+  const l1 = (lm ? lm[1] : label).toUpperCase().slice(0, 40);
+  let l2 = lm ? lm[2].replace(/^injuries$/i, "Injuries reported") : "";
+  l2 = l2 ? l2.charAt(0).toUpperCase() + l2.slice(1).toLowerCase() : "";
+  const l3 = [town ? town.replace(/ Township$/, " Twp") : null, `${county} Co`, st].filter(Boolean).join(", ");
+  const qTown = town && !/ Township$/.test(town) ? `${town}, ${st}` : `${county} County, ${st}`;
+  let mode = town && !/ Township$/.test(town) ? "town" : "county", q = town && !/ Township$/.test(town) ? `${town}, ${county} County, ${st}` : `${county} County, ${st}`;
+  let short = "";
+  if (loc && !/\b(MM|mile marker|exit)\s*\d/i.test(loc) && !/location not given/i.test(loc)) {
+    const blk = loc.match(/^(\d+)(?:-(\d+))? block of (.+)$/i);
+    const biz = loc.match(/^([^,]+), (\d+[A-Za-z]? .+)$/);
+    const cross = loc.match(/^(.+?) (?:and|&|at) (.+)$/i);
+    if (blk) { mode = "block"; q = `${blk[1] === "0" && blk[2] ? blk[2] : blk[1]} ${blk[3]}, ${qTown}`; short = blk[3]; }
+    else if (biz) { mode = "pin"; q = `${biz[2]}, ${qTown}`; short = biz[2].replace(/^\d+[A-Za-z]? /, ""); }
+    else if (/^\d+[A-Za-z]? /.test(loc)) { mode = "pin"; q = `${loc}, ${qTown}`; short = loc.replace(/^\d+[A-Za-z]? /, ""); }
+    else if (cross && !/\bnear\b/i.test(cross[1])) { mode = "pin"; q = `${cross[1]} and ${cross[2].split(",")[0]}, ${qTown}`; short = `${cross[1]} and ${cross[2].split(",")[0]}`; }
+    else { const road = loc.split(/,| near | north of | south of | east of | west of /i)[0].trim(); mode = "road"; q = `${road}, ${qTown}`; short = road; }
+  } else if (loc) short = loc.replace(/^(I-\d+)\s+(east|west|north|south)bound/i, (x, r, d) => `${r} ${d[0].toUpperCase()}B`).replace(/mile marker/i, "MM");
+  if (!l2 && short) l2 = short.length <= 32 ? short : short.slice(0, 32).replace(/\s+\S*$/, "");
+  const out = { e, l1, l3, mode, q };
+  if (l2) out.l2 = l2;
+  return out;
+}
+// Fill the lines and place an image is missing from the header; what the scribe sent always wins.
+function fillImage(env, img, text) {
+  if (!imagesOn(env)) return { img, filled: false };
+  const d = imageFromHeader(text);
+  if (!d) return { img, filled: false };
+  if (!img) return { img: d, filled: true };
+  const out = { ...img };
+  let filled = false;
+  for (const k of ["e", "l1", "l2", "l3"]) if (!out[k] && d[k]) { out[k] = d[k]; filled = true; }
+  if (!out.q && !(out.lat && out.lon)) { out.q = d.q; if (!out.mode) out.mode = d.mode; filled = true; }
+  if (!out.mode) { out.mode = d.mode; filled = true; }
+  return { img: out, filled };
+}
+// SAFETY: with map images set up, an auto-post goes out only with a map point (lat/lon saved by the map check).
+// Without one it is still scheduled, so the scribe or the owner can fix the image, but when it comes due the
+// Worker turns it into a draft. AUTO_POST_NEEDS_MAP=off turns this off.
+function mapHold(env, imageJson) {
+  if (!imagesOn(env) || String(env.AUTO_POST_NEEDS_MAP || "on").toLowerCase() === "off") return null;
+  const img = typeof imageJson === "string" ? safeParse(imageJson || "null") : imageJson;
+  if (!img) return "no map image";
+  if (!(img.lat && img.lon)) return "map point not found";
+  return null;
+}
 // Image URLs are SIGNED (sig = HMAC-SHA256 of the parameters with IMAGE_KEY), so the key itself never leaves
 // the Worker: Facebook and Publer only ever see a URL that draws that one image.
 async function imageUrl(env, img) {
@@ -2352,7 +2421,7 @@ async function postsCron(env) {
   const db = await postsDb(env);
   const now = Date.now();
   if (publisherReady(env)) {
-    const due = await db.prepare("SELECT id, text FROM posts WHERE state = 'scheduled' AND auto_post_at <= ?1 ORDER BY id LIMIT 5").bind(now).all();
+    const due = await db.prepare("SELECT id, text, image FROM posts WHERE state = 'scheduled' AND auto_post_at <= ?1 ORDER BY id LIMIT 5").bind(now).all();
     // SAFETY: cap auto-posts per hour and per day (AUTO_POST_MAX_PER_HOUR, default 6; AUTO_POST_MAX_PER_DAY, default 30).
     // Over the cap, a due auto-post becomes a draft for the owner instead.
     const perHour = Number(env.AUTO_POST_MAX_PER_HOUR || 6), perDay = Number(env.AUTO_POST_MAX_PER_DAY || 30);
@@ -2364,7 +2433,7 @@ async function postsCron(env) {
         console.warn("auto-post held as draft", r.id);
         continue;
       }
-      const held = autoPostHold(env, r.text);
+      const held = autoPostHold(env, r.text) || mapHold(env, r.image);
       if (held) {
         await changePost(env, r.id, "worker", null, { state: "draft", auto_post_at: null }, `held: ${held}`);
         console.warn("auto-post held by content gate", r.id, held);
@@ -2394,7 +2463,7 @@ const POST_TOOLS = [
   },
   {
     name: "post_create",
-    description: "Create a private draft (default) or, only for an incident that meets AUTO-POST, a scheduled auto-post (auto_post_minutes = AUTO_POST_DELAY_MINUTES). text is the complete post. image is the map image parameters (e, l1, l2, l3, mode, q or lat+lon, optional z), never a URL. incident_id links the tracking record. Returns id and version, and with a q image also image: where the map landed (the point is saved as lat/lon) or 'map NOT FOUND' with how to fix it (post_update with a better q or lat/lon).",
+    description: "Create a private draft (default) or, only for an incident that meets AUTO-POST, a scheduled auto-post (auto_post_minutes = AUTO_POST_DELAY_MINUTES). text is the complete post. image is the map image parameters (e, l1, l2, l3, mode, q or lat+lon, optional z), never a URL. incident_id links the tracking record. Leave nothing out of image: a missing image or line is filled from the header, and an auto-post without a map point becomes a draft when due (map_warning). Returns id and version, and with a q image also image: where the map landed (the point is saved as lat/lon) or 'map NOT FOUND' with how to fix it (post_update with a better q or lat/lon).",
     inputSchema: { type: "object", required: ["text"], properties: {
       text: { type: "string" }, incident_id: { type: "integer" }, auto_post_minutes: { type: "integer" },
       note: { type: "string", description: "DRY RUN only: \"dry run: would auto-post (<category>: <confirming words>)\". Saved in the post's history and shown in the new-draft notice." },
@@ -2432,7 +2501,9 @@ async function postTool(name, a, env) {
   if (name === "post_create") {
     const text = String(a.text || "").trim();
     if (!text) throw new Error("text is required");
-    const { img, note: mapNote } = await locateImage(env, cleanImage(a.image));
+    const fill = fillImage(env, cleanImage(a.image), text);
+    const { img, note: mapNote0 } = await locateImage(env, cleanImage(fill.img));
+    const mapNote = fill.filled ? `${mapNote0 || "image"} (lines or place filled by the Worker from the header: check them, and send a better image with post_update if they are wrong)` : mapNote0;
     let mins = Number(a.auto_post_minutes);
     let scheduled = Number.isFinite(mins) && mins > 0;
     // SAFETY (not left to the prompt): auto-posts only when the Worker's AUTO_POST is "on", and never
@@ -2455,7 +2526,9 @@ async function postTool(name, a, env) {
     const note = String(a.note || "").trim().slice(0, 300);
     await savePostVersion(db, r.id, 1, "bot", text, (scheduled ? `auto-post in ${mins} min` : held ? `draft (auto-post held by Worker: ${held})` : "draft") + (note ? ` · ${note}` : ""));
     await notifyPost(env, r, "created", note);
-    return { id: r.id, version: 1, state: r.state, auto_post_at: scheduled ? localTime(r.auto_post_at) : null, ...(held ? { held: `auto-post held by Worker: ${held}; it is a private draft` } : {}), ...(mapNote ? { image: mapNote } : {}) };
+    const noMap = scheduled ? mapHold(env, img) : null;
+    return { id: r.id, version: 1, state: r.state, auto_post_at: scheduled ? localTime(r.auto_post_at) : null, ...(held ? { held: `auto-post held by Worker: ${held}; it is a private draft` } : {}), ...(mapNote ? { image: mapNote } : {}),
+      ...(noMap ? { map_warning: `${noMap}: fix the image with post_update (lat/lon from the road file, or a q the map finds) before ${localTime(r.auto_post_at)}, or the Worker turns this auto-post into a draft` } : {}) };
   }
   if (name === "post_update") {
     const cur = await db.prepare("SELECT * FROM posts WHERE id = ?1").bind(Number(a.id)).first();
@@ -2480,6 +2553,12 @@ async function postTool(name, a, env) {
         if (a.image.q && !a.image.lat) { delete merged.lat; delete merged.lon; }
         if (a.image.lat && !a.image.q) delete merged.q;
         ({ img, note: mapNote } = await locateImage(env, cleanImage(merged)));
+      }
+      if (img === undefined && imagesOn(env)) {
+        // A draft still missing its image (or some of its lines) gets them from the new header.
+        const old = safeParse(cur.image || "null");
+        const fill = fillImage(env, old, text);
+        if (fill.filled) ({ img, note: mapNote } = await locateImage(env, cleanImage(fill.img)));
       }
       if (img !== undefined) fields.image = img ? JSON.stringify(img) : null;
       row = await changePost(env, cur.id, "bot", a.version, fields, a.note);
