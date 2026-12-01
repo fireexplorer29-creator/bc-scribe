@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 "system","label","role","can_start","default_place","also_matches","system_ref","talkgroup_ref"
 "TXWARN- Brazoria County","Alvin FD Primary","fire paging (dispatch tones out departments)","YES","Brazoria County, TX","","1","789"
 "TXWARN- Brazoria County","Alvin EMS","EMS dispatch and updates","NO","Brazoria County, TX","","1","795"
@@ -26,8 +25,3 @@
 "TXWARN- Brazoria County","WColumbia FD","fire paging (dispatch tones out departments)","YES","Brazoria County, TX","","1","1552"
 "TXWARN- Brazoria County","West Brazos EMS Disp","EMS dispatch and updates","NO","Brazoria County, TX","","1","1508"
 "TXWARN- Brazoria County","WildPeach FD","fire paging (dispatch tones out departments)","YES","Brazoria County, TX","","1","1554"
-=======
-system,label,role,can_start,default_place,also_matches,system_ref,talkgroup_ref
-Example County ST Public Safety,ECFIRE,fire paging (dispatch tones out departments),yes,"place from transcript, else Example County, ST",Example Fire Dispatch,00000,101
-Example County ST Public Safety,ECEMS,EMS dispatch and updates,NO (updates only),"Example County, ST",,00000,102
->>>>>>> origin/main
