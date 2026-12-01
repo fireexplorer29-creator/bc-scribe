@@ -110,6 +110,14 @@ kv.set("tg:snap", JSON.stringify({ "54011/1131": ["Test County", "EMS DISP", ""]
   assert.ok(cj.systems.some((x) => x.ref === "5454" && x.label === "State Police") && cj.systems.some((x) => x.ref === "54011"), JSON.stringify(cj.systems));
   assert.ok(cj.talkgroups.some((g) => g.key === "54011/2222" && g.label === "LAW 2"), "heard talkgroup listed: " + JSON.stringify(cj.talkgroups)); }
 
+// Transcripts for one radio, from saved batches and alerts only, matched by exact ID and network
+{ const [ls, lj] = await rv("radios/lines?k=" + encodeURIComponent("sys:54011|114"));
+  assert.equal(ls, 200);
+  assert.ok(lj.lines.length > 0 && lj.lines.every((l) => /114/.test(l.text) || l.text.length), JSON.stringify(lj).slice(0, 300));
+  assert.ok(lj.lines.some((l) => l.text.startsWith("114 COPY WERE EN ROUTE")), JSON.stringify(lj.lines.slice(0, 3)));
+  const [, l6] = await rv("radios/lines?k=" + encodeURIComponent("sys:54011|6"));
+  assert.ok(l6.lines.length && l6.lines.every((l) => !/^114 (ON SCENE|WERE EN ROUTE|COPY WERE)/.test(l.text)), "radio 6 lines only"); }
+
 // Owner choices on the Radios tab
 let [st, list] = await rv("radios");
 assert.equal(st, 200);
@@ -131,6 +139,15 @@ assert.equal(row("sys:54011|6").owner_state, null);
 await rv("radios/set", { k: "sys:54011|777", action: "rename", label: "dispatch" });
 assert.equal(row("sys:54011|777").owner_role, "dispatch");
 assert.equal(row("sys:54011|777").owner_label, "Dispatch");
+
+// CSV export: owner labels by default, learned ones with ?learned=1, one row per ThinLine system
+{ const ex = async (q) => (await W.fetch(new Request("https://x/review/api/radios/export" + q, { headers: { Cookie: "scribe_review=rt", "X-Scribe": "1" } }), env, {})).text();
+  const own = await ex("");
+  assert.ok(own.startsWith("system_ref,unit_ref,label,role,source,network\n"), own);
+  assert.ok(own.includes("54011,114,Squad 14,unit,owner,sys:54011"), own);
+  assert.ok(!own.includes(",learned,"), own);
+  const all = await ex("?learned=1");
+  assert.ok(all.includes(",learned,"), all); }
 
 // Alerts get labels too (webhook path)
 const [s2] = await (async () => { const r = await W.fetch(new Request("https://x/", { method: "POST", headers: { "X-Webhook-Secret": "t", "Content-Type": "application/json" }, body: JSON.stringify({ message: "Test County / EMS DISP", transcription: "STATION 6 STRUCTURE FIRE 100 ELM STREET", timestamp: now, metadata: { callId: 99999, systemRef: 54011, talkgroupRef: 1131, units: [6] } }) }), env, { waitUntil() {} }); return [r.status]; })();

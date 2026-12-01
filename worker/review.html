@@ -54,6 +54,7 @@ h2{margin:6px 0 0;font-size:12px;font-weight:600;letter-spacing:.06em;text-trans
 .rtable tr:last-child td{border-bottom:0}
 .rbtn{height:32px;padding:0 10px;margin-right:4px;border-radius:8px;border:1px solid var(--line);background:var(--card);font-weight:600;cursor:pointer}
 .rbtn.danger{color:var(--red);border-color:#3a2424}
+.rbtn.rid{font-weight:700;margin:0}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#232833;border:1px solid var(--line);padding:12px 16px;border-radius:12px;max-width:90vw;z-index:20;display:none}
 .log{white-space:pre-wrap;font-size:13px;padding:12px;border-radius:12px;background:var(--card);border:1px solid var(--line)}
 .ver{font-size:13px;color:var(--muted);border-top:1px solid var(--line2);padding-top:8px}
@@ -423,7 +424,7 @@ async function showRadios() {
     const lb = radioLabel(x, r.unitLabels), g = x.talkgroups[0];
     const learnedTgs = x.learned_role === "dispatch" && !x.owner_state ? " on " + x.learned_tgs.map((tg) => (x.talkgroups.find((y) => y.tg === tg) || {}).label || tg).join(", ") : "";
     return `<tr title="${esc(x.talkgroups.map((y) => (y.label || y.tg) + " ×" + y.n).join(" · ") + (x.says.length ? " · says " + x.says.join(", ") : ""))}">
-      <td><b>${esc(x.unit_ref)}</b></td><td class="${lb.cls}">${esc(lb.t)}<span class="small">${esc(learnedTgs)}</span></td><td>${esc(radioRole(x))}</td>
+      <td><button class="rbtn rid" data-lines="${esc(x.k)}" title="Show this radio's transcripts">${esc(x.unit_ref)} ▸</button></td><td class="${lb.cls}">${esc(lb.t)}<span class="small">${esc(learnedTgs)}</span></td><td>${esc(radioRole(x))}</td>
       <td>${esc(x.network)}</td><td>${esc(x.system || "")}</td><td>${esc(g ? (g.label || g.tg) + " ×" + g.n : "")}</td><td style="text-align:right">${x.heard}</td><td class="small">${esc(x.last)}</td>
       <td style="white-space:nowrap">${!x.owner_state && x.learned_role ? act(x, "confirm", "Confirm") : ""}${act(x, "rename", "Rename")}${x.owner_state !== "ignored" ? act(x, "ignore", "Ignore", "danger") : ""}${x.owner_state ? act(x, "reset", "Relearn") : ""}</td></tr>`;
   };
@@ -450,10 +451,32 @@ async function showRadios() {
       ${sel("rtg", "Talkgroup", rf.tg, [...tgOpts].sort((a, b) => String(a[1]).localeCompare(String(b[1]))))}
       ${sel("rrole", "Role", rf.role, [["dispatch", "Dispatch"], ["unit", "Unit"], ["unsure", "Not sure yet"], ["ignored", "Ignored"], ["owner", "Set by you"]])}
     </div>
-    <div class="small">${rows.length} of ${all.length} radios${rows.length > shown.length ? " (first 500 shown)" : ""}. Tap a column to sort; hover a row for all its talkgroups and the numbers it says.</div>
+    <div class="small">${rows.length} of ${all.length} radios${rows.length > shown.length ? " (first 500 shown)" : ""}. Tap a column to sort; tap an ID for what that radio said; hover a row for all its talkgroups and the numbers it says.
+      <button class="rbtn" id="rexp">Download labels (CSV)</button><button class="rbtn" id="rexpall">…with learned</button></div>
     <div class="rtable"><table><thead><tr>${COLS.map(([c, l]) => c ? `<th data-sort="${c}">${l}${rf.sort === c ? (rf.dir > 0 ? " ▲" : " ▼") : ""}</th>` : "<th></th>").join("")}</tr></thead>
       <tbody>${shown.map(tr).join("") || `<tr><td colspan="9" class="empty">${all.length ? "No radios match." : "No radios yet. They appear a few minutes after traffic with radio IDs comes in."}</td></tr>`}</tbody></table></div>`;
   $("#rmap").ontoggle = () => { state.rmapOpen = $("#rmap").open; };
+  // Transcripts: tap a radio ID to open its recent lines under its row (from the Worker's own saved batches).
+  document.querySelectorAll("[data-lines]").forEach((b) => (b.onclick = async () => {
+    const trEl = b.closest("tr"), next = trEl.nextElementSibling;
+    if (next && next.classList.contains("rlines")) { next.remove(); b.textContent = b.textContent.replace("▾", "▸"); return; }
+    b.disabled = true;
+    try {
+      const d = await api("radios/lines?k=" + encodeURIComponent(b.dataset.lines));
+      const row = document.createElement("tr"); row.className = "rlines";
+      row.innerHTML = `<td colspan="9" style="white-space:normal;background:var(--card2)">${(d.lines || []).map((l) => `<div style="padding:4px 0"><span class="small">${esc(l.when)} · ${esc(l.channel)}${l.kind === "alert" ? " · alert" : ""}</span><br>${esc(l.text)}</div>`).join("") || `<div class="small">No saved lines from this radio in the last ${d.keep_days} days (only alerts and radio batches the Worker saved are kept; short lines are left out of batches).</div>`}</td>`;
+      trEl.after(row); b.textContent = b.textContent.replace("▸", "▾");
+    } catch (e) { toast(e.message, 6000); }
+    b.disabled = false;
+  }));
+  const dl = async (learned) => {
+    try {
+      const r2 = await fetch(API + "radios/export" + (learned ? "?learned=1" : ""), { headers: { "X-Scribe": "1" } });
+      if (!r2.ok) throw new Error("export failed (HTTP " + r2.status + ")");
+      const a = document.createElement("a"); a.href = URL.createObjectURL(await r2.blob()); a.download = learned ? "radio-labels-all.csv" : "radio-labels.csv"; a.click();
+    } catch (e) { toast(e.message, 6000); }
+  };
+  $("#rexp").onclick = () => dl(false); $("#rexpall").onclick = () => dl(true);
   $("#rq").onchange = () => { rf.q = $("#rq").value.trim(); showRadios(); };
   for (const [id, key] of [["rnet", "net"], ["rsys", "sys"], ["rtg", "tg"], ["rrole", "role"]]) $("#" + id).onchange = () => { rf[key] = $("#" + id).value; showRadios(); };
   document.querySelectorAll("th[data-sort]").forEach((th) => (th.onclick = () => { const c = th.dataset.sort; rf.dir = rf.sort === c ? -rf.dir : (["heard", "last"].includes(c) ? -1 : 1); rf.sort = c; showRadios(); }));
