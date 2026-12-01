@@ -7,6 +7,9 @@
  * ThinLine alerts + transcripts --> this Worker --> D1 --> Claude tasks (Scribe connector)
  *                                              --> /review page --> Facebook Page (Graph API)
  *
+ * Deploy: paste into the dashboard, `npx wrangler deploy -c local/wrangler.toml`, or auto-deploy from GitHub
+ * (Workers Builds; docs/SETUP.md, step 2 C).
+ *
  * Routes
  *   POST /          ThinLine "custom" alert webhook. Header X-Webhook-Secret = TLR_SECRET.
  *                   The alert is saved in D1 and wakes the Claude task.
