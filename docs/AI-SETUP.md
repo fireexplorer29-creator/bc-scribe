@@ -20,8 +20,8 @@ You are helping the owner set up TLR Scribe. Work through the phases below in or
 
 ### Phase 1: What they have
 Ask, in one message:
-- Their TLR server address (e.g. `https://scanner.example.com`), and whether they can create an API key with the **Transcripts** capability.
-- The page or channel they want to post to (a Facebook Page today), and its exact name.
+- Their TLR server address (e.g. `https://scanner.example.com`), and whether they can create a ThinLine user for the scribe (seeing only the channels this instance covers) with a **Transcripts** API key ([SETUP.md](SETUP.md) step 0).
+- The profile: public safety (posts for a page) or railroad (a private log of trains, never published). For public safety, the page they want to post to (a Facebook Page today) and its exact name, or whether they want drafts only for now.
 - The counties they cover, with state.
 - Whether they have a Cloudflare account, a GitHub account, and an AI platform that can run scheduled or webhook-triggered agents with MCP connectors (see [RUNTIMES.md](RUNTIMES.md)).
 - Their time zone.
@@ -29,6 +29,7 @@ Ask, in one message:
 ### Phase 2: Instance repository
 Goal: a **private** copy of the repo with `upstream` pointing at tlr-scribe, and `local/` created from the templates.
 - Give the commands from [SETUP.md](SETUP.md) step 1. A GitHub fork of a public repo cannot be private, so use the clone-and-rename-remote method.
+- No-command alternative: GitHub's importer (SETUP.md step 1). Either way, the Claude GitHub App must be allowed to see the new repo.
 - Check: `git remote -v` shows `origin` (theirs, private) and `upstream` (tlr-scribe), and `local/LOCALRULES.md` exists.
 
 ### Phase 3: Local files
@@ -42,7 +43,7 @@ Build each file from what the owner tells you. Show a short summary of each file
    - STATE POLICE, AIRPORTS, MUTUAL AID PARTNERS, DAILY TESTS: ask once whether any apply. Remove the sections that don't.
 2. **`local/counties.txt`**: one `Name:ST:FIPS` line per county. You may look up FIPS codes; the owner confirms the list.
 3. **`local/channels.csv` and `local/systems.csv`**: the talkgroup key.
-   - Best source: the owner runs `tools/talkgroups.sql` (read-only) in psql and gives you the CSV. Walk them through "Getting data out of your ThinLine server" in [SETUP.md](SETUP.md) step by step: open psql, paste the `\copy` line, copy the CSV over. Without database access: `py tools/fetch_channels.py --hours 168` writes `local/channels-seen.csv` from recent calls.
+   - Best source (ThinLine 26.12.01+): once the Worker is deployed, the connector's `talkgroups` tool lists every system, and every talkgroup of the systems you name, straight from ThinLine (no script, nothing to run). Or `py tools/fetch_channels.py` lists every system and talkgroup the API key can see into `local/channels-seen.csv`. Without that: the owner runs `tools/talkgroups.sql` (read-only) in psql and gives you the CSV. Walk them through "Getting data out of your ThinLine server" in [SETUP.md](SETUP.md) step by step: open psql, paste the `\copy` line, copy the CSV over. Without database access: `py tools/fetch_channels.py --hours 168` writes `local/channels-seen.csv` from recent calls.
    - From that list, propose rows only for the channels that matter: fire and EMS paging, dispatch, sheriff and police, fireground and tac, state police, air medical.
    - For each row fill `role`, `can_start` (`yes`, or `NO...` for update-only channels: EMS, air medical, tac, fireground) and `default_place`. Ask the owner about any channel whose purpose isn't clear from its name. Never guess a channel's county.
    - Then run `py tools/fetch_channels.py --from <csv> --fill` (or `--fill` alone) to add the system and talkgroup refs.
@@ -52,21 +53,24 @@ Build each file from what the owner tells you. Show a short summary of each file
 - Check: `channels.csv` and `departments.csv` parse as CSV (a field with a comma must be quoted). Every system name in them matches a system name from TLR exactly. Then commit and push.
 
 ### Phase 4: Cloudflare Worker
-Walk through [SETUP.md](SETUP.md) step 2: D1 database, KV namespace, `worker/wrangler.toml` ids and `[vars]`, deploy, then the secrets (`TLR_SECRET`, `TLR_API_KEY`, `MCP_SECRET`), each typed by the owner into `wrangler secret put` or the dashboard.
-- Set `PAGE_NAME`, `TIMEZONE`, `TLR_HOST`, `POLL=on`, `CONTEXT=on`. For weather, build `WX_COUNTIES` from the counties (NWS UGC codes like `KYC019=Boyd County, KY`).
-- In ThinLine Radio, add the custom alert webhook pointing to the Worker URL, with `TLR_SECRET` as its secret.
+Walk through [SETUP.md](SETUP.md) step 2, the dashboard route (A) unless the owner prefers commands: D1 database, KV namespace, bindings `DB` and `SEEN`, the every-minute cron, then the secrets (`TLR_API_KEY`, `TLR_SECRET`, `MCP_SECRET`, `STATUS_SECRET`), each generated and typed by the owner. With wrangler, ids go in `local/wrangler.toml`, never `worker/wrangler.toml`.
+- Set `PAGE_NAME`, `TIMEZONE`, `TLR_HOST`, `POLL=on`, `CONTEXT=on` (railroad: the settings in `profiles/railroad/README.md`, including `CONTEXT=always`). For weather, build `WX_COUNTIES` from the counties (NWS UGC codes like `KYC019=Boyd County, KY`).
+- Optional: in ThinLine Radio, add the custom alert webhook pointing to the Worker URL, with `TLR_SECRET` as its secret (with `TALKGROUPS` set if another instance shares the server).
 - Check: `https://<worker>/status` shows `thinline: ok`, the D1 and KV bindings, and `connector: on`.
 
 ### Phase 5: Review page and publishing
 - Cloudflare Access on the review hostname, then `ACCESS_TEAM`, `ACCESS_AUD` and `REVIEW_URL` ([SETUP.md](SETUP.md) step 3).
+- Drafts only (railroad, or a page not ready to publish): skip the publishing questions below.
 - Ask once: post straight to Facebook (Meta app) or through Publer? Explain the trade-offs from [PUBLISHING.md](PUBLISHING.md) in two or three lines: Publer is easier to set up but caps posts per day (12/24/36 by plan) and can't preserve edits made on Facebook. Busy pages should go direct.
 - Facebook: Meta app, Page token, `FB_PAGE_ID` and `FB_PAGE_TOKEN` as secrets (step 4). Publer: `PUBLISHER=publer`, the `PUBLER_KEY` secret, `PUBLER_WORKSPACE`, `PUBLER_ACCOUNTS` and `PUBLER_DAILY_LIMIT` (PUBLISHING.md). The owner does the Meta dashboard steps themselves. Explain each screen, but don't ask for the token.
 - Optional: the map image Worker (step 5), and Discord or Pushover notices (step 7).
 - Check: `/status` shows `facebook: ok (<page name>)` (or `publer: ok (...)`), and `/review` opens behind the Access login.
+- Then open `/review/setup` with the owner: every row should be ✅ or ℹ️; each ⚠️ or ❌ row says what to fix.
 
 ### Phase 6: The agent
 Set up the scheduled agent on the owner's AI platform ([RUNTIMES.md](RUNTIMES.md)):
-- Connector URL: `https://<worker>/mcp/<MCP_SECRET>`. The owner enters it in the platform; it contains the secret.
+- Connector URL: `https://<worker>.<account>.workers.dev/mcp/<MCP_SECRET>` (the workers.dev address: Access covers the custom domain). The owner enters it in the platform; it contains the secret. Name it after the instance, and attach only it: an owner with two instances has two connectors with the same tool names.
+- Model: Sonnet-class for the main task (an unset model may default to a costlier one).
 - Repository: the owner's instance repo, read access.
 - Prompt: the one in [SETUP.md](SETUP.md) step 6, with their page name.
 - Trigger: a webhook (`CLAUDE_FIRE_URL` / `CLAUDE_FIRE_TOKEN`), or a schedule every few minutes if the platform has no webhook.
@@ -75,7 +79,7 @@ Set up the scheduled agent on the owner's AI platform ([RUNTIMES.md](RUNTIMES.md
 ### Phase 7: First day
 - Leave `AUTO_POST: off`. Have the owner review a day of drafts.
 - Each wrong post is a fix in `local/`: a misheard place name goes in `places.md`, an unknown unit in `units.md`, a road the map lacks in `local/roads/manual/`. Or use the review page's "teach the bot" box. Never edit the profile rules for a local quirk.
-- When drafts look right, the owner may set `AUTO_POST: on` and pick which categories are `auto`.
+- When drafts look right, the owner may set `AUTO_POST: on` and pick which categories are `auto`. Setting a category to `dry` first runs a trial: everything stays a draft, and each run log lists `WOULD AUTO-POST:` lines to compare against what the owner would have approved.
 
 ### When you're done
 Summarize for the owner: what is set up, which settings are still off, where to change things (`local/`), and how to update (`git fetch upstream; git merge upstream/main`, see [UPDATING.md](UPDATING.md)).

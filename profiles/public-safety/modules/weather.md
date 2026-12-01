@@ -14,8 +14,7 @@ The 🌩️ STORM tracker:
 - Storm mode starts in a county when the tracker shows at least STORM_THRESHOLD storm calls in that county within 60 minutes, using the threshold for its weather level (5 at level 0, 4 at level 1, 3 at level 2). Neighbouring counties join the same region roundup as soon as they reach their own threshold.
 - Below the threshold, storm calls are handled one by one as usual (FILTER).
 The roundup post (always a private draft first, never AUTO-POST):
-  ⚠️ Storm Damage Calls · <REGION_NAME from LOCALRULES.md, or the county with STORM_ROUNDUP county>
-  Multiple locations · <date and time storm mode started>
+  ⚠️ Storm Damage Calls · Multiple locations · <REGION_NAME from LOCALRULES.md, or the county with STORM_ROUNDUP county> · <date and time storm mode started>
 
   <One or two sentences: crews in which counties are responding to multiple calls for trees and power lines down (or flooding) as the storm moves through. Present tense while active.>
 
@@ -30,5 +29,5 @@ The roundup post (always a private draft first, never AUTO-POST):
 - One bullet per storm call, under its county, newest last, with locations written per LOCATION (blocks, intersections, routes; never a private address or a name). Mark "cleared", "road reopened" or "water receding" as traffic says. Never patient or resident details.
 - ONE post for the whole event: every run that sees new storm traffic edits the same roundup (draft or published, with post_update) by adding or updating bullets and adjusting the summary. No UPDATE log lines: the bullets are the status. Never start a second roundup while one is open.
 - Storm calls that already have their own DRAFT when storm mode starts are folded in: add them as bullets, then post_supersede each such draft {reason: "folded into the storm roundup"}. Storm calls already PUBLISHED stay as they are; add a bullet for them too.
-- Ending: when no new storm call has come in for STORM_END_HOURS in any county of the roundup, switch the summary to past tense, add "UPDATE <time>: No new storm calls in the past <STORM_END_HOURS> hours.", and set the tracker status to "ENDED <time>". A storm after that starts a new tracker and roundup.
+- Ending: when no new storm call has come in for STORM_END_HOURS in any county of the roundup, switch the summary to past tense, add no UPDATE line (it ends silently, like every timeout), and set the tracker status to "ENDED <time>". A storm after that starts a new tracker and roundup.
 - Step 7 notes "STORM: <what changed>" (mode started, bullets added, folded drafts, ended).

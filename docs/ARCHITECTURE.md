@@ -18,10 +18,15 @@
 - LOCKED categories in `CORE.md` cannot be turned on by local settings.
 
 ## Profiles
-A profile is a `RULES.md` plus templates. The Worker and connector are the same for every profile; the profile decides what traffic matters and what the output looks like. `public-safety` is complete; `railroad` is planned.
+A profile is a `RULES.md` plus templates. The Worker and connector are the same for every profile; the profile decides what traffic matters and what the output looks like. `public-safety` is complete; `railroad` (train records, daily terminal digests and problem drafts, never published) is new and in testing. A railroad instance sets `CONTEXT=always` so ordinary traffic is kept without an alert (profiles/railroad/README.md lists its Worker settings).
 
 ## Tools
 - `tools/fetch_roads.py`: builds road files from OpenStreetMap (roads, route names, intersections and road points with coordinates, interstate exits, addressed places).
+- `tools/fetch_milepoints.py`: KY, WV and OH. Writes `local/roads/mp/<county>-<st>.txt` from the state DOT map services (a point per route per whole mile), used for route mile marker map pins.
 - `tools/roadmatch.py`: sound-alike road matching for garbled transcripts (consonant skeletons, weighted edits for radio and accent confusions, cross-road boost).
-- `tools/fetch_channels.py`: fills the system and talkgroup refs in `local/channels.csv`, from recent calls on the API or from a database export (`tools/talkgroups.sql`).
+- `tools/fetch_channels.py`: lists every system and talkgroup the API key can see (ThinLine 26.12.01+ `/systems` and `/talkgroups`; recent calls on older servers, or a database export from `tools/talkgroups.sql`) and fills the refs in `local/channels.csv`.
+- Connector tool `talkgroups` (Worker): the same lists live from ThinLine's `/systems` and `/talkgroups`, for an assistant setting up or checking `channels.csv`. Read-only; only what the API key's ThinLine user can hear.
+- Worker talkgroup check: once a day it saves ThinLine's talkgroup list and reports new, renamed and removed talkgroups (Discord log channel, `/status`, `/review/setup`, the `talkgroups` tool). `TALKGROUP_CHECK=off` turns it off.
+- `/review/setup` (Worker): one-page setup check behind the review sign-in, with a fix for every missing piece.
 - `tools/build_worker.py`: inlines `worker/review.html` into `worker.js`.
+- `tools/import_symbols.py`: turns a saved railfan wiki symbol page into `local/symbols/<railroad>.csv` for the railroad profile.

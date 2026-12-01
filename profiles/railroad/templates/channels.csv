@@ -1,0 +1,5 @@
+system,label,railroad,channel,use,subdivisions,terminal,can_start,repeats,notes,system_ref,talkgroup_ref
+Example City ST,AAR096,EXRR,AAR096,road,Main Sub,Example Yard,yes,,"road channel; also used in Example Yard",00000,96
+Example City ST,AAR020,EXRR,AAR020,dispatcher,Main Sub;Branch Sub,,yes,,"XX dispatcher desk",00000,20
+Example City ST,AAR060,EXRR,AAR060,yard,,Example Yard,NO (updates only),,"north end",00000,60
+Example City ST,AAR077,EXRR,AAR077,repeater,,Example Yard,NO (updates only),AAR096,"repeats the road channel",00000,77

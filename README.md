@@ -19,7 +19,7 @@ Claude scheduled task ── scribe connector (MCP) ┘
 ```
 
 - The **Worker** (`worker/`) stores alerts and the radio traffic around them, wakes the agent, serves the review page and publishes what you approve.
-- The **agent** is a Claude scheduled task. It follows `CORE.md`, a **profile** (`profiles/public-safety/RULES.md`; railroad is planned) and your own settings in `local/`.
+- The **agent** is a Claude scheduled task. It follows `CORE.md`, a **profile** (`profiles/public-safety/RULES.md`, or `profiles/railroad/RULES.md` for train digests from railroad channels; the railroad profile is new and still being tested) and your own settings in `local/`.
 - The **image Worker** (`imageworker/`, optional) draws map images for posts.
 - Nothing is published unless you publish it on the review page, or you turn on scheduled auto-posts for the categories you choose.
 
@@ -40,7 +40,7 @@ Claude scheduled task ── scribe connector (MCP) ┘
 | `local/` | **Your instance only** (not in this repo): coverage, settings, channels, departments, places, roads |
 | `worker/` | The Cloudflare Worker (`worker.js`; `review.html` is inlined by `tools/build_worker.py`) |
 | `imageworker/` | Optional map image Worker |
-| `tools/` | Road builder (`fetch_roads.py`), road sound-alike matcher (`roadmatch.py`), channel ref filler (`fetch_channels.py`), TLR database exports (`tonesets.sql`, `talkgroups.sql`) |
+| `tools/` | Road builder (`fetch_roads.py`), road sound-alike matcher (`roadmatch.py`), channel ref filler (`fetch_channels.py`), TLR database exports (`tonesets.sql`, `talkgroups.sql`), railroad symbol list importer (`import_symbols.py`), state DOT mile points for KY, WV and OH (`fetch_milepoints.py`) |
 | `tests/` | `node tests/run-all.mjs` runs the Worker tests against an in-memory D1 |
 
 ## Your responsibility

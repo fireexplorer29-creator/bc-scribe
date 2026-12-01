@@ -16,6 +16,7 @@ nothing leaves your machine.
 | `publer.mjs` | publishing through Publer: image upload job, publish job, post lookup, live updates, daily limit |
 | `geocode.mjs` | image Worker geocoding: county check, Census backup, area fallback |
 | `refs.mjs` | system/talkgroup refs and unit IDs in alert and radio-batch headers |
+| `always.mjs` | `CONTEXT=always` (radio batches with no alert) and `CONTEXT_URGENT_WORDS` |
 
 `node tests/serve.mjs` serves the review page with sample posts at http://localhost:8787/review to click through.
 These are smoke tests: they print what happened and fail on crashes, not on every wrong value.

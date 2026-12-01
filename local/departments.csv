@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 ﻿system,department,type,stations,units,tone_names,notes
 "TXWARN- Brazoria County","Alvin Fire","Fire",,,"Alvin FD Primary",
 "TXWARN- Brazoria County","Alvin EMS","EMS",,,"Alvin EMS",
@@ -24,3 +25,8 @@
 "TXWARN- Brazoria County","Freeport Fire/EMS","Fire/EMS",,,"Freeport Fire/EMS",
 "TXWARN- Brazoria County","Brazoria Fire","Fire",,,"Brazoria FD",
 "TXWARN- Brazoria County","Angleton EMS","EMS",,,"Angleton EMS 1; Angleton EMS 2",
+=======
+system,department,type,stations,units,tone_names,notes
+Example County ST Public Safety,Example City FD,Fire,10,"Engine 10; Truck 10",Example City FD (Sta. 10),
+Example County ST Public Safety,Example County EMS,EMS,,"Med 1; Med 2",EC EMS Med 1; EC EMS Med 2,
+>>>>>>> origin/main

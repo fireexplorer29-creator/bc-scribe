@@ -74,6 +74,21 @@ async function api(path, body) {
   if (!r.ok || j.error) throw new Error(j.error || ("HTTP " + r.status));
   return j;
 }
+const HEAD_DATE = /^[A-Z][a-z]{2} \d{1,2}, \d{4}, \d{1,2}:\d{2} [AP]M$/;
+// Header: one line "type · location · place · date" (current) or two lines "type · place" + "location · date" (older posts).
+function parseHead(text) {
+  const lines = String(text).split("\n");
+  const p0 = (lines[0] || "").split(" · ");
+  if (p0.length >= 3 && HEAD_DATE.test(p0[p0.length - 1].trim())) {
+    return { one: true, n: 1, label: p0[0], loc: p0.slice(1, -2).join(" · "), place: p0[p0.length - 2], date: p0[p0.length - 1] };
+  }
+  const [loc, ...rest] = (lines[1] || "").split(" · ");
+  return { one: false, n: 2, label: p0[0], place: p0.slice(1).join(" · "), loc: loc || "", date: rest.join(" · ") };
+}
+function buildHead(h) {
+  if (h.one) return [[h.label, h.loc, h.place, h.date].map((x) => (x || "").trim()).filter(Boolean).join(" · ")];
+  return [[h.label, h.place].map((x) => (x || "").trim()).filter(Boolean).join(" · "), [h.loc, h.date].map((x) => (x || "").trim()).filter(Boolean).join(" · ")];
+}
 const pubName = () => (state.list && state.list.publisher) || "Facebook";
 function imgSrc(image) { if (!image) return ""; const q = new URLSearchParams(image); return API + "image?" + q.toString(); }
 const TABS = [["draft", "Drafts"], ["scheduled", "Auto-posts"], ["published", "Live"], ["prayers", "🙏"], ["fixes", "Fixes"], ["logs", "Run logs"]];
@@ -134,7 +149,8 @@ async function showList(quiet) {
       : p.state === "failed" ? `<span style="color:var(--red)">Publish failed</span>`
       : p.state === "published" ? `Published ${esc(p.published)}${p.prayers != null ? ` · 🙏 ${p.prayers}/${p.comments}` : ""}` : `${p.owner_edited ? "Edited by you · " : ""}Updated ${esc(p.updated)}`;
     const thumb = p.image ? `<img class="thumb" loading="lazy" alt="" src="${imgSrc(p.image)}">` : `<div class="thumb"></div>`;
-    return `<a class="card" href="#post-${p.id}">${thumb}<div class="meta"><span class="kicker">${kick}</span><span class="title">${esc(lines[0])}</span><span class="small">${esc((lines[1] || "").split(" · ")[0])}</span></div></a>`;
+    const h = parseHead(p.text);
+    return `<a class="card" href="#post-${p.id}">${thumb}<div class="meta"><span class="kicker">${kick}</span><span class="title">${esc([h.label, h.place].filter(Boolean).join(" · "))}</span><span class="small">${esc(h.loc)}</span></div></a>`;
   }).join("");
 }
 
@@ -143,8 +159,9 @@ async function showList(quiet) {
 function xLen(t) { let n = 0; for (const ch of t) n += ch.codePointAt(0) > 0x2fff ? 2 : 1; return n; }
 function xText(text) {
   const lines = String(text).split("\n");
-  const head = [lines[0], lines[1]].filter(Boolean).join("\n");
-  const body = (lines.slice(2).find((l) => l.trim() && !/^(🔄|UPDATE)/.test(l.trim())) || "").trim();
+  const hn = parseHead(text).n;
+  const head = lines.slice(0, hn).filter(Boolean).join("\n");
+  const body = (lines.slice(hn).find((l) => l.trim() && !/^(🔄|UPDATE)/.test(l.trim())) || "").trim();
   let out = head;
   for (const sent of body.match(/[^.!?]+[.!?]+(\s|$)|[^.!?]+$/g) || []) {
     const next = out + (out === head ? "\n\n" : " ") + sent.trim();
@@ -236,17 +253,17 @@ async function showFix(id) {
   const p = (state.post = await api("post?id=" + id));
   setHeader("Fix details", true, false);
   const lines = String(p.text).split("\n");
-  const [labelPart, placePart] = (lines[0] || "").split(" · ");
-  const [locPart, ...rest] = (lines[1] || "").split(" · ");
-  const datePart = rest.join(" · ");
+  const hd = parseHead(p.text);
+  const labelPart = hd.label, placePart = hd.place, locPart = hd.loc, datePart = hd.date;
   const img = Object.assign({ e: "", l1: "", l2: "", l3: "", mode: "town", q: "", lat: "", lon: "", z: "" }, p.image || {});
   $("#main").innerHTML = `
     <img class="mapimg" id="prev" alt="Map preview" src="${p.image ? imgSrc(p.image) : ""}">
     ${p.state === "published" ? `<div class="box small">This post is live. Text changes go to Facebook when you save. Facebook can't swap the photo automatically: redraw it here, tap <b>Download image</b>, then on Facebook edit the post, remove the old photo and add the new one.</div>
     <a class="btn" id="dl" download="map.png" style="display:flex;align-items:center;justify-content:center;text-decoration:none" href="${p.image ? imgSrc(p.image) : "#"}">Download image</a>` : ""}
-    <h2>Post</h2>
+    <h2>Post header</h2>
+    <div class="small">The first line of the post text, not the image. Fix it here when the location is wrong; Look up coordinates uses it when the search box is empty.</div>
     <label>Label<input id="f_label" value="${esc(labelPart || "")}"></label>
-    <label>Town or place (after the ·)<input id="f_place" value="${esc(placePart || "")}"></label>
+    <label>Town, county and state<input id="f_place" value="${esc(placePart || "")}"></label>
     <label>Location line<input id="f_loc" value="${esc(locPart || "")}"></label>
     <h2>Map image</h2>
     <div class="seg" role="group" aria-label="How the location is marked">${MODES.map(([k, v]) => `<button data-m="${k}" class="${img.mode === k ? "on" : ""}">${v}</button>`).join("")}</div>
@@ -292,8 +309,12 @@ async function showFix(id) {
     toast("Latitude and longitude filled; tap Preview map");
   };
   ["#f_lat", "#f_lon", "#f_q"].forEach((id) => $(id).addEventListener("input", (e) => splitLatLon(e.target)));
+  // A new search text replaces the saved point: clear the coordinates so the map is looked up again.
+  $("#f_q").addEventListener("input", () => { if ($("#f_q").value.trim()) { $("#f_lat").value = ""; $("#f_lon").value = ""; } });
   $("#lookup").onclick = async () => {
-    const q = $("#f_q").value.trim();
+    // Empty search box: look up the post's own location line and town instead.
+    let q = $("#f_q").value.trim();
+    if (!q && $("#f_loc").value.trim()) { q = [$("#f_loc").value.trim(), $("#f_place").value.trim()].filter(Boolean).join(", "); $("#f_q").value = q; }
     if (!q) { toast("Type the address in \u201cFind this place\u201d first."); return; }
     const btn = $("#lookup"); btn.disabled = true; btn.textContent = "Looking up\u2026";
     try {
@@ -328,9 +349,7 @@ async function showFix(id) {
     finally { btn.disabled = false; btn.textContent = "Preview map"; $("#prev").style.opacity = "1"; }
   };
   $("#savefix").onclick = async () => {
-    const newLines = lines.slice();
-    newLines[0] = [$("#f_label").value.trim(), $("#f_place").value.trim()].filter(Boolean).join(" · ");
-    newLines[1] = [$("#f_loc").value.trim(), datePart].filter(Boolean).join(" · ");
+    const newLines = buildHead({ one: hd.one, label: $("#f_label").value, place: $("#f_place").value, loc: $("#f_loc").value, date: datePart }).concat(lines.slice(hd.n));
     try {
       const heard = $("#c_heard").value.trim(), means = $("#c_means").value.trim();
       if (heard && means) await api("corrections", { heard, means, scope: $("#c_scope").value.trim() });
@@ -380,7 +399,7 @@ async function showLogs(quiet) {
   setHeader("Run logs", false, true);
   const r = await api("runlogs");
   const sig = JSON.stringify(r.runlogs || []); if (quiet && sig === state.logSig) return; state.logSig = sig;
-  $("#main").innerHTML = (r.runlogs || []).map((l) => `<div class="log">${esc(l.text)}</div>`).join("") || `<div class="empty">No run logs yet.</div>`;
+  $("#main").innerHTML = `<div class="log"><a href="/review/setup">⚙️ Setup check</a>: what's connected, what the ThinLine key can hear, and talkgroup changes.</div>` + ((r.runlogs || []).map((l) => `<div class="log">${esc(l.text)}</div>`).join("") || `<div class="empty">No run logs yet.</div>`);
 }
 route();
 </script>

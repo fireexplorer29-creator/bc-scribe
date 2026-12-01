@@ -39,6 +39,12 @@ console.log("mark:", await tool("mark", { items: [{ id: 1, outcome: "new private
 const inc = await tool("incident_save", { title: "🔥 Structure Fire · Ashland", post_ref: "abc", track: "Stations: 93" });
 console.log("inc:", inc, await tool("incident_save", { id: inc.id, title: "🔥 Structure Fire · Ashland", track: "Stations: 93, 94" }));
 console.log("recent:", (await tool("recent_items", { minutes: 10 })).items.map((i) => [i.id, i.outcome]));
+{ const all = (await tool("recent_items", { minutes: 10 })).items; const first = all[all.length - 1];
+  const word = (first.text.match(/[A-Za-z]{5,}/) || [""])[0];
+  const hit = (await tool("recent_items", { minutes: 10, contains: word })).items;
+  if (!hit.length || !hit.every((i) => i.text.toLowerCase().includes(word.toLowerCase()))) throw new TypeError("recent_items contains filter broken");
+  if ((await tool("recent_items", { minutes: 10, ending_minutes_ago: 60 })).items.length) throw new TypeError("recent_items look-back window broken");
+  console.log("recent look-back ok:", word, hit.length); }
 kv.set("run:kind", "main");
 console.log("runlog:", await tool("runlog_write", { run: "light", text: "No new alerts." }), "run:done after light:", kv.get("run:done") ?? "unset");
 console.log("runlog:", await tool("runlog_write", { run: "main", text: "📋 RUNLOG 1:00 AM\n\nDid things." }), "run:done after main:", !!kv.get("run:done"));

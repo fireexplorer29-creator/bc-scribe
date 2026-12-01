@@ -25,31 +25,39 @@ const GEO_TYPES = { pin: "address,street", block: "address,street", road: "stree
 // can be checked: a pin outside the incident's county is wrong, whatever the geocoder says.
 function expectedCounty(l3) {
   const m = String(l3 || "").match(/(?:^|,)\s*([^,]+?)\s+(?:Co|County|Parish|Borough)\.?\s*,\s*([A-Za-z]{2})\s*$/);
-  return m ? { county: normCounty(m[1]), st: m[2].toUpperCase() } : null;
+  return m ? { county: normCounty(m[1]), st: m[2].toUpperCase(), name: m[1].trim() } : null;
 }
 function normCounty(c) { return String(c || "").toLowerCase().replace(/\b(county|parish|borough|co)\b\.?/g, "").replace(/[^a-z]/g, ""); }
 function inCounty(r, want) {
   if (!r || !want || !r.county) return null; // unknown
   return normCounty(r.county) === want.county && (!r.st || r.st === want.st);
 }
+function inBox(r, b) { return !!(b && r && r.lon >= b[0] && r.lat >= b[1] && r.lon <= b[2] && r.lat <= b[3]); }
 
-async function geocode(q, mode, token) {
+// Mapbox Geocoding v6. Up to `limit` results, optionally kept inside a bounding box (the incident's county)
+// and ranked toward a point, so a common road name ("Midway Road") is found in the right county.
+async function geocodeAll(q, types, token, { bbox, proximity, limit = 5 } = {}) {
   const u = new URL("https://api.mapbox.com/search/geocode/v6/forward");
   u.searchParams.set("q", q);
   u.searchParams.set("country", "us");
-  u.searchParams.set("limit", "1");
-  if (GEO_TYPES[mode]) u.searchParams.set("types", GEO_TYPES[mode]);
+  u.searchParams.set("limit", String(limit));
+  if (types) u.searchParams.set("types", types);
+  if (bbox) u.searchParams.set("bbox", bbox.map((x) => (+x).toFixed(5)).join(","));
+  if (proximity) u.searchParams.set("proximity", proximity.map((x) => (+x).toFixed(5)).join(","));
   u.searchParams.set("access_token", token);
   const res = await fetch(u, { signal: AbortSignal.timeout(15000) });
   if (!res.ok) throw new Error(`geocode ${res.status}`);
   const data = await res.json();
-  const f = data.features && data.features[0];
-  if (!f || !f.geometry) return null;
-  const [lon, lat] = f.geometry.coordinates;
-  const ctx = (f.properties && f.properties.context) || {};
-  return { source: "Mapbox", lon, lat, name: (f.properties && (f.properties.full_address || f.properties.name)) || "",
-    county: (ctx.district && ctx.district.name) || "", st: (ctx.region && (ctx.region.region_code || "")).toUpperCase() };
+  return (data.features || []).filter((f) => f && f.geometry).map((f) => {
+    const [lon, lat] = f.geometry.coordinates;
+    const p = f.properties || {}, ctx = p.context || {};
+    return { source: "Mapbox", lon, lat, name: p.full_address || p.name || "", type: p.feature_type || "",
+      county: (ctx.district && ctx.district.name) || (p.feature_type === "district" ? p.name || "" : ""),
+      st: ((ctx.region && ctx.region.region_code) || "").toUpperCase(),
+      place: (ctx.place && ctx.place.name) || "", locality: (ctx.locality && ctx.locality.name) || "", zip: (ctx.postcode && ctx.postcode.name) || "", street: (ctx.street && ctx.street.name) || (p.feature_type === "street" ? p.name || "" : ""), bbox: Array.isArray(p.bbox) && p.bbox.length === 4 ? p.bbox : null };
+  });
 }
+async function geocode(q, mode, token) { return (await geocodeAll(q, GEO_TYPES[mode], token, { limit: 1 }))[0] || null; }
 
 // US Census Bureau geocoder: free, no key, street addresses only, and it reports the county the address is in.
 async function censusGeocode(q) {
@@ -60,19 +68,24 @@ async function censusGeocode(q) {
   u.searchParams.set("layers", "Counties");
   u.searchParams.set("format", "json");
   try {
-    const res = await fetch(u, { signal: AbortSignal.timeout(10000) });
+    const res = await fetch(u, { signal: AbortSignal.timeout(8000) });
     if (!res.ok) return null;
     const m = (((await res.json()).result || {}).addressMatches || [])[0];
     if (!m || !m.coordinates) return null;
     const c = ((m.geographies || {}).Counties || [])[0] || {};
-    return { source: "Census", lon: m.coordinates.x, lat: m.coordinates.y, name: m.matchedAddress || "",
+    return { source: "Census", lon: m.coordinates.x, lat: m.coordinates.y, name: m.matchedAddress || "", type: "address",
       county: c.NAME || c.BASENAME || "", st: ((m.addressComponents || {}).state || "").toUpperCase() };
   } catch { return null; }
 }
 
-// Pick a location: ask Mapbox (and, for street addresses, the Census geocoder) and keep a result inside the
-// expected county. Returns { pick, candidates, fallback } where fallback means "no trustworthy pin: show the
-// town or county instead".
+// The incident's county (from line 3): its centre and bounding box, used to keep every search inside it.
+async function areaOf(want, token) {
+  if (!want) return null;
+  const rs = await geocodeAll(`${want.name} County, ${want.st}`, "district", token, { limit: 3 }).catch(() => []);
+  const hit = rs.find((r) => normCounty(r.name) === want.county && (!r.st || r.st === want.st));
+  return hit ? { lon: hit.lon, lat: hit.lat, bbox: hit.bbox, name: hit.name, source: "Mapbox", county: hit.name, st: want.st } : null;
+}
+
 // "9500 West US 60, Carter County, KY": a direction word in front of a route number confuses geocoders ("West" ->
 // West Virginia), but the direction matters (Grayson has both East and West US 60 addresses). Move it behind
 // the route, the way postal addresses write it: "9500 US Highway 60 W". The Census geocoder also wants a town,
@@ -85,26 +98,98 @@ function cleanRoute(q) {
     .replace(/\b(US|U\.S\.)[- ]?(\d+)/gi, "US Highway $2")
     .replace(/\b(US Highway \d+[A-Z]?|KY \d+|SR \d+|State Route \d+)\s+(West|East|North|South)\b/gi, (m, r, d) => `${r} ${DIRS[d.toLowerCase()]}`);
 }
+// What the scribe sometimes sends but geocoders cannot read: "1200 block of X" / "0-100 block X" (-> "1200 X" /
+// "100 X"), "A & B" / "A @ B" (-> "A and B"), doubled spaces.
+function normQuery(q) {
+  return cleanRoute(String(q)
+    .replace(/^\s*(?:\d+\s*-\s*)?(\d+)\s+block\s+(?:of\s+)?/i, "$1 ")
+    .replace(/\s+(?:&|@)\s+/g, " and ")
+    .replace(/\s+/g, " ").trim());
+}
+// A state route written the other ways map data names it: "State Route 7", "SR 7", "Highway 7" or "KY-7"
+// also tried as "KY 7" (how OpenStreetMap names Kentucky and West Virginia routes) and "State Route 7".
+function routeVariants(q, st) {
+  const re = /(?<!US )(?<!County )\b(?:State (?:Route|Highway|Hwy|Road)|SR|Highway|Hwy|Route|(?:KY|WV|OH|VA|IN|TN|PA))[- ]?(\d+[A-Z]?)\b/i;
+  const m = String(q).match(re);
+  if (!m) return [];
+  const out = [];
+  if (st) out.push(String(q).replace(re, `${st} ${m[1]}`));
+  out.push(String(q).replace(re, `State Route ${m[1]}`));
+  return out;
+}
 function withTown(q, l3) {
   const m = String(l3 || "").match(/^\s*([^,]+?)\s*,\s*[^,]+?\s+(?:Co|County|Parish|Borough)\.?\s*,\s*([A-Za-z]{2})\s*$/);
   if (!m || /\b(?:Twp|Township)\b/i.test(m[1])) return null;
   const street = String(q).split(",")[0];
   return `${street}, ${m[1]}, ${m[2].toUpperCase()}`;
 }
+// The street alone, when the house number or the crossing cannot be found: "1200 Winchester Ave, Ashland, KY"
+// -> "Winchester Ave, Ashland, KY"; "KY 773 and Campbell Hollow Road, Carter County, KY" -> each road.
+function streetOnly(q) {
+  const [first, ...rest] = String(q).split(",");
+  const tail = rest.length ? ", " + rest.join(",").trim() : "";
+  const parts = first.split(/\s+and\s+/i).map((s) => s.replace(/^\s*\d+[A-Z]?\s+/, "").trim()).filter((s) => s && !/^\d+$/.test(s));
+  return parts.map((s) => s + tail);
+}
+const uniq = (a) => [...new Set(a.filter(Boolean))];
+
+// Pick a location. Every search is kept inside the incident's county (line 3) and a result is only used when
+// it is in that county. In order: Mapbox for the place as written; Census for street addresses; Mapbox again
+// for other spellings of a state route and with the community from line 3; then the street alone (drawn as a
+// road area, never a pin). Returns { pick, candidates, streetOnly } or, when nothing in the county matches,
+// { pick: null, fallback: true, area } where area is the town or county to show without a pin.
 async function locate(q, mode, l3, token) {
   const want = expectedCounty(l3);
+  q = normQuery(q);
+  const streetMode = ["pin", "block", "road", "mile"].includes(mode);
   const address = (mode === "pin" || mode === "block") && /^\s*\d/.test(q);
-  q = cleanRoute(q);
   const qTown = address ? withTown(q, l3) : null;
-  const [mb, cs, cs2] = await Promise.all([geocode(q, mode, token).catch(() => null), address ? censusGeocode(q) : null,
-    qTown && qTown !== q ? censusGeocode(qTown) : null]);
-  const candidates = [mb, cs, cs2].filter(Boolean).map((c) => ({ ...c, inCounty: inCounty(c, want) }));
-  const ok = candidates.filter((c) => c.inCounty === true);
-  if (ok.length) return { pick: ok[0], candidates };
+  const routes = streetMode ? routeVariants(q, want && want.st) : [];
+  const censusQs = address ? uniq([q, qTown, routes[0]]).slice(0, 3) : [];
+  const [area, ...cs] = await Promise.all([areaOf(want, token), ...censusQs.map(censusGeocode)]);
+  const opts = area ? { bbox: area.bbox || undefined, proximity: [area.lon, area.lat] } : {};
+  const candidates = [];
+  const judge = (c) => ({ ...c, inCounty: inCounty(c, want) });
+  // In the county; or county not reported but inside the county's box; or no county to check against.
+  const good = (c) => c.inCounty === true || (c.inCounty === null && (!want || inBox(c, area && area.bbox)));
+  const census = cs.filter(Boolean).map(judge);
+  const tries = [q, ...uniq([qTown, ...routes]).filter((v) => v !== q)];
+  for (let i = 0; i < tries.length; i++) {
+    const rs = (await geocodeAll(tries[i], GEO_TYPES[mode], token, opts).catch(() => [])).map(judge);
+    candidates.push(...rs);
+    const hit = rs.find(good);
+    if (hit) return { pick: hit, candidates: [...candidates, ...census] };
+    if (i === 0) { candidates.push(...census); const c = census.find(good); if (c) return { pick: c, candidates }; }
+  }
   if (!want) return { pick: candidates[0] || null, candidates };          // nothing to check against
-  const unknown = candidates.filter((c) => c.inCounty === null);
-  if (unknown.length && !candidates.some((c) => c.inCounty === false)) return { pick: unknown[0], candidates };
-  return { pick: null, candidates, fallback: true };                       // every result is in the wrong county
+  if (streetMode) {
+    for (const s of streetOnly(q).slice(0, 2)) {
+      const rs = (await geocodeAll(s, "street", token, opts).catch(() => [])).map(judge);
+      candidates.push(...rs);
+      const hit = rs.find(good);
+      if (!hit) continue;
+      // The street is there but the house number was not found as written. Ask again with the street's own
+      // name, post office town and ZIP code from the map ("800 Pounding Mill Rd, Freeburn, KY 41528"): the
+      // Census geocoder needs a real postal town, and the scribe usually only has the county or community.
+      const num = (q.match(/^\s*(\d+)[A-Z]?\s/) || [])[1];
+      if (address && num && hit.street && (hit.zip || hit.place)) {
+        const postal = `${num} ${hit.street}, ${[hit.place, `${hit.st || (want && want.st) || ""} ${hit.zip}`.trim()].filter(Boolean).join(", ")}`;
+        const [c2, m2] = await Promise.all([censusGeocode(postal), geocodeAll(postal, "address", token, opts).catch(() => [])]);
+        const more = [c2, ...m2].filter(Boolean).map(judge);
+        candidates.push(...more);
+        const exact = more.find((c) => good(c) && c.type === "address");
+        if (exact) return { pick: exact, candidates };
+      }
+      return { pick: hit, candidates, streetOnly: true };
+    }
+  }
+  // Nothing in the county: the town from line 3 (searched inside the county), else the county itself.
+  const m = String(l3 || "").match(/^\s*([^,]+?)\s*,\s*[^,]+?\s+(?:Co|County|Parish|Borough)\.?\s*,/);
+  let town = null;
+  if (m && !/\b(?:Twp|Township)\b/i.test(m[1])) {
+    town = (await geocodeAll(`${m[1]}, ${want.name} County, ${want.st}`, GEO_TYPES.town, token, opts).catch(() => [])).map(judge).find(good) || null;
+  }
+  return { pick: null, candidates, fallback: true, area: town ? { ...town, mode: "town" } : area ? { ...area, mode: "county" } : null };
 }
 
 // AUTH: sig = HMAC-SHA256(IMAGE_KEY, the other parameters sorted as k=v joined by &), first 40 hex characters,
@@ -132,7 +217,7 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === "/" || url.pathname === "/health") return new Response("tlr-scribe-imageworker ok\n");
-    if (url.pathname !== "/map.png" && url.pathname !== "/lookup") return new Response("not found\n", { status: 404 });
+    if (url.pathname !== "/map.png" && url.pathname !== "/lookup" && url.pathname !== "/locate") return new Response("not found\n", { status: 404 });
     if (!env.IMAGE_KEY || !(await authorized(url.searchParams, env))) return new Response("forbidden\n", { status: 403 });
     if (!env.MAPBOX_TOKEN) return new Response("MAPBOX_TOKEN not set\n", { status: 500 });
 
@@ -141,12 +226,37 @@ export default {
       const q = (url.searchParams.get("q") || "").trim();
       if (!q) return Response.json({ error: "need q" }, { status: 400 });
       const want = expectedCounty(url.searchParams.get("l3"));
-      const cq = cleanRoute(q), tq = withTown(cq, url.searchParams.get("l3"));
+      const cq = normQuery(q), tq = withTown(cq, url.searchParams.get("l3"));
       const [a, b, c, d] = await Promise.all([geocode(cq, "pin", env.MAPBOX_TOKEN).catch(() => null), geocode(cq, "town", env.MAPBOX_TOKEN).catch(() => null), censusGeocode(cq), tq && tq !== cq ? censusGeocode(tq) : null]);
+      // The bot's own search (inside the county, every spelling, street ZIP retry) goes first, so this button
+      // and the scribe see the same answer.
+      const bot = await locate(q, "pin", url.searchParams.get("l3"), env.MAPBOX_TOKEN).catch(() => ({ pick: null }));
+      const botPick = bot.pick ? { ...bot.pick, source: `Bot's pick (${bot.pick.source}${bot.streetOnly ? ", street only" : ""})` } : null;
       const seen = new Set();
-      const candidates = [a, c, d, b].filter(Boolean).filter((x) => { const k = x.lat.toFixed(4) + x.lon.toFixed(4); if (seen.has(k)) return false; seen.add(k); return true; })
+      const candidates = [botPick, a, c, d, b].filter(Boolean).filter((x) => { const k = x.lat.toFixed(4) + x.lon.toFixed(4); if (seen.has(k)) return false; seen.add(k); return true; })
         .map((x) => ({ ...x, inCounty: inCounty(x, want) }));
       return Response.json({ candidates, county: want });
+    }
+
+    // Where the map for q would be drawn, for the main Worker to save with the post (so the image is drawn
+    // from fixed coordinates later and the scribe hears at once when a place was not found).
+    if (url.pathname === "/locate") {
+      const q = (url.searchParams.get("q") || "").trim();
+      if (!q) return Response.json({ error: "need q" }, { status: 400 });
+      const mode = MODES.has(url.searchParams.get("mode")) ? url.searchParams.get("mode") : "town";
+      const l3 = url.searchParams.get("l3") || "";
+      const r = await locate(q, mode, l3, env.MAPBOX_TOKEN).catch(() => ({ pick: null }));
+      const want = expectedCounty(l3);
+      const county = want ? `${want.name} County, ${want.st}` : null;
+      if (r.pick) {
+        const newMode = r.streetOnly && (mode === "pin" || mode === "block") ? "road" : mode;
+        return Response.json({ found: true, lat: r.pick.lat, lon: r.pick.lon, name: r.pick.name, source: r.pick.source, mode: newMode,
+          exact: r.pick.type === "address", street_only: !!r.streetOnly, county, checked: !!want,
+          // The community (or else the post office town) the map puts this point in, for a post whose place has no town.
+          town: r.pick.locality || r.pick.place || "" });
+      }
+      if (r.area) return Response.json({ found: false, area_only: true, lat: r.area.lat, lon: r.area.lon, name: r.area.name, mode: r.area.mode, county, checked: true });
+      return Response.json({ found: false, county, checked: !!want });
     }
 
     // Cache by the request without the key or signature.
@@ -167,7 +277,9 @@ export default {
       if (!(isFinite(lon) && isFinite(lat))) {
         const q = (p.get("q") || p.get("l3") || "").trim();
         if (!q) return new Response("need q or lat/lon\n", { status: 400 });
-        let { pick, fallback } = await locate(q, mode, p.get("l3"), env.MAPBOX_TOKEN);
+        let { pick, fallback, area, streetOnly: road } = await locate(q, mode, p.get("l3"), env.MAPBOX_TOKEN);
+        if (pick && road && (mode === "pin" || mode === "block")) mode = "road"; // house number not found: the road, no pin
+        if (!pick && area) { pick = { ...area, source: area.source + " (area only: no match in the county)" }; mode = area.mode; }
         if (!pick && fallback) {
           // No result in the right county: show the town or county from line 3, without a pin.
           const area = String(p.get("l3") || "").replace(/\bCo\b\.?/, "County");

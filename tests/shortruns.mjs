@@ -1,0 +1,42 @@
+import { DatabaseSync } from "node:sqlite";
+const W = (await import("./worker.mjs")).default;
+const sq = new DatabaseSync(":memory:");
+// Minimal D1 shim
+function stmt(sql, args = []) {
+  return {
+    bind: (...a) => stmt(sql, a),
+    _sql: sql, _args: args,
+    async first() { const s = sq.prepare(sql); const r = /RETURNING|^\s*SELECT/i.test(sql) ? s.get(...args) : (s.run(...args), null); return r ?? null; },
+    async all() { const s = sq.prepare(sql); return { results: s.all(...args) }; },
+    async run() { sq.prepare(sql).run(...args); return { success: true }; },
+  };
+}
+const DB = { prepare: (sql) => stmt(sql), async batch(list) { const out = []; for (const s of list) { if (/RETURNING|^\s*SELECT/i.test(s._sql)) out.push({ results: sq.prepare(s._sql).all(...s._args) }); else { sq.prepare(s._sql).run(...s._args); out.push({ success: true }); } } return out; } };
+const kv = new Map();
+const SEEN = { async list({prefix=""}={}) { return { keys: [...kv.keys()].filter(k=>k.startsWith(prefix)).map(name=>({name})), list_complete: true }; }, async get(k) { return kv.get(k) ?? null; }, async put(k, v) { kv.set(k, String(v)); }, async delete(k) { kv.delete(k); } };
+// SHORT RUNS: get_work hands out at most RUN_MAX_ITEMS (urgent first), and a run log with work
+// still waiting starts the next run at once.
+import assert from "node:assert/strict";
+const fired = [];
+const env = { DB, SEEN, MCP_SECRET: "s3cret", TLR_SECRET: "t", STREETS: "off", RUN_MAX_ITEMS: "3", CLAUDE_FIRE_URL: "https://fire.example/x", CLAUDE_FIRE_TOKEN: "k" };
+globalThis.fetch = async (u) => { if (String(u).startsWith("https://fire.example")) { fired.push(String(u)); return new Response("{}", { status: 200 }); } throw new Error("no network in test: " + u); };
+const call = async (method, params, id = 1) => {
+  const res = await W.fetch(new Request("https://x/mcp/s3cret", { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id, method, params }) }), env, {});
+  return res.status === 202 ? null : await res.json();
+};
+const tool = async (name, args) => { const r = await call("tools/call", { name, arguments: args }); const t = r.result.content[0].text; return r.result.isError ? t : JSON.parse(t); };
+await call("initialize", { protocolVersion: "2025-06-18" });
+await tool("get_work", {}); // creates tables
+const now = Date.now();
+for (let i = 0; i < 5; i++) sq.prepare("INSERT INTO items (kind, call_id, created_at, status, body, urgent) VALUES ('context', ?1, ?2, 'new', ?3, ?4)").run("c" + i, now + i, "📎 CONTEXT batch " + i, i === 4 ? 1 : 0);
+const w = await tool("get_work", {});
+const ids = w.new_context.map((c) => c.text.slice(-7));
+assert.equal(ids.length, 3);
+assert.ok(ids.includes("batch 4"), "urgent batch comes first even though it is newest");
+assert.equal(w.more_waiting, true);
+assert.deepEqual(ids, [...ids].sort(), "handed over in time order");
+await tool("mark", { items: w.new_context.map((c) => ({ id: c.id, outcome: "context: done" })) });
+kv.set("run:kind", "main"); kv.set("run:started", String(Date.now() - 60000));
+await tool("runlog_write", { run: "main", text: "Did things." });
+assert.ok(fired.length >= 1, "next run started right away because work is waiting");
+console.log("shortruns ok");
