@@ -1,0 +1,55 @@
+name: Sync Upstream
+
+on:
+  schedule:
+    - cron: "0 12 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out private repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Configure Git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Add upstream and fetch
+        run: |
+          git remote add upstream https://github.com/msullivan1993/tlr-scribe.git
+          git fetch upstream main
+
+      - name: Merge upstream
+        id: merge
+        continue-on-error: true
+        run: |
+          git merge upstream/main --no-edit --no-ff
+
+      - name: Report merge conflict
+        if: steps.merge.outcome == 'failure'
+        run: |
+          git merge --abort
+          gh issue create \
+            --title "Upstream sync needs attention" \
+            --body "The daily upstream merge encountered a conflict. No changes were pushed. Resolve the conflict locally, then rerun the sync workflow."
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Push synchronized main
+        if: steps.merge.outcome == 'success'
+        run: git push origin main
