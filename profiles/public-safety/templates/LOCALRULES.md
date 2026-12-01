@@ -33,7 +33,7 @@ DAILY TESTS (RULES.md FILTER, pager tests)
 
 SETTINGS
 - AUTO_POST: off   (off = every incident is a private draft, nothing is ever scheduled; on = AUTO-POST may schedule posts)
-- AUTO_POST_DELAY_MINUTES: 5   (an auto-post is published this many minutes after it is created, so you can hold or edit it on the review page)
+- AUTO_POST_DELAY_MINUTES: 10   (an auto-post is published this many minutes after it is created, so the bot gets another run to add details or catch a cancel, and you can hold or edit it on the review page)
 - CRASH_AUTO_POST_DELAY_MINUTES: 10   (crashes set to auto wait this long instead, so cancels and wrong addresses are caught first)
 - SERIOUS_AUTO_POST: draft   (draft = a crash, fire or road block with a death, coroner, CPR or other SERIOUS sign never auto-posts; auto = it may, with no word about a death. Older name: SERIOUS_CRASHES)
 - STRUCTURE_FIRE_AUTO: confirmed   (confirmed = a structure fire auto-posts only on a working fire or multiple callers; dispatched = on the dispatch, labeled "Possible Structure Fire" until confirmed)
