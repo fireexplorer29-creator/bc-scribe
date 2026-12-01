@@ -18,7 +18,7 @@ globalThis.fetch = async (u, init = {}) => {
     return Response.json(found ? { found: true, lat: 38.4, lon: -82.4, name: "x", source: "Mapbox", mode: u.searchParams.get("mode"), county: "Cabell County, WV", checked: true }
       : { found: false, area_only: true, lat: 38.4, lon: -82.4, name: "Huntington", mode: "town", county: "Cabell County, WV", checked: true });
   }
-  if (u.host === "graph.facebook.com") { fb.push(u.pathname); return Response.json({ id: "P_1", post_id: "P_1" }); }
+  if (u.host === "graph.facebook.com") { fb.push(u.pathname + " " + String(init.body || "")); return Response.json({ id: "P_1", post_id: "P_1" }); }
   return new Response("{}");
 };
 const env = { DB, SEEN, AUTO_POST: "on", MCP_SECRET: "s", REVIEW_TOKEN: "rt", TLR_SECRET: "t", IMAGE_KEY: "ik", IMAGE_BASE: "https://img.example/map.png", FB_PAGE_ID: "PAGE", FB_PAGE_TOKEN: "tok" };
@@ -63,4 +63,13 @@ await new Promise((res) => { const q = []; W.scheduled({}, { ...env, POLL: "off"
 const st = (id) => sq.prepare("SELECT state FROM posts WHERE id = ?").get(id).state;
 assert.equal(st(a1.id), "published"); assert.equal(st(a2.id), "draft");
 assert.ok(sq.prepare("SELECT note FROM post_versions WHERE post_id = ? ORDER BY version DESC").get(a2.id).note.includes("map point not found"));
+// IMAGE_MAP=off: the photo URL Facebook fetches asks the image Worker for the text-only image; default keeps the map.
+const photoOf = () => decodeURIComponent(fb.filter((x) => x.includes("/photos")).pop() || "");
+assert.ok(photoOf().includes("map.png") && !photoOf().includes("map=off"), photoOf());
+found = true;
+const a3 = await mcp("post_create", { text: cases[0][0] + foot, auto_post_minutes: 5 });
+sq.prepare("UPDATE posts SET auto_post_at = 0 WHERE id = ?").run(a3.id);
+await new Promise((res) => { const q = []; W.scheduled({}, { ...env, POLL: "off", IMAGE_MAP: "off" }, { waitUntil: (x) => q.push(x) }); Promise.all(q).then(res); });
+assert.equal(st(a3.id), "published");
+assert.match(photoOf(), /map=off/);
 console.log("mapfill ok");

@@ -111,6 +111,9 @@
  *                       Read docs/PUBLISHING.md for the drawbacks first.
  *   IMAGE_BASE          Your image Worker's map URL, e.g. https://<name>.<account>.workers.dev/map.png
  *                       (images are off until IMAGE_BASE and IMAGE_KEY are set).
+ *   IMAGE_MAP           "off" draws post images with no map: the image is cropped to the text band and logo
+ *                       (a wide banner, 1080x320 layout). Default on. The map point is still looked up and still required for auto-posts.
+ *                       Takes effect for everything published (and every review-page preview) after the change.
  *   IMAGE_WORKER        (optional binding, not a variable) a Service binding to the image Worker; lookups then go straight to it.
  *   STALE_DRAFT_HOURS   Drafts untouched this long expire. Default 12.
  *   --- Safety limits (enforced by the Worker, whatever the agent does) ---
@@ -2390,6 +2393,7 @@ async function imageUrl(env, img) {
   if (!env.IMAGE_BASE) return null;
   const u = new URL(String(env.IMAGE_BASE));
   for (const [k, v] of Object.entries(img)) u.searchParams.set(k, v);
+  if (String(env.IMAGE_MAP || "").trim().toLowerCase() === "off") u.searchParams.set("map", "off");
   u.searchParams.set("sig", await imageSig(env.IMAGE_KEY, u.searchParams));
   return u.toString();
 }

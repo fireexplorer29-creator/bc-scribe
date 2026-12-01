@@ -34,7 +34,9 @@ function fitSize(text, base, min, maxWidth, avgEm) {
 }
 
 // mapPngBase64: the map image as base64 (or null for a plain background).
-export function buildSvg({ line1, line2, line3, accent, mapPngBase64, logoPngBase64 }) {
+// noMap: the text-only image (map=off): the image is cropped to the text band and logo (1080x320 units),
+// with no map area at all.
+export function buildSvg({ line1, line2, line3, accent, mapPngBase64, logoPngBase64, noMap = false }) {
   const a = "#" + String(accent || ACCENTS["⚠️"]).replace(/^#/, "");
   const l1 = String(line1 || "").toUpperCase();
   // With a logo, it fills the bottom-right corner of the band (LOGO_BOX units square) and the text keeps clear
@@ -55,13 +57,17 @@ export function buildSvg({ line1, line2, line3, accent, mapPngBase64, logoPngBas
     has2 ? `<text x="60" y="${y2}" font-family="Inter" font-weight="600" font-size="${s2}" fill="${a}">${esc(line2)}</text>` : "",
     `<text x="60" y="${y3}" font-family="Inter" font-weight="400" font-size="${s3}" fill="#c9ced6">${esc(line3)}</text>`,
   ].join("\n  ");
-  const map = mapPngBase64
+  const map = noMap
+    ? ""
+    : mapPngBase64
     ? `<image href="data:image/png;base64,${mapPngBase64}" x="0" y="0" width="${WIDTH}" height="${MAP_HEIGHT}" preserveAspectRatio="xMidYMid slice"/>`
     : `<rect x="0" y="0" width="${WIDTH}" height="${MAP_HEIGHT}" fill="#2b2f36"/>`;
   const logo = logoPngBase64
     ? `<image href="data:image/png;base64,${logoPngBase64}" x="${WIDTH - 24 - LOGO_BOX}" y="${HEIGHT - 8 - LOGO_BOX}" width="${LOGO_BOX}" height="${LOGO_BOX}" preserveAspectRatio="xMaxYMax meet"/>`
     : "";
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}">
+  // Cropped: the same drawing, with the view box starting at the top of the band.
+  const vb = noMap ? `0 ${bandTop} ${WIDTH} ${HEIGHT - bandTop}` : `0 0 ${WIDTH} ${HEIGHT}`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${noMap ? HEIGHT - bandTop : HEIGHT}" viewBox="${vb}">
   <rect width="${WIDTH}" height="${HEIGHT}" fill="#0f1114"/>
   ${map}
   <rect x="0" y="${bandTop}" width="${WIDTH}" height="${HEIGHT - bandTop}" fill="#0f1114"/>

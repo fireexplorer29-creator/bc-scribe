@@ -122,7 +122,7 @@ npm install
 npx wrangler deploy --name <your-image-worker>
 npx wrangler secret put IMAGE_KEY
 ```
-Set the same `IMAGE_KEY` on the main Worker and `IMAGE_BASE` = `https://<your-image-worker>.<account>.workers.dev/map.png`. Image URLs are signed with it (the key itself is never sent); once both Workers are deployed, set `IMAGE_REQUIRE_SIG=on` on the image Worker.
+Set the same `IMAGE_KEY` on the main Worker and `IMAGE_BASE` = `https://<your-image-worker>.<account>.workers.dev/map.png`. Image URLs are signed with it (the key itself is never sent); once both Workers are deployed, set `IMAGE_REQUIRE_SIG=on` on the image Worker. To post images without the map (cropped to the text band and logo), set `IMAGE_MAP=off` on the main Worker; delete it to bring the map back.
 
 ## 6. The scheduled task (Claude)
 1. In claude.ai, add a custom connector with the URL `https://<your-worker>.<account>.workers.dev/mcp/<MCP_SECRET>` (claude.ai's connector form does not send custom headers to the server, so the secret goes in the URL there; on other platforms that do send headers, `/mcp` with `Authorization: Bearer <MCP_SECRET>` keeps it out of URLs and logs). Keep Headers and Authentication empty when the secret is in the URL: an `Authorization` header is checked first.
