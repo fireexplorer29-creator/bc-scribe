@@ -51,9 +51,9 @@ const UNIT_LINES = ["114 WERE EN ROUTE TO THE HOSPITAL NOW", "114 ON SCENE WITH 
 let id = 1;
 const mk = (ts, unit, text, tg = 1131, label = "EMS DISP") => ({ callId: id++, timestamp: ts, systemRef: 54011, talkgroupRef: tg, systemLabel: "Test County", talkgroupLabel: label, transcript: text, units: [unit] });
 // 24 dispatcher lines from radio 6, 12 lines from unit radio 114, 4 from a radio heard once in a while.
-for (let i = 0; i < 24; i++) calls.push(mk(now - 15 * 60000 + i * 1000, 6, DISPATCH_LINES[i % DISPATCH_LINES.length]));
-for (let i = 0; i < 12; i++) calls.push(mk(now - 14 * 60000 + i * 1000, 114, UNIT_LINES[i % UNIT_LINES.length]));
-for (let i = 0; i < 4; i++) calls.push(mk(now - 13 * 60000 + i * 1000, 777, "GOOD COPY THANKS FOR THE HELP TODAY"));
+for (let i = 0; i < 24; i++) calls.push(mk(now - 15 * 60000 + i * 11000, 6, DISPATCH_LINES[i % DISPATCH_LINES.length]));
+for (let i = 0; i < 12; i++) calls.push(mk(now - 14 * 60000 + i * 11000, 114, UNIT_LINES[i % UNIT_LINES.length]));
+for (let i = 0; i < 4; i++) calls.push(mk(now - 13 * 60000 + i * 11000, 777, "GOOD COPY THANKS FOR THE HELP TODAY"));
 // A call on the same system but another talkgroup and a call with no radio ID
 calls.push(mk(now - 12 * 60000, 6, "PATCHED TRAFFIC FROM THE OTHER CHANNEL GOES HERE NOW", 2222, "LAW 2"));
 calls.push({ ...mk(now - 12 * 60000, 0, "ANALOG CHANNEL WITH NO RADIO ID AT ALL HERE"), units: [] });
@@ -68,6 +68,16 @@ assert.equal(unit.learned_role, "unit", JSON.stringify(unit));
 assert.equal(unit.learned_label, "Medic 114");
 assert.equal(other.learned_role, null);
 assert.equal(sq.prepare("SELECT count(*) AS n FROM radio_ids").get().n, 3);
+
+// The same transmission arriving through two systems mapped to one network counts once
+assert.equal((await rv("radios/network", { rule: "8888", network: "Big Net" }))[0], 200);
+assert.equal((await rv("radios/network", { rule: "8889", network: "Big Net" }))[0], 200);
+const c0 = Number(kv.get("radio:cursor"));
+calls.push({ ...mk(c0 + 1, 4242, "4242 EN ROUTE TO THE CALL"), systemRef: 8888, talkgroupRef: 1 });
+calls.push({ ...mk(c0 + 2, 4242, "4242 EN ROUTE TO THE CALL"), systemRef: 8889, talkgroupRef: 7 });
+await run();
+assert.equal(row("Big Net|4242").n, 1, "duplicate copy counted once");
+await rv("radios/network", { rule: "8888", remove: true }); await rv("radios/network", { rule: "8889", remove: true });
 
 // Second pass: nothing new to count (cursor), counts unchanged
 const n1 = disp.n;
@@ -96,7 +106,7 @@ delete env.RADIO_UNIT_LABELS;
 // Owner choices on the Radios tab
 let [st, list] = await rv("radios");
 assert.equal(st, 200);
-assert.ok(list.radios.length === 3 && list.radios[0].k === "sys:54011|6", JSON.stringify(list.radios.map((r) => r.k)));
+assert.ok(list.radios.length === 4 && list.radios[0].k === "sys:54011|6", JSON.stringify(list.radios.map((r) => r.k)));
 assert.equal((await rv("radios/set", { k: "sys:54011|114", action: "rename", label: "Squad 14" }))[0], 200);
 assert.equal((await rv("radios/set", { k: "sys:54011|6", action: "ignore" }))[0], 200);
 assert.equal((await rv("radios/set", { k: "sys:54011|777", action: "confirm" }))[0], 400, "nothing learned to confirm");

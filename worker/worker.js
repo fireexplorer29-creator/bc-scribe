@@ -1262,6 +1262,7 @@ async function radioLearn(env, results) {
   const tgNote = await noteGet(env, "radio:tg");
   const tgTotals = (tgNote && safeParse(tgNote.text)) || {};
   const seen = new Map(); // key -> { network, ref, sys, calls: [...] }
+  const dupSeen = new Map();
   for (const r of fresh) {
     const tg = radioTgKey(r.systemRef, r.talkgroupRef);
     const tot = tgTotals[tg] || [0, now];
@@ -1272,6 +1273,12 @@ async function radioLearn(env, results) {
     const refs = [...new Set((Array.isArray(r.units) ? r.units : []).map(radioRef).filter(Boolean))];
     if (!refs.length) continue;
     const net = radioNetworkOf(nets, r.systemRef, r.talkgroupRef);
+    // One transmission can reach ThinLine twice (a master feed plus a sub-system of the same network, e.g. a
+    // statewide trunk and a county site): the same radio, network and words within 10 s count once.
+    const dupKey = `${net}|${refs.join(",")}|${String(r.transcript || "").trim().toUpperCase()}`;
+    const ts = Number(r.timestamp || now);
+    if (String(r.transcript || "").trim() && dupSeen.has(dupKey) && Math.abs(ts - dupSeen.get(dupKey)) < 10000) continue;
+    dupSeen.set(dupKey, ts);
     const text = refs.length === 1 && !junkReason(String(r.transcript || "").trim()) ? String(r.transcript || "").toUpperCase() : "";
     for (const ref of refs) {
       const k = `${net}|${ref}`;
