@@ -108,8 +108,8 @@
  *   --- Safety limits (enforced by the Worker, whatever the agent does) ---
  *   AUTO_POST           "on" to allow scheduled auto-posts at all. Default off: auto-posts become drafts.
  *   AUTO_POST_DELAY_MINUTES  Minimum delay before an auto-post publishes. Default 5.
- *   AUTO_POST_NEEDS_MAP With map images set up, an auto-post that has no saved map point when it comes due
- *                       becomes a draft instead. Default on; "off" posts it anyway (text, or the image drawn as it can).
+ *                       With map images set up (IMAGE_BASE + IMAGE_KEY), a map image is REQUIRED: an auto-post with
+ *                       no saved map point when it comes due becomes a draft instead (no switch turns this off).
  *   AUTO_POST_MAX_PER_HOUR (6), AUTO_POST_MAX_PER_DAY (30)  Over the cap, a due auto-post becomes a draft.
  *   AUTO_POST_MAX_AGE_MINUTES (60)  An incident first seen longer ago than this never auto-posts (stays a draft).
  *   AUTO_POST_DRAFT_ONLY_COUNTIES  Counties never auto-posted, separated by ";" ("Raleigh County, WV; Adams County, OH"),
@@ -1924,9 +1924,9 @@ function fillImage(env, img, text) {
 }
 // SAFETY: with map images set up, an auto-post goes out only with a map point (lat/lon saved by the map check).
 // Without one it is still scheduled, so the scribe or the owner can fix the image, but when it comes due the
-// Worker turns it into a draft. AUTO_POST_NEEDS_MAP=off turns this off.
+// Worker turns it into a draft. A requirement, not a setting (owner's rule, 2026-11-30).
 function mapHold(env, imageJson) {
-  if (!imagesOn(env) || String(env.AUTO_POST_NEEDS_MAP || "on").toLowerCase() === "off") return null;
+  if (!imagesOn(env)) return null;
   const img = typeof imageJson === "string" ? safeParse(imageJson || "null") : imageJson;
   if (!img) return "no map image";
   if (!(img.lat && img.lon)) return "map point not found";

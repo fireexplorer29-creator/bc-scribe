@@ -13,9 +13,13 @@ import resvgWasm from "@resvg/resvg-wasm/index_bg.wasm";
 import oswaldBold from "../fonts/Oswald_700Bold.ttf";
 import interSemi from "../fonts/Inter_600SemiBold.ttf";
 import interReg from "../fonts/Inter_400Regular.ttf";
+// Your logo, drawn in the bottom-right of the text band: replace logo.png with a PNG (transparent background,
+// square, about 300x300 px or larger). The 1x1 placeholder in the repo means no logo.
+import logoPng from "../logo.png";
 import { buildSvg, mapboxStaticUrl, accentFor, toBase64 } from "./render.js";
 
 let wasmReady = null;
+const LOGO_B64 = logoPng && logoPng.byteLength > 200 ? toBase64(logoPng) : null;
 const FONTS = [new Uint8Array(oswaldBold), new Uint8Array(interSemi), new Uint8Array(interReg)];
 
 const MODES = new Set(["pin", "block", "road", "mile", "town", "county"]);
@@ -293,7 +297,7 @@ export default {
       const mapRes = await fetch(mapboxStaticUrl({ lon, lat, mode, accent, token: env.MAPBOX_TOKEN, zoom: p.has("z") ? parseFloat(p.get("z")) : undefined }), { signal: AbortSignal.timeout(20000) });
       if (!mapRes.ok) return new Response(`map ${mapRes.status}\n`, { status: 502 });
       const mapB64 = toBase64(await mapRes.arrayBuffer());
-      const svg = buildSvg({ line1: p.get("l1"), line2: p.get("l2"), line3: p.get("l3"), accent, mapPngBase64: mapB64 });
+      const svg = buildSvg({ line1: p.get("l1"), line2: p.get("l2"), line3: p.get("l3"), accent, mapPngBase64: mapB64, logoPngBase64: LOGO_B64 });
       if (!wasmReady) wasmReady = initWasm(resvgWasm);
       await wasmReady;
       const png = new Resvg(svg, {
