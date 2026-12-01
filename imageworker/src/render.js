@@ -34,8 +34,8 @@ function fitSize(text, base, min, maxWidth, avgEm) {
 }
 
 // mapPngBase64: the map image as base64 (or null for a plain background).
-// noMap: the text-only image (map=off): same square and the same text band and logo at the bottom, with a dark
-// panel washed in the accent colour where the map would be.
+// noMap: the text-only image (map=off): the image is cropped to the text band and logo (1080x320 units),
+// with no map area at all.
 export function buildSvg({ line1, line2, line3, accent, mapPngBase64, logoPngBase64, noMap = false }) {
   const a = "#" + String(accent || ACCENTS["⚠️"]).replace(/^#/, "");
   const l1 = String(line1 || "").toUpperCase();
@@ -58,16 +58,16 @@ export function buildSvg({ line1, line2, line3, accent, mapPngBase64, logoPngBas
     `<text x="60" y="${y3}" font-family="Inter" font-weight="400" font-size="${s3}" fill="#c9ced6">${esc(line3)}</text>`,
   ].join("\n  ");
   const map = noMap
-    ? `<defs><radialGradient id="glow" cx="50%" cy="100%" r="85%"><stop offset="0" stop-color="${a}" stop-opacity="0.35"/><stop offset="1" stop-color="${a}" stop-opacity="0"/></radialGradient></defs>
-  <rect x="0" y="0" width="${WIDTH}" height="${MAP_HEIGHT}" fill="#15181d"/>
-  <rect x="0" y="0" width="${WIDTH}" height="${MAP_HEIGHT}" fill="url(#glow)"/>`
+    ? ""
     : mapPngBase64
     ? `<image href="data:image/png;base64,${mapPngBase64}" x="0" y="0" width="${WIDTH}" height="${MAP_HEIGHT}" preserveAspectRatio="xMidYMid slice"/>`
     : `<rect x="0" y="0" width="${WIDTH}" height="${MAP_HEIGHT}" fill="#2b2f36"/>`;
   const logo = logoPngBase64
     ? `<image href="data:image/png;base64,${logoPngBase64}" x="${WIDTH - 24 - LOGO_BOX}" y="${HEIGHT - 8 - LOGO_BOX}" width="${LOGO_BOX}" height="${LOGO_BOX}" preserveAspectRatio="xMaxYMax meet"/>`
     : "";
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}">
+  // Cropped: the same drawing, with the view box starting at the top of the band.
+  const vb = noMap ? `0 ${bandTop} ${WIDTH} ${HEIGHT - bandTop}` : `0 0 ${WIDTH} ${HEIGHT}`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${noMap ? HEIGHT - bandTop : HEIGHT}" viewBox="${vb}">
   <rect width="${WIDTH}" height="${HEIGHT}" fill="#0f1114"/>
   ${map}
   <rect x="0" y="${bandTop}" width="${WIDTH}" height="${HEIGHT - bandTop}" fill="#0f1114"/>

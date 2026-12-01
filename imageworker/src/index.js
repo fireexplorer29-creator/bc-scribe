@@ -2,7 +2,7 @@
 // GET /map.png?sig=<HMAC>&e=🔥&l1=STRUCTURE FIRE&l2=Working fire&l3=Ashland, Boyd Co, KY
 //              &q=1200 Winchester Avenue, Ashland, KY&mode=pin|block|road|mile|town|county
 //              (or &lat=..&lon=.. instead of q); optional &z=17 to set the zoom
-//              &map=off draws the text band and logo with no map (no geocoding, no Mapbox call); the main Worker
+//              &map=off draws only the text band and logo (a 1080x320 image, no map) (no geocoding, no Mapbox call); the main Worker
 //              adds it to every image while its IMAGE_MAP variable is "off".
 // Returns a 1080x1080 PNG: dark Mapbox map with the incident marked per the 📍 privacy level,
 // and a three-line text band in the incident's accent colour. Results are cached for 7 days.

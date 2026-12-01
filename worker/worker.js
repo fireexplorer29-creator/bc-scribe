@@ -111,8 +111,8 @@
  *                       Read docs/PUBLISHING.md for the drawbacks first.
  *   IMAGE_BASE          Your image Worker's map URL, e.g. https://<name>.<account>.workers.dev/map.png
  *                       (images are off until IMAGE_BASE and IMAGE_KEY are set).
- *   IMAGE_MAP           "off" draws post images with no map: the same text band and logo at the bottom, a plain
- *                       panel above. Default on. The map point is still looked up and still required for auto-posts.
+ *   IMAGE_MAP           "off" draws post images with no map: the image is cropped to the text band and logo
+ *                       (a wide banner, 1080x320 layout). Default on. The map point is still looked up and still required for auto-posts.
  *                       Takes effect for everything published (and every review-page preview) after the change.
  *   IMAGE_WORKER        (optional binding, not a variable) a Service binding to the image Worker; lookups then go straight to it.
  *   STALE_DRAFT_HOURS   Drafts untouched this long expire. Default 12.
