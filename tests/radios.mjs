@@ -103,6 +103,13 @@ await run();
 assert.ok(batchLines().includes("🆔 114 (~Medic 114)"), batchLines());
 delete env.RADIO_UNIT_LABELS;
 
+// Dropdown data for the network map: ThinLine's talkgroup list plus talkgroups the learner heard
+kv.set("tg:snap", JSON.stringify({ "54011/1131": ["Test County", "EMS DISP", ""], "5454/9015": ["State Police", "Troop 5", ""] }));
+{ const [cs, cj] = await rv("radios/channels");
+  assert.equal(cs, 200);
+  assert.ok(cj.systems.some((x) => x.ref === "5454" && x.label === "State Police") && cj.systems.some((x) => x.ref === "54011"), JSON.stringify(cj.systems));
+  assert.ok(cj.talkgroups.some((g) => g.key === "54011/2222" && g.label === "LAW 2"), "heard talkgroup listed: " + JSON.stringify(cj.talkgroups)); }
+
 // Owner choices on the Radios tab
 let [st, list] = await rv("radios");
 assert.equal(st, 200);
