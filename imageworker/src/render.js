@@ -34,7 +34,9 @@ function fitSize(text, base, min, maxWidth, avgEm) {
 }
 
 // mapPngBase64: the map image as base64 (or null for a plain background).
-export function buildSvg({ line1, line2, line3, accent, mapPngBase64, logoPngBase64 }) {
+// noMap: the text-only image (map=off): same square and the same text band and logo at the bottom, with a dark
+// panel washed in the accent colour where the map would be.
+export function buildSvg({ line1, line2, line3, accent, mapPngBase64, logoPngBase64, noMap = false }) {
   const a = "#" + String(accent || ACCENTS["⚠️"]).replace(/^#/, "");
   const l1 = String(line1 || "").toUpperCase();
   // With a logo, it fills the bottom-right corner of the band (LOGO_BOX units square) and the text keeps clear
@@ -55,7 +57,11 @@ export function buildSvg({ line1, line2, line3, accent, mapPngBase64, logoPngBas
     has2 ? `<text x="60" y="${y2}" font-family="Inter" font-weight="600" font-size="${s2}" fill="${a}">${esc(line2)}</text>` : "",
     `<text x="60" y="${y3}" font-family="Inter" font-weight="400" font-size="${s3}" fill="#c9ced6">${esc(line3)}</text>`,
   ].join("\n  ");
-  const map = mapPngBase64
+  const map = noMap
+    ? `<defs><radialGradient id="glow" cx="50%" cy="100%" r="85%"><stop offset="0" stop-color="${a}" stop-opacity="0.35"/><stop offset="1" stop-color="${a}" stop-opacity="0"/></radialGradient></defs>
+  <rect x="0" y="0" width="${WIDTH}" height="${MAP_HEIGHT}" fill="#15181d"/>
+  <rect x="0" y="0" width="${WIDTH}" height="${MAP_HEIGHT}" fill="url(#glow)"/>`
+    : mapPngBase64
     ? `<image href="data:image/png;base64,${mapPngBase64}" x="0" y="0" width="${WIDTH}" height="${MAP_HEIGHT}" preserveAspectRatio="xMidYMid slice"/>`
     : `<rect x="0" y="0" width="${WIDTH}" height="${MAP_HEIGHT}" fill="#2b2f36"/>`;
   const logo = logoPngBase64

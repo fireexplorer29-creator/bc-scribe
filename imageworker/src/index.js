@@ -2,6 +2,8 @@
 // GET /map.png?sig=<HMAC>&e=🔥&l1=STRUCTURE FIRE&l2=Working fire&l3=Ashland, Boyd Co, KY
 //              &q=1200 Winchester Avenue, Ashland, KY&mode=pin|block|road|mile|town|county
 //              (or &lat=..&lon=.. instead of q); optional &z=17 to set the zoom
+//              &map=off draws the text band and logo with no map (no geocoding, no Mapbox call); the main Worker
+//              adds it to every image while its IMAGE_MAP variable is "off".
 // Returns a 1080x1080 PNG: dark Mapbox map with the incident marked per the 📍 privacy level,
 // and a three-line text band in the incident's accent colour. Results are cached for 7 days.
 //
@@ -277,8 +279,9 @@ export default {
     const accent = /^[0-9a-fA-F]{6}$/.test(p.get("c") || "") ? p.get("c") : accentFor(p.get("e"));
     let lon = parseFloat(p.get("lon")), lat = parseFloat(p.get("lat"));
     let found = "";
+    const noMap = String(p.get("map") || "").toLowerCase() === "off";
     try {
-      if (!(isFinite(lon) && isFinite(lat))) {
+      if (!noMap && !(isFinite(lon) && isFinite(lat))) {
         const q = (p.get("q") || p.get("l3") || "").trim();
         if (!q) return new Response("need q or lat/lon\n", { status: 400 });
         let { pick, fallback, area, streetOnly: road } = await locate(q, mode, p.get("l3"), env.MAPBOX_TOKEN);
@@ -294,10 +297,13 @@ export default {
         ({ lon, lat } = pick);
         found = `${pick.name} [${pick.source}]`;
       }
-      const mapRes = await fetch(mapboxStaticUrl({ lon, lat, mode, accent, token: env.MAPBOX_TOKEN, zoom: p.has("z") ? parseFloat(p.get("z")) : undefined }), { signal: AbortSignal.timeout(20000) });
-      if (!mapRes.ok) return new Response(`map ${mapRes.status}\n`, { status: 502 });
-      const mapB64 = toBase64(await mapRes.arrayBuffer());
-      const svg = buildSvg({ line1: p.get("l1"), line2: p.get("l2"), line3: p.get("l3"), accent, mapPngBase64: mapB64, logoPngBase64: LOGO_B64 });
+      let mapB64 = null;
+      if (!noMap) {
+        const mapRes = await fetch(mapboxStaticUrl({ lon, lat, mode, accent, token: env.MAPBOX_TOKEN, zoom: p.has("z") ? parseFloat(p.get("z")) : undefined }), { signal: AbortSignal.timeout(20000) });
+        if (!mapRes.ok) return new Response(`map ${mapRes.status}\n`, { status: 502 });
+        mapB64 = toBase64(await mapRes.arrayBuffer());
+      }
+      const svg = buildSvg({ line1: p.get("l1"), line2: p.get("l2"), line3: p.get("l3"), accent, mapPngBase64: mapB64, logoPngBase64: LOGO_B64, noMap });
       if (!wasmReady) wasmReady = initWasm(resvgWasm);
       await wasmReady;
       const png = new Resvg(svg, {
