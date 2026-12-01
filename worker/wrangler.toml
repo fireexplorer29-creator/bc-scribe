@@ -3,6 +3,10 @@
 #   npx wrangler d1 create scribe-db        -> paste its database_id below
 #   npx wrangler kv namespace create SEEN   -> paste its id below
 # Secrets: npx wrangler secret put <NAME> (see the header of worker.js), never in this file.
+# Your own copy goes in local/wrangler.toml (main = "../worker/worker.js"), not here: see docs/SETUP.md.
+# Auto-deploy from GitHub (Workers Builds): docs/SETUP.md, "C. Auto-deploy from GitHub".
+#   keep_vars = true   keeps the Text variables set in the dashboard (put it under compatibility_date);
+#                      without it, every deploy replaces them with [vars] below.
 name = "tlr-scribe"
 main = "worker.js"
 compatibility_date = "2026-11-01"
@@ -18,6 +22,15 @@ database_id = "277d3333-a449-4d61-83d4-73ae97582587"
 [[kv_namespaces]]
 binding = "SEEN"
 id = "fc2345460f9e45e2ae1ad3269ce9293f"
+
+# Map images: Service binding to the image Worker (needed when both are on the same account's workers.dev).
+# [[services]]
+# binding = "IMAGE_WORKER"
+# service = "<your-image-worker>"
+
+# If Workers Logs is on in the dashboard, keep it on across deploys:
+# [observability]
+# enabled = true
 
 [vars]
 PAGE_NAME = "Radio.bc-scanner.org"

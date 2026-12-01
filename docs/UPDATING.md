@@ -9,7 +9,7 @@ git push
 ```
 
 After merging:
-- If `worker/` changed, redeploy: `cd worker; npx wrangler deploy --name <your-worker>`. Check the commit notes for new settings.
+- If `worker/` changed, redeploy: with auto-deploy (docs/SETUP.md, step 2 C) pushing the merge does it; otherwise `npx wrangler deploy -c local\wrangler.toml` or paste `worker/worker.js` in the dashboard. Check the commit notes for new settings.
 - If `profiles/<profile>/templates/` changed, compare with your `local/` files and copy any new sections you want (new settings or categories default to the old behavior until you add them).
 - Run `node tests/run-all.mjs` if you changed the Worker yourself.
 

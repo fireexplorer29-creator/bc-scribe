@@ -4,6 +4,8 @@
 export const WIDTH = 1080;
 export const MAP_HEIGHT = 760;
 export const HEIGHT = 1080;
+// Logo box (bottom-right of the band): 300 of the band's 320 units, about 570 px in the 2048 px output.
+export const LOGO_BOX = 300;
 
 // Accent colour by the post's call emoji (MAP-IMAGES.md).
 export const ACCENTS = {
@@ -35,9 +37,12 @@ function fitSize(text, base, min, maxWidth, avgEm) {
 export function buildSvg({ line1, line2, line3, accent, mapPngBase64, logoPngBase64 }) {
   const a = "#" + String(accent || ACCENTS["⚠️"]).replace(/^#/, "");
   const l1 = String(line1 || "").toUpperCase();
-  const s1 = fitSize(l1, 104, 64, WIDTH - 120, 0.5);
-  const s2 = fitSize(line2, 50, 34, WIDTH - 120, 0.55);
-  const s3 = fitSize(line3, 42, 30, WIDTH - 120, 0.52);
+  // With a logo, it fills the bottom-right corner of the band (LOGO_BOX units square) and the text keeps clear
+  // of it: the lines get the width left of the logo and shrink further than usual to fit.
+  const textW = logoPngBase64 ? WIDTH - 60 - LOGO_BOX - 24 - 30 : WIDTH - 120;
+  const s1 = fitSize(l1, 104, logoPngBase64 ? 48 : 64, textW, 0.5);
+  const s2 = fitSize(line2, 50, logoPngBase64 ? 28 : 34, textW, 0.55);
+  const s3 = fitSize(line3, 42, logoPngBase64 ? 26 : 30, textW, 0.52);
   const bandTop = MAP_HEIGHT;
   // Line 2 is optional: without it, lines 1 and 3 close up. The text block is centred in the band.
   const has2 = String(line2 || "").trim() !== "";
@@ -54,9 +59,8 @@ export function buildSvg({ line1, line2, line3, accent, mapPngBase64, logoPngBas
     ? `<image href="data:image/png;base64,${mapPngBase64}" x="0" y="0" width="${WIDTH}" height="${MAP_HEIGHT}" preserveAspectRatio="xMidYMid slice"/>`
     : `<rect x="0" y="0" width="${WIDTH}" height="${MAP_HEIGHT}" fill="#2b2f36"/>`;
   const logo = logoPngBase64
-    ? `<image href="data:image/png;base64,${logoPngBase64}" x="${WIDTH - 60 - 150}" y="${bandTop + 40}" width="150" height="150" preserveAspectRatio="xMidYMid meet"/>`
+    ? `<image href="data:image/png;base64,${logoPngBase64}" x="${WIDTH - 24 - LOGO_BOX}" y="${HEIGHT - 8 - LOGO_BOX}" width="${LOGO_BOX}" height="${LOGO_BOX}" preserveAspectRatio="xMaxYMax meet"/>`
     : "";
-  const textRight = logoPngBase64 ? WIDTH - 240 : WIDTH - 60;
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}">
   <rect width="${WIDTH}" height="${HEIGHT}" fill="#0f1114"/>
   ${map}

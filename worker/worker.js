@@ -7,6 +7,9 @@
  * ThinLine alerts + transcripts --> this Worker --> D1 --> Claude tasks (Scribe connector)
  *                                              --> /review page --> Facebook Page (Graph API)
  *
+ * Deploy: paste into the dashboard, `npx wrangler deploy -c local/wrangler.toml`, or auto-deploy from GitHub
+ * (Workers Builds; docs/SETUP.md, step 2 C).
+ *
  * Routes
  *   POST /          ThinLine "custom" alert webhook. Header X-Webhook-Secret = TLR_SECRET.
  *                   The alert is saved in D1 and wakes the Claude task.
@@ -18,7 +21,7 @@
  *   GET  /          Health check, returns "ok".
  *
  * Bindings
- *   DB (or WAKELOCK)    D1 database: alerts, radio batches, incidents, run logs, posts, corrections.
+ *   DB (or WAKELOCK)    D1 database: alerts, radio batches, incidents, run logs, posts, corrections, learned radio IDs.
  *                       Tables are created automatically. Required.
  *   SEEN                KV namespace: poller cursors, wake timing, notice de-dupe. Required.
  *
@@ -70,6 +73,11 @@
  *   TALKGROUP_CHECK     "off" stops the daily check of ThinLine's talkgroup list (ThinLine 26.12.01+). On by default
  *                       when TLR_HOST and TLR_API_KEY are set: new, renamed and removed talkgroups go to /status,
  *                       /review/setup and the Discord log channel. TALKGROUP_CHECK_HOURS: how often (default 24).
+ *   --- Radio IDs (learned labels for 🆔 radio IDs; needs POLL and D1; see "RADIO IDs" below) ---
+ *   RADIO_LEARN         "off" stops learning and labelling. Default on.
+ *   RADIO_UNIT_LABELS   "on" sends learned unit labels ("~Medic 5") to the bot. Default off: they show on the review
+ *                       page's Radios tab only (shadow mode). Learned dispatch labels ("~Dispatch") always go to the bot.
+ *   RADIO_EVERY_MINUTES (5), RADIO_HALF_LIFE_DAYS (7)  How often new transcripts are counted; how fast old counts fade.
  *   --- Context (other radio traffic during active incidents; needs POLL) ---
  *   CONTEXT             "on" to save radio traffic batches while an incident is active (an alert within
  *                       CONTEXT_WINDOW_MINUTES); "always" to save all traffic, alert or not (railroad).
@@ -108,6 +116,8 @@
  *   --- Safety limits (enforced by the Worker, whatever the agent does) ---
  *   AUTO_POST           "on" to allow scheduled auto-posts at all. Default off: auto-posts become drafts.
  *   AUTO_POST_DELAY_MINUTES  Minimum delay before an auto-post publishes. Default 5.
+ *                       With map images set up (IMAGE_BASE + IMAGE_KEY), a map image is REQUIRED: an auto-post with
+ *                       no saved map point when it comes due becomes a draft instead (no switch turns this off).
  *   AUTO_POST_MAX_PER_HOUR (6), AUTO_POST_MAX_PER_DAY (30)  Over the cap, a due auto-post becomes a draft.
  *   AUTO_POST_MAX_AGE_MINUTES (60)  An incident first seen longer ago than this never auto-posts (stays a draft).
  *   AUTO_POST_DRAFT_ONLY_COUNTIES  Counties never auto-posted, separated by ";" ("Raleigh County, WV; Adams County, OH"),
@@ -271,6 +281,11 @@ async function handleAlert(request, url, env, ctx) {
 
 // Builds the alert text and saves it in D1 for the next run.
 async function saveAlert(alert, env) {
+  const m = alert.metadata;
+  if (m && Array.isArray(m.units) && m.units.length) {
+    const [c] = await radioLabelCalls(env, [{ systemRef: m.systemRef, talkgroupRef: m.talkgroupRef, units: m.units }]);
+    alert = { ...alert, metadata: { ...m, units: c.units } };
+  }
   let postText = buildText(alert, env);
   if (!postText.trim()) return { skipped: "nothing to save (empty message)" };
   const d1 = await storeItem(env, "alert", { callId: (alert.metadata || {}).callId, body: postText, firstTs: alert.timestamp });
@@ -342,6 +357,7 @@ async function pollTranscripts(env, ctx) {
 
   // Oldest first, so items are saved in time order.
   results.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+  await radioLearn(env, results).catch((e) => console.error("radio learn error", e && e.stack ? e.stack : e));
   console.log(`poll: checked ${results.length} transcript(s) from the last ${lookbackMin} min`);
   let saved = 0, urgentSaved = 0, deferred = 0, saveBlocked = false;
   const sentNow = [];
@@ -899,6 +915,7 @@ async function collectContext(env, results, keywords) {
   // Oldest first; anything over the limit waits for the next bundle instead of being dropped.
   const maxLines = Number(env.CONTEXT_MAX_LINES || 60);
   const batch = picked.slice(0, maxLines);
+  await radioLabelCalls(env, [...batch, ...corrections]);
   const fmtLine = (r) => {
     const t = r.text.length > 500 ? r.text.slice(0, 499) + "…" : r.text;
     const u = unitsText(r.units);
@@ -1078,7 +1095,7 @@ function refsText(sysRef, tgRef) {
 
 // ---------------------------------------------------------------------------
 // Radio unit IDs (P25 radio ID / MDC / FleetSync) from ThinLine, when it provides them.
-// Accepts [{unitRef,label}] or plain numbers. Returns e.g. "894 (BRAVO 71), 1605" or "".
+// Accepts [{unitRef,label,learned}] or plain numbers. Returns e.g. "894 (BRAVO 71), 6 (~Dispatch), 1605" or "".
 function unitsText(units) {
   if (!Array.isArray(units) || !units.length) return "";
   const out = [];
@@ -1087,11 +1104,443 @@ function unitsText(units) {
     if (ref == null || ref === 0 || ref === "0") continue;
     // Labels can be free text from a radio's talker alias: keep only short unit-like text (letters, digits, - . /),
     // so a label can't carry instructions to the agent.
-    const label = u && typeof u === "object" ? String(u.label || "").replace(/[^A-Za-z0-9 .\/-]/g, "").replace(/\s+/g, " ").trim().slice(0, 16) : "";
+    let label = u && typeof u === "object" ? String(u.label || "").replace(/[^A-Za-z0-9 .\/-]/g, "").replace(/\s+/g, " ").trim().slice(0, 16) : "";
+    if (label && u.learned) label = "~" + label; // learned by the Worker (RADIO IDs below), not confirmed
     const t = label ? `${ref} (${label})` : String(ref);
     if (!out.includes(t)) out.push(t);
   }
   return out.join(", ");
+}
+
+// ---------------------------------------------------------------------------
+// RADIO IDs: the Worker learns who is behind each 🆔 radio ID.
+// Every RADIO_EVERY_MINUTES (default 5) the poller's new transcripts are counted per radio: which talkgroups it
+// talks on, how often it uses dispatcher wording (callers, "respond to", plate returns) or field-unit wording (en
+// route, on scene, show me clear), and which unit number it says at the start or end of its transmissions.
+//  - DISPATCH: a radio that carries a large share of a talkgroup, talks like a dispatcher and addresses many
+//    different unit numbers is the dispatch console ON THAT TALKGROUP (a console patched onto another talkgroup
+//    is not called dispatch there). These labels go to the bot as "(~Dispatch)".
+//  - UNIT: a radio that keeps saying the same number ("816 BASE WERE CLEAR") is probably that unit. Shadow mode:
+//    shown on the review page's Radios tab only, unless RADIO_UNIT_LABELS=on.
+// Labels come only from digits and a fixed word list, never from transcript names. The owner confirms, renames
+// or ignores radios on the Radios tab; those choices win and are never relearned. ThinLine's own unit labels
+// beat learned ones. Counts fade with a half-life of RADIO_HALF_LIFE_DAYS (default 7), so a radio moved to
+// another unit relearns. RADIO_LEARN=off turns all of it off.
+// NETWORKS: radio IDs belong to the radio network, not the ThinLine system: one statewide network (WVSIRN,
+// MARCS) can span many ThinLine systems, and one ThinLine system can mix two networks. The Radios tab keeps a
+// network map (a ThinLine system ref, or system/talkgroup, to a network name; a talkgroup rule beats a system
+// rule); anything unmapped is its own network ("sys:<ref>").
+// ---------------------------------------------------------------------------
+const RADIO_DISPATCH_WORDS = /\b(RESPOND|RESPONSE|CALLERS?|COMPLAINANT|REPORTING PARTY|IN REFERENCE|COMES BACK|COMING BACK|RETURNS|VALID|NO WANTS|NCIC|PAGER|NEED (?:YOU|A UNIT|UNITS) TO|BE ADVISED|ADVISING|ADVISES|ADVISED|STATES|STATING|STATED|YEAR OLD|DISREGARD|SHOW (?:YOU|YOUR)|HAVE YOU|COPY YOU|YOUR TRIP|NUMBER IS)\b/;
+const RADIO_UNIT_WORDS = /\b(EN ?ROUTE|ON SCENE|ON LOCATION|ARRIVED|ARRIVING|TRANSPORTING|RESPONDING|SHOW (?:ME|US)|MARK (?:ME|US)|GET ME|PUT ME|IM OUT|ILL BE OUT|OUT WITH|MYSELF|WERE GOING TO BE|ILL BE|IM GOING|WE ARE|WERE|IM|I AM)\b/;
+const RADIO_APPARATUS = /^(MEDIC|MED|ENGINE|RESCUE|SQUAD|LADDER|TRUCK|TANKER|BRUSH|CHIEF|BATTALION|CAR|UNIT|AIR|TROOP|AMBULANCE|PATROL)$/;
+const RADIO_TEN_CODES = new Set(["10", "104", "108", "1010", "1023", "1097", "1098", "1076"]);
+
+function radiosOn(env) { return !!dbOf(env) && String(env.RADIO_LEARN || "on").trim().toLowerCase() !== "off"; }
+function radioUnitLabelsOn(env) { return String(env.RADIO_UNIT_LABELS || "").trim().toLowerCase() === "on"; }
+function radioHalfLife(env) { return Math.max(0.5, Number(env.RADIO_HALF_LIFE_DAYS || 7)) * 86400000; }
+function radioRef(u) {
+  const ref = u && typeof u === "object" ? u.unitRef : u;
+  if (ref == null || ref === 0 || ref === "0") return "";
+  const s = String(ref).trim();
+  return /^[A-Za-z0-9-]{1,16}$/.test(s) ? s : "";
+}
+function radioTgKey(sysRef, tgRef) { return `${String(sysRef ?? "?").trim() || "?"}/${String(tgRef ?? "?").trim() || "?"}`; }
+function cleanNetName(x) { return String(x || "").replace(/[^A-Za-z0-9 _.-]/g, "").replace(/\s+/g, " ").trim().slice(0, 40); }
+function cleanRadioLabel(x) { return String(x || "").replace(/[^A-Za-z0-9 .\/-]/g, "").replace(/\s+/g, " ").trim().slice(0, 16); }
+
+let radioSchemaReady = null;
+async function radioDb(env) {
+  const db = await store(env);
+  if (!db) return null;
+  if (!radioSchemaReady) {
+    radioSchemaReady = db.batch([
+      db.prepare(`CREATE TABLE IF NOT EXISTS radio_ids (k TEXT PRIMARY KEY, network TEXT NOT NULL, unit_ref TEXT NOT NULL,
+        system_label TEXT, n REAL NOT NULL DEFAULT 0, first_seen INTEGER, last_seen INTEGER, stats TEXT NOT NULL DEFAULT '{}',
+        learned_role TEXT, learned_label TEXT, learned_tgs TEXT, owner_state TEXT, owner_role TEXT, owner_label TEXT, owner_at INTEGER)`),
+      db.prepare("CREATE INDEX IF NOT EXISTS radio_ids_seen ON radio_ids(last_seen)"),
+      db.prepare("CREATE TABLE IF NOT EXISTS radio_networks (rule TEXT PRIMARY KEY, network TEXT NOT NULL, created_at INTEGER NOT NULL)"),
+    ]).catch((e) => { radioSchemaReady = null; throw e; });
+  }
+  await radioSchemaReady;
+  return db;
+}
+
+// Network map: { "5454": "WVSIRN", "54011/4109": "WVSIRN" }. Cached for a minute per isolate.
+let radioNetCache = null, radioNetAt = 0;
+async function radioNetworks(env, fresh) {
+  if (!fresh && radioNetCache && Date.now() - radioNetAt < 60000) return radioNetCache;
+  const db = await radioDb(env);
+  const rows = db ? await db.prepare("SELECT rule, network FROM radio_networks").all() : { results: [] };
+  radioNetCache = Object.fromEntries((rows.results || []).map((r) => [String(r.rule), String(r.network)]));
+  radioNetAt = Date.now();
+  return radioNetCache;
+}
+function radioNetworkOf(map, sysRef, tgRef) {
+  return map[radioTgKey(sysRef, tgRef)] || map[String(sysRef ?? "").trim()] || `sys:${String(sysRef ?? "?").trim() || "?"}`;
+}
+
+// Unit numbers said at the start (first 3 words) or end (last 2 words) of a transmission, with an apparatus word
+// when one comes first ("MEDIC 5"). 10-codes ("10 4" heard as 104) are skipped.
+function radioEdgeNumbers(text) {
+  const w = String(text || "").toUpperCase().replace(/[^A-Z0-9 ]/g, " ").split(/\s+/).filter(Boolean);
+  const out = new Set();
+  const pick = (from, to) => {
+    for (let i = from; i < to; i++) {
+      const x = w[i];
+      if (!/^\d{1,5}$/.test(x) || RADIO_TEN_CODES.has(x) || (i > 0 && w[i - 1] === "10")) continue;
+      const app = i > 0 && RADIO_APPARATUS.test(w[i - 1]) ? w[i - 1] : "";
+      out.add(app ? `${app} ${x}` : x);
+      return;
+    }
+  };
+  pick(0, Math.min(3, w.length));
+  pick(Math.max(0, w.length - 2), w.length);
+  return [...out];
+}
+
+function radioDecay(x, f) { return Math.round(x * f * 1000) / 1000; }
+function radioDecayStats(s, now, hl) {
+  const f = s.t ? Math.pow(0.5, Math.max(0, now - s.t) / hl) : 1;
+  if (f < 1) {
+    s.d = radioDecay(s.d || 0, f); s.u = radioDecay(s.u || 0, f); s.e = radioDecay(s.e || 0, f);
+    for (const k of Object.keys(s.nums || {})) s.nums[k] = radioDecay(s.nums[k], f);
+    for (const v of Object.values(s.tg || {})) { v.n = radioDecay(v.n || 0, f); v.d = radioDecay(v.d || 0, f); v.u = radioDecay(v.u || 0, f); }
+  }
+  s.t = now;
+  return f;
+}
+function radioTop(obj, keep, by = (v) => v) {
+  const e = Object.entries(obj || {}).sort((a, b) => by(b[1]) - by(a[1])).slice(0, keep);
+  return Object.fromEntries(e);
+}
+
+// Decides a radio's learned role from its (decayed) counts and the talkgroup totals.
+function radioJudge(row, s, tgTotals) {
+  // Count "114" and "MEDIC 114" as the same number; the label uses the apparatus word when one was heard.
+  const byNum = {};
+  for (const [k, v] of Object.entries(s.nums || {})) {
+    const num = k.split(" ").pop(), app = k.includes(" ") ? k.split(" ")[0] : "";
+    const x = (byNum[num] = byNum[num] || { w: 0, app: "", appW: 0 });
+    x.w += v;
+    if (app && v > x.appW) { x.app = app; x.appW = v; }
+  }
+  const nums = Object.entries(byNum).map(([num, x]) => [x.app ? `${x.app} ${num}` : num, x.w]).sort((a, b) => b[1] - a[1]);
+  const top = nums[0];
+  const topf = top && s.e > 0 ? top[1] / s.e : 0;
+  const spread = s.e >= 5 ? 1 - topf : 0.5;
+  const dispTgs = [];
+  if (row.n >= 15) {
+    for (const [tg, v] of Object.entries(s.tg || {})) {
+      if (!(v.n >= 8)) continue;
+      const total = Math.max(v.n, (tgTotals[tg] && tgTotals[tg][0]) || 0);
+      const share = total > 0 ? v.n / total : 0;
+      const score = (v.d - v.u) / v.n + share + 0.5 * spread;
+      if (score >= 0.75) dispTgs.push(tg);
+    }
+  }
+  if (dispTgs.length) return { role: "dispatch", label: "Dispatch", tgs: dispTgs };
+  if (top && s.e >= 5 && top[1] >= 4 && topf >= 0.5) {
+    const [app, num] = top[0].includes(" ") ? top[0].split(" ") : ["UNIT", top[0]];
+    return { role: "unit", label: cleanRadioLabel(`${app.charAt(0)}${app.slice(1).toLowerCase()} ${num}`), tgs: [] };
+  }
+  return { role: null, label: null, tgs: [] };
+}
+
+// Called by the poller with its transcripts (oldest first). Counts only calls not counted before (a cursor in
+// KV), and only those at least 3 minutes old, so most have their transcript by then.
+async function radioLearn(env, results) {
+  if (!radiosOn(env) || !env.SEEN) return 0;
+  const every = Math.max(1, Number(env.RADIO_EVERY_MINUTES || 5));
+  if (Math.floor(Date.now() / 60000) % every !== 0) return 0;
+  const now = Date.now(), upto = now - 3 * 60000, hl = radioHalfLife(env);
+  const cursor = Number((await env.SEEN.get("radio:cursor")) || 0);
+  const fresh = results.filter((r) => { const ts = Number(r.timestamp || 0); return ts > cursor && ts <= upto; });
+  if (!fresh.length) return 0;
+  const db = await radioDb(env);
+  const nets = await radioNetworks(env);
+  const tgNote = await noteGet(env, "radio:tg");
+  const tgTotals = (tgNote && safeParse(tgNote.text)) || {};
+  const seen = new Map(); // key -> { network, ref, sys, calls: [...] }
+  const dupSeen = new Map();
+  for (const r of fresh) {
+    const tg = radioTgKey(r.systemRef, r.talkgroupRef);
+    const tot = tgTotals[tg] || [0, now];
+    tot[0] = radioDecay(tot[0], Math.pow(0.5, Math.max(0, now - tot[1]) / hl)) + 1;
+    tot[1] = now;
+    tot[2] = String(r.talkgroupLabel || r.talkgroupName || tot[2] || "").slice(0, 40);
+    tgTotals[tg] = tot;
+    const refs = [...new Set((Array.isArray(r.units) ? r.units : []).map(radioRef).filter(Boolean))];
+    if (!refs.length) continue;
+    const net = radioNetworkOf(nets, r.systemRef, r.talkgroupRef);
+    // One transmission can reach ThinLine twice (a master feed plus a sub-system of the same network, e.g. a
+    // statewide trunk and a county site): the same radio, network and words within 10 s count once.
+    const dupKey = `${net}|${refs.join(",")}|${String(r.transcript || "").trim().toUpperCase()}`;
+    const ts = Number(r.timestamp || now);
+    if (String(r.transcript || "").trim() && dupSeen.has(dupKey) && Math.abs(ts - dupSeen.get(dupKey)) < 10000) continue;
+    dupSeen.set(dupKey, ts);
+    const text = refs.length === 1 && !junkReason(String(r.transcript || "").trim()) ? String(r.transcript || "").toUpperCase() : "";
+    for (const ref of refs) {
+      const k = `${net}|${ref}`;
+      if (!seen.has(k)) seen.set(k, { network: net, ref, sys: String(r.systemLabel || ""), calls: [] });
+      seen.get(k).calls.push({ tg, tgLabel: tot[2], text, ts: Number(r.timestamp || now) });
+    }
+  }
+  const keys = [...seen.keys()];
+  const old = new Map();
+  for (let i = 0; i < keys.length; i += 90) {
+    const part = keys.slice(i, i + 90);
+    const rows = await db.prepare(`SELECT * FROM radio_ids WHERE k IN (${part.map((_, j) => "?" + (j + 1)).join(",")})`).bind(...part).all();
+    for (const row of rows.results || []) old.set(row.k, row);
+  }
+  const writes = [];
+  for (const [k, x] of seen) {
+    const prev = old.get(k);
+    const s = (prev && safeParse(prev.stats)) || {};
+    s.nums = s.nums || {}; s.tg = s.tg || {};
+    const f = radioDecayStats(s, now, hl);
+    let n = radioDecay(prev ? Number(prev.n || 0) : 0, f);
+    for (const c of x.calls) {
+      n += 1;
+      const t = (s.tg[c.tg] = s.tg[c.tg] || { n: 0, d: 0, u: 0 });
+      t.n += 1; t.l = c.tgLabel;
+      if (!c.text) continue;
+      const d = RADIO_DISPATCH_WORDS.test(c.text) ? 1 : 0, u = RADIO_UNIT_WORDS.test(c.text) ? 1 : 0;
+      t.d += d; t.u += u; s.d = (s.d || 0) + d; s.u = (s.u || 0) + u;
+      const nums = radioEdgeNumbers(c.text);
+      if (nums.length) { s.e = (s.e || 0) + 1; for (const v of nums) s.nums[v] = (s.nums[v] || 0) + 1; }
+    }
+    s.nums = radioTop(s.nums, 12);
+    s.tg = radioTop(s.tg, 8, (v) => v.n);
+    n = Math.round(n * 1000) / 1000;
+    const j = radioJudge({ n }, s, tgTotals);
+    const last = Math.max(...x.calls.map((c) => c.ts));
+    writes.push(db.prepare(`INSERT INTO radio_ids (k, network, unit_ref, system_label, n, first_seen, last_seen, stats, learned_role, learned_label, learned_tgs)
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+      ON CONFLICT(k) DO UPDATE SET system_label = excluded.system_label, n = excluded.n, last_seen = excluded.last_seen, stats = excluded.stats,
+        learned_role = excluded.learned_role, learned_label = excluded.learned_label, learned_tgs = excluded.learned_tgs`)
+      .bind(k, x.network, x.ref, x.sys.slice(0, 60), n, prev ? prev.first_seen : last, last, JSON.stringify(s), j.role, j.label, j.tgs.length ? JSON.stringify(j.tgs) : null));
+  }
+  // Talkgroup totals: drop ones that faded out, keep the busiest 400.
+  const tgKeep = Object.entries(tgTotals).filter(([, v]) => v[0] >= 0.5).sort((a, b) => b[1][0] - a[1][0]).slice(0, 400);
+  for (let i = 0; i < writes.length; i += 50) await db.batch(writes.slice(i, i + 50));
+  await noteSet(env, "radio:tg", JSON.stringify(Object.fromEntries(tgKeep)));
+  await env.SEEN.put("radio:cursor", String(Math.max(...fresh.map((r) => Number(r.timestamp || 0)))));
+  return writes.length;
+}
+
+// Adds labels to calls' units for the bot: [{unitRef, label, learned}]. Owner choices first, then ThinLine's own
+// label, then learned dispatch (only on the talkgroups where it was learned), then learned unit labels
+// (RADIO_UNIT_LABELS=on). Never throws: on any error the calls keep their units as they were.
+async function radioLabelCalls(env, calls) {
+  if (!radiosOn(env) || !calls || !calls.length) return calls;
+  try {
+    const db = await radioDb(env);
+    const nets = await radioNetworks(env);
+    const want = new Set();
+    for (const r of calls) for (const u of Array.isArray(r.units) ? r.units : []) {
+      const ref = radioRef(u);
+      if (ref) want.add(`${radioNetworkOf(nets, r.systemRef, r.talkgroupRef)}|${ref}`);
+    }
+    if (!want.size) return calls;
+    const keys = [...want], rows = new Map();
+    for (let i = 0; i < keys.length; i += 90) {
+      const part = keys.slice(i, i + 90);
+      const res = await db.prepare(`SELECT k, learned_role, learned_label, learned_tgs, owner_state, owner_role, owner_label FROM radio_ids WHERE k IN (${part.map((_, j) => "?" + (j + 1)).join(",")})`).bind(...part).all();
+      for (const row of res.results || []) rows.set(row.k, row);
+    }
+    const unitsOn = radioUnitLabelsOn(env);
+    for (const r of calls) {
+      if (!Array.isArray(r.units) || !r.units.length) continue;
+      const net = radioNetworkOf(nets, r.systemRef, r.talkgroupRef), tg = radioTgKey(r.systemRef, r.talkgroupRef);
+      r.units = r.units.map((u) => {
+        const ref = radioRef(u);
+        const tlrLabel = u && typeof u === "object" ? u.label : "";
+        const row = ref ? rows.get(`${net}|${ref}`) : null;
+        if (!row) return u;
+        if (row.owner_state === "ignored") return { unitRef: ref };
+        if (row.owner_state === "set") return { unitRef: ref, label: row.owner_label || (row.owner_role === "dispatch" ? "Dispatch" : "") };
+        if (tlrLabel) return u;
+        if (row.learned_role === "dispatch" && (safeParse(row.learned_tgs || "[]") || []).includes(tg)) return { unitRef: ref, label: "Dispatch", learned: true };
+        if (row.learned_role === "unit" && unitsOn && row.learned_label) return { unitRef: ref, label: row.learned_label, learned: true };
+        return u;
+      });
+    }
+  } catch (e) {
+    console.warn("radio labels skipped:", e && e.message ? e.message : e);
+  }
+  return calls;
+}
+
+// Radios tab: radios that look like they belong to one network but are mapped to two (the same long radio IDs
+// heard on both). Lists the talkgroups on each side where they were heard; the page maps those into one named network.
+async function radioSuggestions(env, db) {
+  const res = await db.prepare("SELECT network, unit_ref, stats FROM radio_ids WHERE length(unit_ref) >= 5 AND last_seen > ?1").bind(Date.now() - 14 * 86400000).all();
+  const byRef = new Map(), size = new Map();
+  for (const r of res.results || []) {
+    size.set(r.network, (size.get(r.network) || 0) + 1);
+    if (!byRef.has(r.unit_ref)) byRef.set(r.unit_ref, []);
+    byRef.get(r.unit_ref).push(r);
+  }
+  const pairs = new Map();
+  for (const [ref, list] of byRef) {
+    if (list.length < 2) continue;
+    for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+      let [a, b] = [list[i], list[j]];
+      if ((size.get(b.network) || 0) > (size.get(a.network) || 0)) [a, b] = [b, a]; // a = the bigger network
+      const key = `${a.network}\u0000${b.network}`;
+      if (!pairs.has(key)) pairs.set(key, { into: a.network, from: b.network, refs: [], tgs: {}, intoTgs: {} });
+      const p = pairs.get(key);
+      p.refs.push(ref);
+      for (const [row, into] of [[b, p.tgs], [a, p.intoTgs]]) {
+        const st = safeParse(row.stats) || {};
+        for (const [tg, v] of Object.entries(st.tg || {})) if (/^\d+\/\d+$/.test(tg)) into[tg] = into[tg] || (v && v.l) || "";
+      }
+    }
+  }
+  return [...pairs.values()].filter((p) => p.refs.length >= 3).sort((x, y) => y.refs.length - x.refs.length).slice(0, 10)
+    .map((p) => ({ into: p.into, from: p.from, shared: p.refs.length, examples: p.refs.slice(0, 4), talkgroups: Object.entries(p.tgs).slice(0, 12).map(([tg, label]) => ({ tg, label })),
+      intoTalkgroups: Object.entries(p.intoTgs).slice(0, 12).map(([tg, label]) => ({ tg, label })) }));
+}
+
+async function radioReviewApi(route, request, url, body, env) {
+  const db = await radioDb(env);
+  const ok = (o) => json(o);
+  if (route === "radios" && request.method === "GET") {
+    const q = String(url.searchParams.get("q") || "").trim().slice(0, 40);
+    const show = String(url.searchParams.get("show") || "");
+    const where = [], args = [];
+    if (q) { args.push(`%${q}%`); where.push(`(unit_ref LIKE ?${args.length} OR network LIKE ?${args.length} OR system_label LIKE ?${args.length} OR learned_label LIKE ?${args.length} OR owner_label LIKE ?${args.length} OR stats LIKE ?${args.length})`); }
+    if (show === "dispatch") where.push("(learned_role = 'dispatch' OR owner_role = 'dispatch')");
+    if (show === "unit") where.push("learned_role = 'unit' AND owner_state IS NULL");
+    if (show === "owner") where.push("owner_state IS NOT NULL");
+    const sql = `SELECT * FROM radio_ids ${where.length ? "WHERE " + where.join(" AND ") : ""}
+      ORDER BY (owner_state IS NULL AND learned_role = 'dispatch') DESC, (owner_state IS NULL AND learned_role = 'unit') DESC, n DESC LIMIT 2000`;
+    const rows = await db.prepare(sql).bind(...args).all();
+    const totals = await db.prepare("SELECT count(*) AS radios, sum(learned_role = 'dispatch') AS dispatch, sum(learned_role = 'unit') AS units, sum(owner_state IS NOT NULL) AS owner FROM radio_ids").first();
+    const nets = await db.prepare("SELECT rule, network FROM radio_networks ORDER BY network, rule").all();
+    return ok({
+      on: radiosOn(env), unitLabels: radioUnitLabelsOn(env), totals,
+      networks: nets.results || [],
+      suggestions: await radioSuggestions(env, db),
+      radios: (rows.results || []).map((r) => {
+        const st = safeParse(r.stats) || {};
+        const tgs = Object.entries(st.tg || {}).sort((a, b) => b[1].n - a[1].n).slice(0, 4).map(([tg, v]) => ({ tg, label: v.l || "", n: Math.round(v.n) }));
+        const top = Object.entries(st.nums || {}).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => `${k} ×${Math.round(v)}`);
+        return { k: r.k, network: r.network, unit_ref: r.unit_ref, system: r.system_label, heard: Math.round(r.n), last: r.last_seen ? localTime(r.last_seen) : "", last_ms: r.last_seen || 0,
+          learned_role: r.learned_role, learned_label: r.learned_label, learned_tgs: safeParse(r.learned_tgs || "[]") || [],
+          owner_state: r.owner_state, owner_role: r.owner_role, owner_label: r.owner_label, talkgroups: tgs, says: top };
+      }),
+    });
+  }
+  // Systems and talkgroups for the network map dropdowns: ThinLine's list from the daily talkgroup check, plus
+  // any talkgroup the radio learner has heard (labels from the transcripts).
+  if (route === "radios/channels" && request.method === "GET") {
+    const snap = (env.SEEN && safeParse((await env.SEEN.get("tg:snap")) || "null")) || {};
+    const heard = safeParse(((await noteGet(env, "radio:tg")) || {}).text || "{}") || {};
+    const sys = new Map(), tgs = new Map();
+    for (const [k, v] of Object.entries(snap)) {
+      if (!/^\d+\/\d+$/.test(k)) continue;
+      const [sr] = k.split("/");
+      if (!sys.has(sr)) sys.set(sr, v[0] || "");
+      tgs.set(k, v[1] || v[2] || "");
+    }
+    for (const [k, v] of Object.entries(heard)) {
+      if (!/^\d+\/\d+$/.test(k)) continue;
+      const [sr] = k.split("/");
+      if (!sys.has(sr)) sys.set(sr, "");
+      if (!tgs.get(k)) tgs.set(k, (v && v[2]) || "");
+    }
+    const rows = await db.prepare("SELECT DISTINCT network, system_label, stats FROM radio_ids WHERE network LIKE 'sys:%' LIMIT 3000").all();
+    for (const r of rows.results || []) { const sr = r.network.slice(4); if (sys.has(sr) && !sys.get(sr) && r.system_label) sys.set(sr, r.system_label); }
+    return ok({
+      systems: [...sys].map(([ref, label]) => ({ ref, label })).sort((a, b) => (a.label || "~").localeCompare(b.label || "~") || Number(a.ref) - Number(b.ref)),
+      talkgroups: [...tgs].map(([key, label]) => ({ key, label })).sort((a, b) => a.key.split("/")[0].localeCompare(b.key.split("/")[0]) || String(a.label).localeCompare(String(b.label))),
+      fromThinLine: Object.keys(snap).length > 0,
+    });
+  }
+  // One radio's recent lines, from the alerts and radio batches this Worker already saved (D1_KEEP_DAYS).
+  // Nothing is fetched from ThinLine. Lines are matched by exact radio ID and by network.
+  if (route === "radios/lines" && request.method === "GET") {
+    const k = String(url.searchParams.get("k") || "");
+    const row = await db.prepare("SELECT network, unit_ref FROM radio_ids WHERE k = ?1").bind(k).first();
+    if (!row) return json({ error: "radio not found" }, 404);
+    const nets = await radioNetworks(env);
+    const items = await db.prepare("SELECT kind, body FROM items WHERE body LIKE ?1 ORDER BY id DESC LIMIT 300").bind(`%🆔%${row.unit_ref}%`).all();
+    const hasRef = (ids) => String(ids || "").replace(/\([^)]*\)/g, "").split(",").map((x) => x.trim()).includes(row.unit_ref);
+    const out = [];
+    for (const it of items.results || []) {
+      if (out.length >= 60) break;
+      const body = String(it.body || "");
+      if (it.kind === "context") {
+        for (const blk of body.split("\n\n")) {
+          const m = blk.replace(/^📝 /, "").match(/^🎙️ (.*?)(?: \[(\d+|\?)\/(\d+|\?)\])? · 🕒 ([^·\n]*?)(?: · 🆔 ([^\n]*))?\n📻 "([\s\S]*)"$/);
+          if (!m || !hasRef(m[5]) || radioNetworkOf(nets, m[2], m[3]) !== row.network) continue;
+          out.push({ when: m[4].trim(), channel: m[1].trim(), text: m[6], kind: "radio" });
+          if (out.length >= 60) break;
+        }
+      } else {
+        const lines = body.split("\n");
+        const head = lines[0] || "", units = (lines.find((l) => l.startsWith("🆔 Units: ")) || "").slice(10);
+        const refs = head.match(/\[(\d+|\?)\/(\d+|\?)\]\s*$/);
+        if (!hasRef(units) || !refs || radioNetworkOf(nets, refs[1], refs[2]) !== row.network) continue;
+        const tx = (lines.find((l) => l.startsWith("📻 ")) || "").replace(/^📻 "?|"$/g, "");
+        out.push({ when: ((lines.find((l) => l.startsWith("🕒 ")) || "").slice(2)).trim(), channel: head.replace(/^\S+\s+/, "").replace(/\s*\[[^\]]*\]\s*$/, ""), text: tx, kind: "alert" });
+      }
+    }
+    return ok({ lines: out, keep_days: Number(env.D1_KEEP_DAYS || 3) });
+  }
+  // Labels per ThinLine system and radio ID, for importing into ThinLine's unit settings or a spreadsheet.
+  // Default: only labels you set. ?learned=1 adds learned ones (marked "learned"). One row per ThinLine system
+  // the radio was heard on, since ThinLine keeps units per system.
+  if (route === "radios/export" && request.method === "GET") {
+    const learned = url.searchParams.get("learned") === "1";
+    const rows = await db.prepare(`SELECT network, unit_ref, stats, learned_role, learned_label, owner_state, owner_role, owner_label FROM radio_ids
+      WHERE owner_state = 'set'${learned ? " OR (owner_state IS NULL AND learned_role IS NOT NULL)" : ""} ORDER BY network, unit_ref`).all();
+    const csv = (v) => /[",\n]/.test(String(v ?? "")) ? `"${String(v).replace(/"/g, '""')}"` : String(v ?? "");
+    const lines = ["system_ref,unit_ref,label,role,source,network"];
+    for (const r of rows.results || []) {
+      const st = safeParse(r.stats) || {};
+      const systems = [...new Set(Object.keys(st.tg || {}).map((k) => k.split("/")[0]).filter((s) => /^\d+$/.test(s)))];
+      if (!systems.length && r.network.startsWith("sys:")) systems.push(r.network.slice(4));
+      const own = r.owner_state === "set";
+      const label = own ? (r.owner_label || (r.owner_role === "dispatch" ? "Dispatch" : "")) : r.learned_label;
+      for (const s of systems) lines.push([s, r.unit_ref, label, own ? r.owner_role : r.learned_role, own ? "owner" : "learned", r.network].map(csv).join(","));
+    }
+    return new Response(lines.join("\n") + "\n", { headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="radio-labels${learned ? "-all" : ""}.csv"`, "Cache-Control": "no-store" } });
+  }
+  if (route === "radios/set" && request.method === "POST") {
+    const k = String(body.k || "");
+    const row = await db.prepare("SELECT * FROM radio_ids WHERE k = ?1").bind(k).first();
+    if (!row) return json({ error: "radio not found" }, 404);
+    let state = null, role = null, label = null;
+    if (body.action === "confirm") {
+      if (!row.learned_role) return json({ error: "Nothing learned to confirm yet. Use Rename instead." }, 400);
+      state = "set"; role = row.learned_role; label = row.learned_label;
+    } else if (body.action === "rename") {
+      label = cleanRadioLabel(body.label);
+      if (!label) return json({ error: "Type a unit or role, e.g. Medic 5 or Dispatch." }, 400);
+      state = "set"; role = /^dispatch$/i.test(label) ? "dispatch" : "unit";
+      if (role === "dispatch") label = "Dispatch";
+    } else if (body.action === "ignore") {
+      state = "ignored";
+    } else if (body.action !== "reset") return json({ error: "unknown action" }, 400);
+    await db.prepare("UPDATE radio_ids SET owner_state = ?1, owner_role = ?2, owner_label = ?3, owner_at = ?4 WHERE k = ?5").bind(state, role, label, state ? Date.now() : null, k).run();
+    return ok({ ok: true });
+  }
+  if (route === "radios/network" && request.method === "POST") {
+    const rule = String(body.rule || "").trim();
+    if (!/^\d{1,12}(\/\d{1,12})?$/.test(rule)) return json({ error: "Give a ThinLine system ref (e.g. 5454) or system/talkgroup (e.g. 54011/4109)." }, 400);
+    if (body.remove) await db.prepare("DELETE FROM radio_networks WHERE rule = ?1").bind(rule).run();
+    else {
+      const network = cleanNetName(body.network);
+      if (!network || /^\s*sys:/i.test(String(body.network || ""))) return json({ error: "Give the network a name, e.g. WVSIRN." }, 400);
+      await db.prepare("INSERT INTO radio_networks (rule, network, created_at) VALUES (?1, ?2, ?3) ON CONFLICT(rule) DO UPDATE SET network = excluded.network").bind(rule, network, Date.now()).run();
+    }
+    await radioNetworks(env, true);
+    return ok({ ok: true });
+  }
+  return null;
 }
 
 function buildText(alert, env) {
@@ -1335,6 +1784,10 @@ async function d1Cleanup(env) {
     db.prepare("DELETE FROM runlogs WHERE created_at < ?1").bind(days(7)),
     db.prepare("DELETE FROM ctx_calls WHERE ts < ?1").bind(days(1)),
   ]);
+  if (radiosOn(env)) {
+    const rdb = await radioDb(env);
+    await rdb.prepare("DELETE FROM radio_ids WHERE owner_state IS NULL AND last_seen < ?1").bind(days(30)).run();
+  }
   console.log("d1: hourly cleanup done");
 }
 
@@ -1863,6 +2316,73 @@ function cleanImage(img) {
   }
   return out.l1 || out.q || out.lat ? out : null;
 }
+// Map images are on when the image Worker is set up (IMAGE_BASE and IMAGE_KEY).
+function imagesOn(env) { return !!(env.IMAGE_BASE && env.IMAGE_KEY); }
+// SAFETY NET for map images: the scribe is told to send an image with every incident post, but when it leaves
+// it out (or sends only some of the lines), the Worker fills what is missing from the post's header line
+// ("<emoji> <Label> · <location> · <town>, <County> County, <ST> · <date>"), so an image is always attempted
+// and its lines are never blank. Storm roundups and official public alerts get none (RULES.md MAP IMAGE).
+const IMG_NO_FILL = /\b(storm|weather|amber alert|silver alert|blue alert|endangered|roundup)\b/i;
+function imageFromHeader(text) {
+  const header = String(text || "").split("\n")[0].trim();
+  const parts = header.split(" · ").map((x) => x.trim()).filter(Boolean);
+  if (parts.length < 3) return null;
+  const m = parts[0].match(/^(\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic})*)\s*(.+)$/u);
+  if (!m) return null;
+  const [, e, label] = m;
+  if (IMG_NO_FILL.test(label)) return null;
+  const place = parts[parts.length - 2];
+  const pm = place.match(/^(?:(.+?), )?([^,]+?) County, ([A-Z]{2})$/);
+  if (!pm) return null;
+  const [, town, county, st] = pm;
+  const loc = parts.slice(1, -2).join(" · ").replace(/\s*\([^)]*\)/g, "").trim();
+  // Line 1 is the broad label; "with Injuries", "No Injuries", "Possible Entrapment" after it go to line 2.
+  const lm = label.match(/^(.+?)(?:,\s*|\s+with\s+)(.+)$/i);
+  const l1 = (lm ? lm[1] : label).toUpperCase().slice(0, 40);
+  let l2 = lm ? lm[2].replace(/^injuries$/i, "Injuries reported") : "";
+  l2 = l2 ? l2.charAt(0).toUpperCase() + l2.slice(1).toLowerCase() : "";
+  const l3 = [town ? town.replace(/ Township$/, " Twp") : null, `${county} Co`, st].filter(Boolean).join(", ");
+  const qTown = town && !/ Township$/.test(town) ? `${town}, ${st}` : `${county} County, ${st}`;
+  let mode = town && !/ Township$/.test(town) ? "town" : "county", q = town && !/ Township$/.test(town) ? `${town}, ${county} County, ${st}` : `${county} County, ${st}`;
+  let short = "";
+  if (loc && !/\b(MM|mile marker|exit)\s*\d/i.test(loc) && !/location not given/i.test(loc)) {
+    const blk = loc.match(/^(\d+)(?:-(\d+))? block of (.+)$/i);
+    const biz = loc.match(/^([^,]+), (\d+[A-Za-z]? .+)$/);
+    const cross = loc.match(/^(.+?) (?:and|&|at) (.+)$/i);
+    if (blk) { mode = "block"; q = `${blk[1] === "0" && blk[2] ? blk[2] : blk[1]} ${blk[3]}, ${qTown}`; short = blk[3]; }
+    else if (biz) { mode = "pin"; q = `${biz[2]}, ${qTown}`; short = biz[2].replace(/^\d+[A-Za-z]? /, ""); }
+    else if (/^\d+[A-Za-z]? /.test(loc)) { mode = "pin"; q = `${loc}, ${qTown}`; short = loc.replace(/^\d+[A-Za-z]? /, ""); }
+    else if (cross && !/\bnear\b/i.test(cross[1])) { mode = "pin"; q = `${cross[1]} and ${cross[2].split(",")[0]}, ${qTown}`; short = `${cross[1]} and ${cross[2].split(",")[0]}`; }
+    else { const road = loc.split(/,| near | north of | south of | east of | west of /i)[0].trim(); mode = "road"; q = `${road}, ${qTown}`; short = road; }
+  } else if (loc) short = loc.replace(/^(I-\d+)\s+(east|west|north|south)bound/i, (x, r, d) => `${r} ${d[0].toUpperCase()}B`).replace(/mile marker/i, "MM");
+  if (!l2 && short) l2 = short.length <= 32 ? short : short.slice(0, 32).replace(/\s+\S*$/, "");
+  const out = { e, l1, l3, mode, q };
+  if (l2) out.l2 = l2;
+  return out;
+}
+// Fill the lines and place an image is missing from the header; what the scribe sent always wins.
+function fillImage(env, img, text) {
+  if (!imagesOn(env)) return { img, filled: false };
+  const d = imageFromHeader(text);
+  if (!d) return { img, filled: false };
+  if (!img) return { img: d, filled: true };
+  const out = { ...img };
+  let filled = false;
+  for (const k of ["e", "l1", "l2", "l3"]) if (!out[k] && d[k]) { out[k] = d[k]; filled = true; }
+  if (!out.q && !(out.lat && out.lon)) { out.q = d.q; if (!out.mode) out.mode = d.mode; filled = true; }
+  if (!out.mode) { out.mode = d.mode; filled = true; }
+  return { img: out, filled };
+}
+// SAFETY: with map images set up, an auto-post goes out only with a map point (lat/lon saved by the map check).
+// Without one it is still scheduled, so the scribe or the owner can fix the image, but when it comes due the
+// Worker turns it into a draft. A requirement, not a setting (owner's rule, 2026-11-30).
+function mapHold(env, imageJson) {
+  if (!imagesOn(env)) return null;
+  const img = typeof imageJson === "string" ? safeParse(imageJson || "null") : imageJson;
+  if (!img) return "no map image";
+  if (!(img.lat && img.lon)) return "map point not found";
+  return null;
+}
 // Image URLs are SIGNED (sig = HMAC-SHA256 of the parameters with IMAGE_KEY), so the key itself never leaves
 // the Worker: Facebook and Publer only ever see a URL that draws that one image.
 async function imageUrl(env, img) {
@@ -2352,7 +2872,7 @@ async function postsCron(env) {
   const db = await postsDb(env);
   const now = Date.now();
   if (publisherReady(env)) {
-    const due = await db.prepare("SELECT id, text FROM posts WHERE state = 'scheduled' AND auto_post_at <= ?1 ORDER BY id LIMIT 5").bind(now).all();
+    const due = await db.prepare("SELECT id, text, image FROM posts WHERE state = 'scheduled' AND auto_post_at <= ?1 ORDER BY id LIMIT 5").bind(now).all();
     // SAFETY: cap auto-posts per hour and per day (AUTO_POST_MAX_PER_HOUR, default 6; AUTO_POST_MAX_PER_DAY, default 30).
     // Over the cap, a due auto-post becomes a draft for the owner instead.
     const perHour = Number(env.AUTO_POST_MAX_PER_HOUR || 6), perDay = Number(env.AUTO_POST_MAX_PER_DAY || 30);
@@ -2364,7 +2884,7 @@ async function postsCron(env) {
         console.warn("auto-post held as draft", r.id);
         continue;
       }
-      const held = autoPostHold(env, r.text);
+      const held = autoPostHold(env, r.text) || mapHold(env, r.image);
       if (held) {
         await changePost(env, r.id, "worker", null, { state: "draft", auto_post_at: null }, `held: ${held}`);
         console.warn("auto-post held by content gate", r.id, held);
@@ -2394,7 +2914,7 @@ const POST_TOOLS = [
   },
   {
     name: "post_create",
-    description: "Create a private draft (default) or, only for an incident that meets AUTO-POST, a scheduled auto-post (auto_post_minutes = AUTO_POST_DELAY_MINUTES). text is the complete post. image is the map image parameters (e, l1, l2, l3, mode, q or lat+lon, optional z), never a URL. incident_id links the tracking record. Returns id and version, and with a q image also image: where the map landed (the point is saved as lat/lon) or 'map NOT FOUND' with how to fix it (post_update with a better q or lat/lon).",
+    description: "Create a private draft (default) or, only for an incident that meets AUTO-POST, a scheduled auto-post (auto_post_minutes = AUTO_POST_DELAY_MINUTES). text is the complete post. image is the map image parameters (e, l1, l2, l3, mode, q or lat+lon, optional z), never a URL. incident_id links the tracking record. Leave nothing out of image: a missing image or line is filled from the header, and an auto-post without a map point becomes a draft when due (map_warning). Returns id and version, and with a q image also image: where the map landed (the point is saved as lat/lon) or 'map NOT FOUND' with how to fix it (post_update with a better q or lat/lon).",
     inputSchema: { type: "object", required: ["text"], properties: {
       text: { type: "string" }, incident_id: { type: "integer" }, auto_post_minutes: { type: "integer" },
       note: { type: "string", description: "DRY RUN only: \"dry run: would auto-post (<category>: <confirming words>)\". Saved in the post's history and shown in the new-draft notice." },
@@ -2432,7 +2952,9 @@ async function postTool(name, a, env) {
   if (name === "post_create") {
     const text = String(a.text || "").trim();
     if (!text) throw new Error("text is required");
-    const { img, note: mapNote } = await locateImage(env, cleanImage(a.image));
+    const fill = fillImage(env, cleanImage(a.image), text);
+    const { img, note: mapNote0 } = await locateImage(env, cleanImage(fill.img));
+    const mapNote = fill.filled ? `${mapNote0 || "image"} (lines or place filled by the Worker from the header: check them, and send a better image with post_update if they are wrong)` : mapNote0;
     let mins = Number(a.auto_post_minutes);
     let scheduled = Number.isFinite(mins) && mins > 0;
     // SAFETY (not left to the prompt): auto-posts only when the Worker's AUTO_POST is "on", and never
@@ -2455,7 +2977,9 @@ async function postTool(name, a, env) {
     const note = String(a.note || "").trim().slice(0, 300);
     await savePostVersion(db, r.id, 1, "bot", text, (scheduled ? `auto-post in ${mins} min` : held ? `draft (auto-post held by Worker: ${held})` : "draft") + (note ? ` · ${note}` : ""));
     await notifyPost(env, r, "created", note);
-    return { id: r.id, version: 1, state: r.state, auto_post_at: scheduled ? localTime(r.auto_post_at) : null, ...(held ? { held: `auto-post held by Worker: ${held}; it is a private draft` } : {}), ...(mapNote ? { image: mapNote } : {}) };
+    const noMap = scheduled ? mapHold(env, img) : null;
+    return { id: r.id, version: 1, state: r.state, auto_post_at: scheduled ? localTime(r.auto_post_at) : null, ...(held ? { held: `auto-post held by Worker: ${held}; it is a private draft` } : {}), ...(mapNote ? { image: mapNote } : {}),
+      ...(noMap ? { map_warning: `${noMap}: fix the image with post_update (lat/lon from the road file, or a q the map finds) before ${localTime(r.auto_post_at)}, or the Worker turns this auto-post into a draft` } : {}) };
   }
   if (name === "post_update") {
     const cur = await db.prepare("SELECT * FROM posts WHERE id = ?1").bind(Number(a.id)).first();
@@ -2480,6 +3004,12 @@ async function postTool(name, a, env) {
         if (a.image.q && !a.image.lat) { delete merged.lat; delete merged.lon; }
         if (a.image.lat && !a.image.q) delete merged.q;
         ({ img, note: mapNote } = await locateImage(env, cleanImage(merged)));
+      }
+      if (img === undefined && imagesOn(env)) {
+        // A draft still missing its image (or some of its lines) gets them from the new header.
+        const old = safeParse(cur.image || "null");
+        const fill = fillImage(env, old, text);
+        if (fill.filled) ({ img, note: mapNote } = await locateImage(env, cleanImage(fill.img)));
       }
       if (img !== undefined) fields.image = img ? JSON.stringify(img) : null;
       row = await changePost(env, cur.id, "bot", a.version, fields, a.note);
@@ -2631,6 +3161,7 @@ async function handleReview(request, url, env, ctx) {
   const body = request.method === "POST" ? safeParse(await request.text()) || {} : {};
   const ok = (o) => json(o);
   try {
+    if (route === "radios" || route.startsWith("radios/")) { const r = await radioReviewApi(route, request, url, body, env); if (r) return r; }
     if (route === "talkgroups-check" && request.method === "POST") return ok((await talkgroupCheck(env, true)) || { error: "Needs TLR_HOST, TLR_API_KEY and the SEEN binding." });
     if (route === "list") {
       const rows = await db.prepare(`SELECT * FROM posts WHERE state IN ('draft', 'scheduled', 'failed', 'publishing') OR (state = 'published' AND published_at > ?1) ORDER BY id DESC`).bind(Date.now() - 48 * 3600000).all();
@@ -2763,4 +3294,4 @@ async function handleReview(request, url, env, ctx) {
   }
 }
 
-const REVIEW_HTML = "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\n<meta name=\"theme-color\" content=\"#0f1115\">\n<meta name=\"apple-mobile-web-app-capable\" content=\"yes\">\n<title>__PAGE_NAME__ · Review</title>\n<style>\n:root{--bg:#0f1115;--card:#181b22;--card2:#14171d;--line:#2a2f38;--line2:#22262e;--text:#e8eaed;--muted:#9aa1ab;--blue:#2f6fed;--red:#ff8a85;--fire:#ff6b66;--crash:#f5a623;--green:#8fd19e}\n*{box-sizing:border-box}\nbody{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,\"Segoe UI\",Inter,sans-serif;-webkit-text-size-adjust:100%}\nbutton,input,select,textarea{font:inherit;color:inherit}\na{color:inherit}\n.wrap{max-width:640px;margin:0 auto;min-height:100vh;display:flex;flex-direction:column}\nheader{position:sticky;top:0;z-index:5;background:var(--bg);padding:14px 16px 10px;border-bottom:1px solid var(--line2);display:flex;align-items:center;gap:10px}\nheader h1{margin:0;font-size:22px;font-weight:700;flex:1}\nheader .sub{font-size:12px;color:var(--muted);letter-spacing:.06em;text-transform:uppercase}\n.iconbtn{width:44px;height:44px;border-radius:22px;border:1px solid var(--line);background:var(--card);display:flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0}\n.tabs{display:flex;gap:8px;padding:10px 16px;overflow-x:auto}\n.tab{height:36px;padding:0 14px;border-radius:18px;border:1px solid var(--line);background:transparent;color:#c9ced6;white-space:nowrap;cursor:pointer}\n.tab.on{background:var(--text);color:var(--bg);border-color:var(--text);font-weight:600}\nmain{flex:1;padding:6px 16px 24px;display:flex;flex-direction:column;gap:12px}\n.card{display:flex;gap:12px;padding:12px;border-radius:14px;background:var(--card);border:1px solid var(--line);text-decoration:none;cursor:pointer}\n.card.new{border-color:var(--crash)}\n.thumb{width:72px;height:72px;border-radius:10px;object-fit:cover;flex-shrink:0;background:var(--card2)}\n.meta{display:flex;flex-direction:column;gap:3px;min-width:0}\n.kicker{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}\n.title{font-size:16px;font-weight:600;line-height:1.25}\n.small{font-size:13px;color:var(--muted)}\n.empty{padding:40px 10px;text-align:center;color:var(--muted)}\n.btn{height:48px;border-radius:12px;border:1px solid var(--line);background:var(--card);font-weight:600;cursor:pointer;padding:0 14px}\n.btn.primary{background:var(--blue);border-color:var(--blue);color:#fff;height:52px;font-size:17px}\n.btn.danger{color:var(--red);border-color:#3a2424}\n.btn:disabled{opacity:.5}\n.row{display:flex;gap:10px}\n.row>*{flex:1}\ntextarea{width:100%;min-height:300px;padding:12px;border-radius:12px;border:1px solid var(--line);background:var(--card);line-height:1.45;resize:vertical}\ninput,select{width:100%;height:48px;padding:0 12px;border-radius:12px;border:1px solid var(--line);background:var(--card)}\ntextarea:focus,input:focus,select:focus{outline:2px solid #4c8dff;outline-offset:-2px}\nlabel{font-size:14px;font-weight:500;display:flex;flex-direction:column;gap:6px}\nh2{margin:6px 0 0;font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}\n.chip{display:inline-flex;align-items:center;height:26px;padding:0 10px;border-radius:13px;background:var(--card);border:1px solid var(--line);font-size:12px;color:#c9ced6;margin:0 6px 6px 0}\n.mapimg{width:100%;border-radius:12px;display:block;background:var(--card2);min-height:120px}\n.seg{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;padding:4px;border-radius:12px;background:var(--card);border:1px solid var(--line)}\n.seg button{height:40px;border-radius:9px;border:none;background:transparent;color:#c9ced6;font-weight:600;cursor:pointer}\n.seg button.on{background:var(--blue);color:#fff}\n.box{padding:14px;border-radius:12px;background:var(--card2);border:1px solid var(--line2);display:flex;flex-direction:column;gap:10px}\n.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#232833;border:1px solid var(--line);padding:12px 16px;border-radius:12px;max-width:90vw;z-index:20;display:none}\n.log{white-space:pre-wrap;font-size:13px;padding:12px;border-radius:12px;background:var(--card);border:1px solid var(--line)}\n.ver{font-size:13px;color:var(--muted);border-top:1px solid var(--line2);padding-top:8px}\n</style>\n</head>\n<body>\n<div class=\"wrap\">\n  <header>\n    <button class=\"iconbtn\" id=\"back\" aria-label=\"Back\" style=\"display:none\" onclick=\"goBack()\"><svg width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" aria-hidden=\"true\"><path d=\"M15 18l-6-6 6-6\"/></svg></button>\n    <div style=\"flex:1\"><div class=\"sub\">__PAGE_NAME__</div><h1 id=\"htitle\">Drafts</h1></div>\n    <button class=\"iconbtn\" aria-label=\"Refresh\" onclick=\"route()\"><svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" aria-hidden=\"true\"><path d=\"M21 12a9 9 0 1 1-3-6.7\"/><path d=\"M21 3v6h-6\"/></svg></button>\n  </header>\n  <div class=\"tabs\" id=\"tabs\"></div>\n  <main id=\"main\"><div class=\"empty\">Loading…</div></main>\n</div>\n<div class=\"toast\" id=\"toast\" role=\"status\"></div>\n<script>\nconst API = location.pathname.replace(/\\/+$/, \"\") + \"/api/\";\nconst $ = (s) => document.querySelector(s);\nconst esc = (x) => String(x == null ? \"\" : x).replace(/[&<>\"']/g, (c) => ({ \"&\": \"&amp;\", \"<\": \"&lt;\", \">\": \"&gt;\", '\"': \"&quot;\", \"'\": \"&#39;\" }[c]));\nlet state = { tab: \"draft\", list: null, post: null };\nfunction toast(msg, ms) { const t = $(\"#toast\"); t.textContent = msg; t.style.display = \"block\"; clearTimeout(t._h); t._h = setTimeout(() => (t.style.display = \"none\"), ms || 3500); }\nasync function api(path, body) {\n  const r = await fetch(API + path, body ? { method: \"POST\", headers: { \"Content-Type\": \"application/json\", \"X-Scribe\": \"1\" }, body: JSON.stringify(body) } : { headers: { \"X-Scribe\": \"1\" } });\n  const j = await r.json().catch(() => ({ error: \"bad response\" }));\n  if (!r.ok || j.error) throw new Error(j.error || (\"HTTP \" + r.status));\n  return j;\n}\nconst HEAD_DATE = /^[A-Z][a-z]{2} \\d{1,2}, \\d{4}, \\d{1,2}:\\d{2} [AP]M$/;\n// Header: one line \"type · location · place · date\" (current) or two lines \"type · place\" + \"location · date\" (older posts).\nfunction parseHead(text) {\n  const lines = String(text).split(\"\\n\");\n  const p0 = (lines[0] || \"\").split(\" · \");\n  if (p0.length >= 3 && HEAD_DATE.test(p0[p0.length - 1].trim())) {\n    return { one: true, n: 1, label: p0[0], loc: p0.slice(1, -2).join(\" · \"), place: p0[p0.length - 2], date: p0[p0.length - 1] };\n  }\n  const [loc, ...rest] = (lines[1] || \"\").split(\" · \");\n  return { one: false, n: 2, label: p0[0], place: p0.slice(1).join(\" · \"), loc: loc || \"\", date: rest.join(\" · \") };\n}\nfunction buildHead(h) {\n  if (h.one) return [[h.label, h.loc, h.place, h.date].map((x) => (x || \"\").trim()).filter(Boolean).join(\" · \")];\n  return [[h.label, h.place].map((x) => (x || \"\").trim()).filter(Boolean).join(\" · \"), [h.loc, h.date].map((x) => (x || \"\").trim()).filter(Boolean).join(\" · \")];\n}\nconst pubName = () => (state.list && state.list.publisher) || \"Facebook\";\nfunction imgSrc(image) { if (!image) return \"\"; const q = new URLSearchParams(image); return API + \"image?\" + q.toString(); }\nconst TABS = [[\"draft\", \"Drafts\"], [\"scheduled\", \"Auto-posts\"], [\"published\", \"Live\"], [\"prayers\", \"🙏\"], [\"fixes\", \"Fixes\"], [\"logs\", \"Run logs\"]];\nfunction setHeader(title, showBack, showTabs) {\n  $(\"#htitle\").textContent = title; $(\"#back\").style.display = showBack ? \"flex\" : \"none\";\n  $(\"#tabs\").style.display = showTabs ? \"flex\" : \"none\";\n  $(\"#tabs\").innerHTML = TABS.filter(([k]) => k !== \"prayers\" || (state.list && state.list.prayers)).map(([k, v]) => {\n    const n = state.list && state.list[k] ? \" · \" + state.list[k].length : \"\";\n    return `<button class=\"tab ${state.tab === k ? \"on\" : \"\"}\" onclick=\"state.tab='${k}';location.hash='';route()\">${v}${[\"fixes\", \"logs\", \"prayers\"].includes(k) ? \"\" : n}</button>`;\n  }).join(\"\");\n}\nasync function route() {\n  const m = location.hash.match(/^#post-(\\d+)(\\/fix)?$/);\n  try {\n    if (m) return m[2] ? await showFix(Number(m[1])) : await showPost(Number(m[1]));\n    if (state.tab === \"logs\") return await showLogs();\n    if (state.tab === \"prayers\") return await showPrayers();\n    if (state.tab === \"fixes\") return await showFixes();\n    await showList();\n  } catch (e) { $(\"#main\").innerHTML = `<div class=\"empty\">${esc(e.message)}</div>`; }\n}\nwindow.addEventListener(\"hashchange\", () => { state.busy = false; route(); });\n// AUTO-REFRESH: every 20 s while the page is visible, and right away when you come back to it.\n// Lists redraw only when something changed. An open post redraws when the bot or Facebook changed it,\n// unless you are editing it: then a banner offers the newer version instead of wiping your edits.\n// The fix screen is never refreshed underneath you.\nasync function autoRefresh() {\n  if (document.hidden || state.busy) return;\n  const m = location.hash.match(/^#post-(\\d+)(\\/fix)?$/);\n  try {\n    if (m) { if (!m[2]) await showPost(Number(m[1]), true); }\n    else if (state.tab === \"logs\") await showLogs(true);\n    else if (state.tab === \"prayers\") await showPrayers(true);\n    else if (state.tab !== \"fixes\") await showList(true);\n  } catch (e) {}\n}\nsetInterval(autoRefresh, 20000);\ndocument.addEventListener(\"visibilitychange\", () => { if (!document.hidden) autoRefresh(); });\n// Back goes UP one level (fix -> post -> list), never through browser history:\n// after a save or publish the history can hold the same post twice.\nfunction goBack() {\n  const m = location.hash.match(/^#post-(\\d+)(\\/fix)?$/);\n  location.hash = m && m[2] ? \"#post-\" + m[1] : \"\";\n}\n\nasync function showList(quiet) {\n  const list = await api(\"list\");\n  const sig = JSON.stringify([state.tab, list]);\n  if (quiet && sig === state.listSig) return;\n  state.list = list; state.listSig = sig;\n  setHeader({ draft: \"Drafts\", scheduled: \"Auto-posts\", published: \"Live posts\" }[state.tab], false, true);\n  const items = state.list[state.tab] || [];\n  const fb = state.list.facebook === \"connected\" ? \"\" : `<div class=\"box small\">${pubName()} is not connected yet, so Publish is off.</div>`;\n  if (!items.length) { $(\"#main\").innerHTML = fb + `<div class=\"empty\">Nothing here right now.</div>`; return; }\n  $(\"#main\").innerHTML = fb + items.map((p) => {\n    const lines = String(p.text).split(\"\\n\");\n    const kick = p.state === \"scheduled\" ? `<span style=\"color:var(--fire)\">Auto-post at ${esc(p.auto_post_at)}</span>`\n      : p.state === \"failed\" ? `<span style=\"color:var(--red)\">Publish failed</span>`\n      : p.state === \"published\" ? `Published ${esc(p.published)}${p.prayers != null ? ` · 🙏 ${p.prayers}/${p.comments}` : \"\"}` : `${p.owner_edited ? \"Edited by you · \" : \"\"}Updated ${esc(p.updated)}`;\n    const thumb = p.image ? `<img class=\"thumb\" loading=\"lazy\" alt=\"\" src=\"${imgSrc(p.image)}\">` : `<div class=\"thumb\"></div>`;\n    const h = parseHead(p.text);\n    return `<a class=\"card\" href=\"#post-${p.id}\">${thumb}<div class=\"meta\"><span class=\"kicker\">${kick}</span><span class=\"title\">${esc([h.label, h.place].filter(Boolean).join(\" · \"))}</span><span class=\"small\">${esc(h.loc)}</span></div></a>`;\n  }).join(\"\");\n}\n\n// X VERSION of a post: the header (type · place), the location/time line, then as many whole sentences\n// of the summary as fit in 280 (X counts an emoji as 2). No links. Updates go out as replies (Copy update).\nfunction xLen(t) { let n = 0; for (const ch of t) n += ch.codePointAt(0) > 0x2fff ? 2 : 1; return n; }\nfunction xText(text) {\n  const lines = String(text).split(\"\\n\");\n  const hn = parseHead(text).n;\n  const head = lines.slice(0, hn).filter(Boolean).join(\"\\n\");\n  const body = (lines.slice(hn).find((l) => l.trim() && !/^(🔄|UPDATE)/.test(l.trim())) || \"\").trim();\n  let out = head;\n  for (const sent of body.match(/[^.!?]+[.!?]+(\\s|$)|[^.!?]+$/g) || []) {\n    const next = out + (out === head ? \"\\n\\n\" : \" \") + sent.trim();\n    if (xLen(next) > 280) break;\n    out = next;\n  }\n  return out;\n}\nfunction xUpdate(text) {\n  const ups = String(text).split(\"\\n\").filter((l) => /^(🔄\\s*)?UPDATE\\b/i.test(l.trim()));\n  if (!ups.length) return \"\";\n  let u = ups[ups.length - 1].trim();\n  while (xLen(u) > 275) u = u.replace(/\\s*\\S+$/, \"\") + \"…\";\n  return u;\n}\n\nasync function showPost(id, quiet) {\n  const p0 = await api(\"post?id=\" + id);\n  if (quiet && state.post && state.post.id === p0.id) {\n    const old = state.post;\n    if (p0.version === old.version && p0.state === old.state) return;\n    const t = $(\"#txt\");\n    const editing = t && (t.value !== old.text || document.activeElement === t);\n    if (editing || state.busy) {\n      const n = $(\"#newer\");\n      if (n) { n.style.display = \"block\"; n.textContent = `Newer version (v${p0.version}, ${p0.last_by}) · tap to load it. Your unsaved edits will be lost.`; }\n      return;\n    }\n    toast(`Updated by ${p0.last_by}`);\n  }\n  const p = (state.post = p0);\n  setHeader(p.state === \"published\" ? \"Live post\" : p.state === \"scheduled\" ? \"Auto-post\" : \"Review draft\", true, false);\n  const editable = [\"draft\", \"scheduled\", \"failed\", \"published\"].includes(p.state);\n  const canPublish = [\"draft\", \"scheduled\", \"failed\"].includes(p.state);\n  const img = p.image ? `<img class=\"mapimg\" alt=\"Map image for this post\" src=\"${imgSrc(p.image)}\">` : `<div class=\"box small\">No map image.</div>`;\n  $(\"#main\").innerHTML = `\n    <div class=\"box small\" id=\"newer\" style=\"display:none;cursor:pointer;color:var(--fire)\" onclick=\"state.post=null;route()\"></div>\n    ${img}\n    <div>${p.state === \"scheduled\" ? `<span class=\"chip\" style=\"color:var(--fire)\">Auto-post at ${esc(p.auto_post_at)}</span>` : \"\"}\n      <span class=\"chip\">${esc(p.state)}</span><span class=\"chip\">Updated ${esc(p.updated)} by ${esc(p.last_by)}</span>\n      ${p.fb_url ? `<a class=\"chip\" href=\"${esc(p.fb_url)}\" target=\"_blank\" rel=\"noopener\">Open on Facebook</a>` : \"\"}\n      ${p.error ? `<span class=\"chip\" style=\"color:var(--red)\">${esc(p.error)}</span>` : \"\"}</div>\n    <a class=\"btn\" style=\"display:flex;align-items:center;justify-content:center;text-decoration:none\" href=\"#post-${p.id}/fix\">${p.state === \"published\" ? \"Fix location &amp; redraw image\" : \"Fix location, label &amp; image\"}</a>\n    <label for=\"txt\">Post text${editable ? \" · tap to edit\" : \"\"}</label>\n    <textarea id=\"txt\" ${editable ? \"\" : \"readonly\"}>${esc(p.text)}</textarea>\n    ${canPublish ? `<button class=\"btn primary\" id=\"pub\" ${state.list && state.list.facebook !== \"connected\" ? \"disabled\" : \"\"}>Publish to ${pubName()}</button>` : \"\"}\n    <div class=\"row\">\n      ${editable ? `<button class=\"btn\" id=\"save\">${p.state === \"published\" ? \"Save to \" + pubName() : \"Save edits\"}</button>` : \"\"}\n      ${p.state === \"scheduled\" ? `<button class=\"btn\" id=\"pull\">Hold as draft</button>` : \"\"}\n      ${canPublish ? `<button class=\"btn danger\" id=\"discard\">Discard</button>` : \"\"}\n    </div>\n    ${p.state === \"published\" ? `<h2>Post to X</h2><div class=\"box\">\n      <div class=\"small\">Short version for X (${xLen(xText(p.text))}/280): type, location and as much of the summary as fits. No links. Share opens your phone's share sheet with the map image attached: pick X.</div>\n      <div class=\"log\" id=\"xtxt\">${esc(xText(p.text))}</div>\n      <div class=\"row\"><button class=\"btn primary\" id=\"xshare\">Share to X</button><button class=\"btn\" id=\"xcopy\">Copy text</button></div>\n      ${xUpdate(p.text) ? `<div class=\"small\">Latest update (post it as a reply under your X post):</div><div class=\"log\" id=\"xupd\">${esc(xUpdate(p.text))}</div><button class=\"btn\" id=\"xcopyupd\">Copy update</button>` : \"\"}\n    </div>` : \"\"}\n    ${p.track ? `<h2>Tracking</h2><div class=\"log\">${esc(p.track)}</div>` : \"\"}\n    <h2>History</h2>${(p.versions || []).map((v) => `<div class=\"ver\">v${v.version} · ${esc(v.at)} · ${esc(v.by)}${v.note ? \" · \" + esc(v.note) : \"\"}</div>`).join(\"\")}`;\n  const txt = () => $(\"#txt\").value;\n  const busy = (b) => { state.busy = b; document.querySelectorAll(\"#main button\").forEach((x) => (x.disabled = b)); };\n  if ($(\"#save\")) $(\"#save\").onclick = async () => { busy(true); try { await api(\"save\", { id: p.id, version: p.version, text: txt() }); toast(\"Saved\"); await showPost(p.id); } catch (e) { toast(e.message, 6000); busy(false); } };\n  if ($(\"#pub\")) $(\"#pub\").onclick = async () => {\n    if (!confirm(\"Publish this post now (via \" + pubName() + \")?\")) return;\n    busy(true);\n    try { const r = await api(\"publish\", { id: p.id, version: p.version, text: txt() }); toast(\"Published\"); location.hash = \"#post-\" + r.id; await showPost(r.id); }\n    catch (e) { toast(e.message, 8000); busy(false); }\n  };\n  if ($(\"#discard\")) $(\"#discard\").onclick = async () => { if (!confirm(\"Discard this draft?\")) return; busy(true); try { await api(\"discard\", { id: p.id }); toast(\"Discarded\"); location.hash = \"\"; } catch (e) { toast(e.message, 6000); busy(false); } };\n  const copy = async (t) => { try { await navigator.clipboard.writeText(t); toast(\"Copied\"); } catch { toast(\"Copy failed; long-press the text instead\"); } };\n  if ($(\"#xcopy\")) $(\"#xcopy\").onclick = () => copy(xText(p.text));\n  if ($(\"#xcopyupd\")) $(\"#xcopyupd\").onclick = () => copy(xUpdate(p.text));\n  if ($(\"#xshare\")) $(\"#xshare\").onclick = async () => {\n    const text = xText(p.text);\n    try {\n      if (p.image && navigator.canShare) {\n        const blob = await (await fetch(imgSrc(p.image))).blob();\n        const file = new File([blob], \"map.png\", { type: blob.type || \"image/png\" });\n        if (navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], text }); return; }\n      }\n    } catch (e) { if (e && e.name === \"AbortError\") return; }\n    window.open(\"https://x.com/intent/post?text=\" + encodeURIComponent(text), \"_blank\", \"noopener\");\n  };\n  if ($(\"#pull\")) $(\"#pull\").onclick = async () => { busy(true); try { await api(\"pullback\", { id: p.id }); toast(\"Held as a draft\"); await showPost(p.id); } catch (e) { toast(e.message, 6000); busy(false); } };\n}\n\nconst MODES = [[\"pin\", \"Pin\", \"Exact address or intersection: a pin at zoom 18.\"], [\"block\", \"Block\", \"A home: a soft circle on the block, no pin.\"], [\"road\", \"Road\", \"A road or interstate exit: a wider circle.\"], [\"mile\", \"MM\", \"Interstate mile marker: wide circle, zoom 14.5.\"], [\"town\", \"Town\", \"Town view, no marker.\"]];\nasync function showFix(id) {\n  const p = (state.post = await api(\"post?id=\" + id));\n  setHeader(\"Fix details\", true, false);\n  const lines = String(p.text).split(\"\\n\");\n  const hd = parseHead(p.text);\n  const labelPart = hd.label, placePart = hd.place, locPart = hd.loc, datePart = hd.date;\n  const img = Object.assign({ e: \"\", l1: \"\", l2: \"\", l3: \"\", mode: \"town\", q: \"\", lat: \"\", lon: \"\", z: \"\" }, p.image || {});\n  $(\"#main\").innerHTML = `\n    <img class=\"mapimg\" id=\"prev\" alt=\"Map preview\" src=\"${p.image ? imgSrc(p.image) : \"\"}\">\n    ${p.state === \"published\" ? `<div class=\"box small\">This post is live. Text changes go to Facebook when you save. Facebook can't swap the photo automatically: redraw it here, tap <b>Download image</b>, then on Facebook edit the post, remove the old photo and add the new one.</div>\n    <a class=\"btn\" id=\"dl\" download=\"map.png\" style=\"display:flex;align-items:center;justify-content:center;text-decoration:none\" href=\"${p.image ? imgSrc(p.image) : \"#\"}\">Download image</a>` : \"\"}\n    <h2>Post header</h2>\n    <div class=\"small\">The first line of the post text, not the image. Fix it here when the location is wrong; Look up coordinates uses it when the search box is empty.</div>\n    <label>Label<input id=\"f_label\" value=\"${esc(labelPart || \"\")}\"></label>\n    <label>Town, county and state<input id=\"f_place\" value=\"${esc(placePart || \"\")}\"></label>\n    <label>Location line<input id=\"f_loc\" value=\"${esc(locPart || \"\")}\"></label>\n    <h2>Map image</h2>\n    <div class=\"seg\" role=\"group\" aria-label=\"How the location is marked\">${MODES.map(([k, v]) => `<button data-m=\"${k}\" class=\"${img.mode === k ? \"on\" : \"\"}\">${v}</button>`).join(\"\")}</div>\n    <div class=\"small\" id=\"modehelp\"></div>\n    <label>Find this place (address, cross streets or town)<input id=\"f_q\" value=\"${esc(img.q)}\"></label>\n    <div class=\"row\"><label>Latitude<input id=\"f_lat\" inputmode=\"decimal\" value=\"${esc(img.lat)}\"></label><label>Longitude<input id=\"f_lon\" inputmode=\"decimal\" value=\"${esc(img.lon)}\"></label></div>\n    <div class=\"small\">Latitude and longitude, when filled, win over the search text (used for mile markers).</div>\n    <button class=\"btn\" id=\"lookup\">Look up coordinates</button>\n    <div id=\"lookres\"></div>\n    <label>Zoom (blank = default for the mode)<input id=\"f_z\" inputmode=\"decimal\" value=\"${esc(img.z)}\"></label>\n    <label>Image line 1<input id=\"f_l1\" value=\"${esc(img.l1)}\"></label>\n    <label>Image line 2<input id=\"f_l2\" value=\"${esc(img.l2)}\"></label>\n    <label>Image line 3<input id=\"f_l3\" value=\"${esc(img.l3)}\"></label>\n    <label style=\"flex-direction:row;align-items:center;justify-content:space-between;min-height:44px\">Attach the image<input type=\"checkbox\" id=\"f_img\" ${p.image ? \"checked\" : \"\"} style=\"width:22px;height:22px\"></label>\n    <button class=\"btn\" id=\"preview\">Preview map</button>\n    <div class=\"box\"><h2 style=\"margin:0\">Teach the bot this fix</h2>\n      <div class=\"small\">Saved as a correction the bot reads every run, like places.md. Example: heard \"GRACELAND\" on Lincoln County fire means Branchland.</div>\n      <label>Heard as<input id=\"c_heard\" placeholder=\"e.g. GRACELAND\"></label>\n      <label>Means<input id=\"c_means\" placeholder=\"e.g. Branchland (Lincoln County, WV)\"></label>\n      <label>Where it applies (optional)<input id=\"c_scope\" placeholder=\"e.g. Lincoln WV fire channels\"></label>\n    </div>\n    <button class=\"btn primary\" id=\"savefix\">Save and redraw</button>`;\n  let mode = img.mode;\n  const help = () => ($(\"#modehelp\").textContent = (MODES.find((x) => x[0] === mode) || [, , \"\"])[2]);\n  help();\n  document.querySelectorAll(\".seg button\").forEach((b) => (b.onclick = () => { mode = b.dataset.m; document.querySelectorAll(\".seg button\").forEach((x) => x.classList.toggle(\"on\", x === b)); help(); }));\n  const curImage = () => {\n    if (!$(\"#f_img\").checked) return null;\n    const o = { e: img.e || (labelPart || \"\").trim().split(\" \")[0], l1: $(\"#f_l1\").value, l2: $(\"#f_l2\").value, l3: $(\"#f_l3\").value, mode, q: $(\"#f_q\").value, lat: $(\"#f_lat\").value, lon: $(\"#f_lon\").value, z: $(\"#f_z\").value };\n    for (const k of Object.keys(o)) if (!String(o[k]).trim()) delete o[k];\n    return o;\n  };\n  // Pasting \"38.23140376988755, -81.91326185060728\" (as Google Maps copies it) into Latitude, Longitude or\n  // \"Find this place\" splits it into both boxes.\n  const splitLatLon = (el) => {\n    const m = String(el.value).match(/^\\s*\\(?\\s*(-?\\d{1,2}(?:\\.\\d+)?)\\s*[,\\s]\\s*(-?\\d{1,3}(?:\\.\\d+)?)\\s*\\)?\\s*$/);\n    if (!m) return;\n    const lat = Number(m[1]), lon = Number(m[2]);\n    if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return;\n    $(\"#f_lat\").value = lat.toFixed(6); $(\"#f_lon\").value = lon.toFixed(6);\n    if (el.id === \"f_q\") el.value = \"\";\n    if (mode === \"town\" || mode === \"county\") { mode = \"pin\"; document.querySelectorAll(\".seg button\").forEach((y) => y.classList.toggle(\"on\", y.dataset.m === \"pin\")); help(); }\n    toast(\"Latitude and longitude filled; tap Preview map\");\n  };\n  [\"#f_lat\", \"#f_lon\", \"#f_q\"].forEach((id) => $(id).addEventListener(\"input\", (e) => splitLatLon(e.target)));\n  // A new search text replaces the saved point: clear the coordinates so the map is looked up again.\n  $(\"#f_q\").addEventListener(\"input\", () => { if ($(\"#f_q\").value.trim()) { $(\"#f_lat\").value = \"\"; $(\"#f_lon\").value = \"\"; } });\n  $(\"#lookup\").onclick = async () => {\n    // Empty search box: look up the post's own location line and town instead.\n    let q = $(\"#f_q\").value.trim();\n    if (!q && $(\"#f_loc\").value.trim()) { q = [$(\"#f_loc\").value.trim(), $(\"#f_place\").value.trim()].filter(Boolean).join(\", \"); $(\"#f_q\").value = q; }\n    if (!q) { toast(\"Type the address in \\u201cFind this place\\u201d first.\"); return; }\n    const btn = $(\"#lookup\"); btn.disabled = true; btn.textContent = \"Looking up\\u2026\";\n    try {\n      const d = await api(\"geocode?q=\" + encodeURIComponent(q) + \"&l3=\" + encodeURIComponent($(\"#f_l3\").value));\n      const c = d.candidates || [];\n      $(\"#lookres\").innerHTML = c.length ? c.map((x, i) => `<div class=\"box small\"><b>${esc(x.source)}</b> ${x.inCounty === true ? \"\\u2705 in the county\" : x.inCounty === false ? \"\\u274c \" + esc(x.county || \"other county\") : \"county unknown\"}<br>${esc(x.name)}<br>${Number(x.lat).toFixed(5)}, ${Number(x.lon).toFixed(5)} <button class=\"btn\" data-use=\"${i}\">Use this</button></div>`).join(\"\") : `<div class=\"box small\">No source found that address.</div>`;\n      document.querySelectorAll(\"[data-use]\").forEach((b) => (b.onclick = () => {\n        const x = c[Number(b.dataset.use)];\n        $(\"#f_lat\").value = Number(x.lat).toFixed(5); $(\"#f_lon\").value = Number(x.lon).toFixed(5);\n        if (mode === \"town\" || mode === \"county\") { mode = \"pin\"; document.querySelectorAll(\".seg button\").forEach((y) => y.classList.toggle(\"on\", y.dataset.m === \"pin\")); help(); }\n        toast(\"Coordinates set; tap Preview map\");\n      }));\n    } catch (e) { toast(e.message, 8000); }\n    finally { btn.disabled = false; btn.textContent = \"Look up coordinates\"; }\n  };\n  $(\"#preview\").onclick = async () => {\n    const o = curImage();\n    if (!o) { toast(\"Turn on \\u201cAttach the image\\u201d first.\"); return; }\n    const btn = $(\"#preview\"); btn.disabled = true; btn.textContent = \"Drawing map\\u2026\"; $(\"#prev\").style.opacity = \".4\";\n    try {\n      const r = await fetch(imgSrc(o) + \"&t=\" + Date.now());\n      if (!r.ok) {\n        const t = await r.text(); let msg = t;\n        try { msg = JSON.parse(t).error || t; } catch {}\n        throw new Error(\"Couldn't draw the map: \" + String(msg).slice(0, 200));\n      }\n      const blob = await r.blob();\n      $(\"#prev\").src = URL.createObjectURL(blob);\n      if ($(\"#dl\")) $(\"#dl\").href = imgSrc(o);\n      toast(\"Preview updated\");\n    } catch (e) { toast(e.message, 8000); }\n    finally { btn.disabled = false; btn.textContent = \"Preview map\"; $(\"#prev\").style.opacity = \"1\"; }\n  };\n  $(\"#savefix\").onclick = async () => {\n    const newLines = buildHead({ one: hd.one, label: $(\"#f_label\").value, place: $(\"#f_place\").value, loc: $(\"#f_loc\").value, date: datePart }).concat(lines.slice(hd.n));\n    try {\n      const heard = $(\"#c_heard\").value.trim(), means = $(\"#c_means\").value.trim();\n      if (heard && means) await api(\"corrections\", { heard, means, scope: $(\"#c_scope\").value.trim() });\n      await api(\"save\", { id: p.id, version: p.version, text: newLines.join(\"\\n\"), image: curImage(), image_set: true });\n      toast(\"Saved\"); location.hash = \"#post-\" + p.id;\n    } catch (e) { toast(e.message, 6000); }\n  };\n}\n\nasync function showFixes() {\n  setHeader(\"Bot fixes\", false, true);\n  const r = await api(\"corrections\");\n  $(\"#main\").innerHTML = `<div class=\"box\"><h2 style=\"margin:0\">Add a fix</h2>\n      <label>Heard as<input id=\"c_heard\" placeholder=\"e.g. GRACELAND\"></label>\n      <label>Means<input id=\"c_means\" placeholder=\"e.g. Branchland (Lincoln County, WV)\"></label>\n      <label>Where it applies (optional)<input id=\"c_scope\"></label>\n      <button class=\"btn\" id=\"add\">Save fix</button></div>` +\n    ((r.corrections || []).map((c) => `<div class=\"card\" style=\"cursor:default\"><div class=\"meta\" style=\"flex:1\"><span class=\"title\">${esc(c.heard)} → ${esc(c.means)}</span><span class=\"small\">${esc(c.scope || \"everywhere\")} · added ${esc(c.created)}</span></div><button class=\"btn danger\" data-del=\"${c.id}\" style=\"height:44px\">Remove</button></div>`).join(\"\") || `<div class=\"empty\">No fixes saved yet.</div>`);\n  $(\"#add\").onclick = async () => { try { await api(\"corrections\", { heard: $(\"#c_heard\").value, means: $(\"#c_means\").value, scope: $(\"#c_scope\").value }); toast(\"Saved\"); showFixes(); } catch (e) { toast(e.message); } };\n  document.querySelectorAll(\"[data-del]\").forEach((b) => (b.onclick = async () => { if (!confirm(\"Remove this fix?\")) return; await api(\"corrections/delete\", { id: Number(b.dataset.del) }); showFixes(); }));\n}\n\nasync function showPrayers(quiet, refresh, scan) {\n  const r = await api(\"prayers\" + (refresh ? \"?refresh=1\" : scan ? \"?scan=\" + scan : \"\"));\n  const sig = JSON.stringify(r); if (quiet && sig === state.prSig) return; state.prSig = sig;\n  setHeader(\"Prayer meter\", false, true);\n  const pct = (x) => (x.c ? Math.round((100 * x.p) / x.c) + \"% of comments\" : \"no comments yet\");\n  const stat = (label, x) => `<div class=\"box\" style=\"flex:1;align-items:center;gap:2px\"><div class=\"small\">${label}</div><div style=\"font-size:30px;font-weight:700\">🙏 ${x.p}</div><div class=\"small\">${pct(x)}</div></div>`;\n  $(\"#main\").innerHTML = `\n    <div class=\"row\">${stat(\"Today\", r.today)}${stat(\"7 days\", r.week)}</div>\n    ${stat(\"All time\", r.all)}\n    <h2>Most prayed for</h2>\n    ${(r.top || []).map((t, i) => `<div class=\"card\" style=\"cursor:default\"><div class=\"meta\"><span class=\"kicker\">#${i + 1} · ${esc(t.when)}</span><span class=\"title\">${esc(t.title)}</span><span class=\"small\">🙏 ${t.prayers} of ${t.comments} comments</span></div></div>`).join(\"\") || `<div class=\"empty\">No prayers counted yet.</div>`}\n    <h2>Prayers per post, by call type</h2>\n    ${(r.types || []).map((t) => `<div class=\"ver\">${esc(t.type)} · 🙏 ${(t.prayers / t.posts).toFixed(1)} per post · ${t.posts} post${t.posts === 1 ? \"\" : \"s\"}</div>`).join(\"\") || `<div class=\"small\">Nothing yet.</div>`}\n    <div class=\"small\">Last checked ${esc(r.last || \"never\")}. Counts only, no names or comment text are kept.</div>\n    <button class=\"btn\" id=\"prnow\">Check now</button>\n    <div class=\"box small\">${!r.scan ? \"All time counts posts from the last few days until you scan the Page's older posts.\"\n      : r.scan.running ? `Scanning older posts: ${r.scan.posts} so far${r.scan.oldest ? \", back to \" + esc(r.scan.oldest) : \"\"}. About 25 posts a minute; this page updates on its own.`\n      : `Scanned ${r.scan.posts} posts${r.scan.oldest ? \", back to \" + esc(r.scan.oldest) : \"\"}.`}\n      ${r.scan && r.scan.running ? `<button class=\"btn\" id=\"prscan\" data-a=\"stop\">Stop scanning</button>` : `<button class=\"btn\" id=\"prscan\" data-a=\"start\">${r.scan ? \"Scan again\" : \"Count all past posts\"}</button>`}</div>`;\n  $(\"#prscan\").onclick = async () => { const a = $(\"#prscan\").dataset.a; if (a === \"start\" && !confirm(\"Count prayers on every older post? It runs in the background, about 25 posts a minute.\")) return; try { await showPrayers(false, false, a); toast(a === \"start\" ? \"Scan started\" : \"Scan stopped\"); } catch (e) { toast(e.message, 6000); } };\n  $(\"#prnow\").onclick = async () => { $(\"#prnow\").disabled = true; try { await showPrayers(false, true); toast(\"Counted\"); } catch (e) { toast(e.message, 6000); $(\"#prnow\").disabled = false; } };\n}\n\nasync function showLogs(quiet) {\n  setHeader(\"Run logs\", false, true);\n  const r = await api(\"runlogs\");\n  const sig = JSON.stringify(r.runlogs || []); if (quiet && sig === state.logSig) return; state.logSig = sig;\n  $(\"#main\").innerHTML = `<div class=\"log\"><a href=\"/review/setup\">⚙️ Setup check</a>: what's connected, what the ThinLine key can hear, and talkgroup changes.</div>` + ((r.runlogs || []).map((l) => `<div class=\"log\">${esc(l.text)}</div>`).join(\"\") || `<div class=\"empty\">No run logs yet.</div>`);\n}\nroute();\n</script>\n</body>\n</html>\n";
+const REVIEW_HTML = "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\n<meta name=\"theme-color\" content=\"#0f1115\">\n<meta name=\"apple-mobile-web-app-capable\" content=\"yes\">\n<title>__PAGE_NAME__ · Review</title>\n<style>\n:root{--bg:#0f1115;--card:#181b22;--card2:#14171d;--line:#2a2f38;--line2:#22262e;--text:#e8eaed;--muted:#9aa1ab;--blue:#2f6fed;--red:#ff8a85;--fire:#ff6b66;--crash:#f5a623;--green:#8fd19e}\n*{box-sizing:border-box}\nbody{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,\"Segoe UI\",Inter,sans-serif;-webkit-text-size-adjust:100%}\nbutton,input,select,textarea{font:inherit;color:inherit}\na{color:inherit}\n.wrap{max-width:640px;margin:0 auto;min-height:100vh;display:flex;flex-direction:column}\n.wrap.wide{max-width:1280px}\nheader{position:sticky;top:0;z-index:5;background:var(--bg);padding:14px 16px 10px;border-bottom:1px solid var(--line2);display:flex;align-items:center;gap:10px}\nheader h1{margin:0;font-size:22px;font-weight:700;flex:1}\nheader .sub{font-size:12px;color:var(--muted);letter-spacing:.06em;text-transform:uppercase}\n.iconbtn{width:44px;height:44px;border-radius:22px;border:1px solid var(--line);background:var(--card);display:flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0}\n.tabs{display:flex;gap:8px;padding:10px 16px;overflow-x:auto}\n.tab{height:36px;padding:0 14px;border-radius:18px;border:1px solid var(--line);background:transparent;color:#c9ced6;white-space:nowrap;cursor:pointer}\n.tab.on{background:var(--text);color:var(--bg);border-color:var(--text);font-weight:600}\nmain{flex:1;padding:6px 16px 24px;display:flex;flex-direction:column;gap:12px}\n.card{display:flex;gap:12px;padding:12px;border-radius:14px;background:var(--card);border:1px solid var(--line);text-decoration:none;cursor:pointer}\n.card.new{border-color:var(--crash)}\n.thumb{width:72px;height:72px;border-radius:10px;object-fit:cover;flex-shrink:0;background:var(--card2)}\n.meta{display:flex;flex-direction:column;gap:3px;min-width:0}\n.kicker{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}\n.title{font-size:16px;font-weight:600;line-height:1.25}\n.small{font-size:13px;color:var(--muted)}\n.empty{padding:40px 10px;text-align:center;color:var(--muted)}\n.btn{height:48px;border-radius:12px;border:1px solid var(--line);background:var(--card);font-weight:600;cursor:pointer;padding:0 14px}\n.btn.primary{background:var(--blue);border-color:var(--blue);color:#fff;height:52px;font-size:17px}\n.btn.danger{color:var(--red);border-color:#3a2424}\n.btn:disabled{opacity:.5}\n.row{display:flex;gap:10px}\n.row>*{flex:1}\ntextarea{width:100%;min-height:300px;padding:12px;border-radius:12px;border:1px solid var(--line);background:var(--card);line-height:1.45;resize:vertical}\ninput,select{width:100%;height:48px;padding:0 12px;border-radius:12px;border:1px solid var(--line);background:var(--card)}\ntextarea:focus,input:focus,select:focus{outline:2px solid #4c8dff;outline-offset:-2px}\nlabel{font-size:14px;font-weight:500;display:flex;flex-direction:column;gap:6px}\nh2{margin:6px 0 0;font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}\n.chip{display:inline-flex;align-items:center;height:26px;padding:0 10px;border-radius:13px;background:var(--card);border:1px solid var(--line);font-size:12px;color:#c9ced6;margin:0 6px 6px 0}\n.mapimg{width:100%;border-radius:12px;display:block;background:var(--card2);min-height:120px}\n.seg{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;padding:4px;border-radius:12px;background:var(--card);border:1px solid var(--line)}\n.seg button{height:40px;border-radius:9px;border:none;background:transparent;color:#c9ced6;font-weight:600;cursor:pointer}\n.seg button.on{background:var(--blue);color:#fff}\n.box{padding:14px;border-radius:12px;background:var(--card2);border:1px solid var(--line2);display:flex;flex-direction:column;gap:10px}\n.rtable{overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:var(--card)}\n.rtable table{border-collapse:collapse;width:100%;font-size:14px}\n.rtable th,.rtable td{padding:8px 10px;border-bottom:1px solid var(--line2);text-align:left;vertical-align:top;white-space:nowrap}\n.rtable th{position:sticky;top:0;background:var(--card2);cursor:pointer;user-select:none;font-weight:600}\n.rtable tr:last-child td{border-bottom:0}\n.rbtn{height:32px;padding:0 10px;margin-right:4px;border-radius:8px;border:1px solid var(--line);background:var(--card);font-weight:600;cursor:pointer}\n.rbtn.danger{color:var(--red);border-color:#3a2424}\n.rbtn.rid{font-weight:700;margin:0}\n.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#232833;border:1px solid var(--line);padding:12px 16px;border-radius:12px;max-width:90vw;z-index:20;display:none}\n.log{white-space:pre-wrap;font-size:13px;padding:12px;border-radius:12px;background:var(--card);border:1px solid var(--line)}\n.ver{font-size:13px;color:var(--muted);border-top:1px solid var(--line2);padding-top:8px}\n</style>\n</head>\n<body>\n<div class=\"wrap\">\n  <header>\n    <button class=\"iconbtn\" id=\"back\" aria-label=\"Back\" style=\"display:none\" onclick=\"goBack()\"><svg width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" aria-hidden=\"true\"><path d=\"M15 18l-6-6 6-6\"/></svg></button>\n    <div style=\"flex:1\"><div class=\"sub\">__PAGE_NAME__</div><h1 id=\"htitle\">Drafts</h1></div>\n    <button class=\"iconbtn\" aria-label=\"Refresh\" onclick=\"route()\"><svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" aria-hidden=\"true\"><path d=\"M21 12a9 9 0 1 1-3-6.7\"/><path d=\"M21 3v6h-6\"/></svg></button>\n  </header>\n  <div class=\"tabs\" id=\"tabs\"></div>\n  <main id=\"main\"><div class=\"empty\">Loading…</div></main>\n</div>\n<div class=\"toast\" id=\"toast\" role=\"status\"></div>\n<script>\nconst API = location.pathname.replace(/\\/+$/, \"\") + \"/api/\";\nconst $ = (s) => document.querySelector(s);\nconst esc = (x) => String(x == null ? \"\" : x).replace(/[&<>\"']/g, (c) => ({ \"&\": \"&amp;\", \"<\": \"&lt;\", \">\": \"&gt;\", '\"': \"&quot;\", \"'\": \"&#39;\" }[c]));\nlet state = { tab: \"draft\", list: null, post: null };\nfunction toast(msg, ms) { const t = $(\"#toast\"); t.textContent = msg; t.style.display = \"block\"; clearTimeout(t._h); t._h = setTimeout(() => (t.style.display = \"none\"), ms || 3500); }\nasync function api(path, body) {\n  const r = await fetch(API + path, body ? { method: \"POST\", headers: { \"Content-Type\": \"application/json\", \"X-Scribe\": \"1\" }, body: JSON.stringify(body) } : { headers: { \"X-Scribe\": \"1\" } });\n  const j = await r.json().catch(() => ({ error: \"bad response\" }));\n  if (!r.ok || j.error) throw new Error(j.error || (\"HTTP \" + r.status));\n  return j;\n}\nconst HEAD_DATE = /^[A-Z][a-z]{2} \\d{1,2}, \\d{4}, \\d{1,2}:\\d{2} [AP]M$/;\n// Header: one line \"type · location · place · date\" (current) or two lines \"type · place\" + \"location · date\" (older posts).\nfunction parseHead(text) {\n  const lines = String(text).split(\"\\n\");\n  const p0 = (lines[0] || \"\").split(\" · \");\n  if (p0.length >= 3 && HEAD_DATE.test(p0[p0.length - 1].trim())) {\n    return { one: true, n: 1, label: p0[0], loc: p0.slice(1, -2).join(\" · \"), place: p0[p0.length - 2], date: p0[p0.length - 1] };\n  }\n  const [loc, ...rest] = (lines[1] || \"\").split(\" · \");\n  return { one: false, n: 2, label: p0[0], place: p0.slice(1).join(\" · \"), loc: loc || \"\", date: rest.join(\" · \") };\n}\nfunction buildHead(h) {\n  if (h.one) return [[h.label, h.loc, h.place, h.date].map((x) => (x || \"\").trim()).filter(Boolean).join(\" · \")];\n  return [[h.label, h.place].map((x) => (x || \"\").trim()).filter(Boolean).join(\" · \"), [h.loc, h.date].map((x) => (x || \"\").trim()).filter(Boolean).join(\" · \")];\n}\nconst pubName = () => (state.list && state.list.publisher) || \"Facebook\";\nfunction imgSrc(image) { if (!image) return \"\"; const q = new URLSearchParams(image); return API + \"image?\" + q.toString(); }\nconst TABS = [[\"draft\", \"Drafts\"], [\"scheduled\", \"Auto-posts\"], [\"published\", \"Live\"], [\"prayers\", \"🙏\"], [\"fixes\", \"Fixes\"], [\"radios\", \"Radios\"], [\"logs\", \"Run logs\"]];\nfunction setHeader(title, showBack, showTabs) {\n  document.querySelector(\".wrap\").classList.toggle(\"wide\", title === \"Radios\");\n  $(\"#htitle\").textContent = title; $(\"#back\").style.display = showBack ? \"flex\" : \"none\";\n  $(\"#tabs\").style.display = showTabs ? \"flex\" : \"none\";\n  $(\"#tabs\").innerHTML = TABS.filter(([k]) => k !== \"prayers\" || (state.list && state.list.prayers)).map(([k, v]) => {\n    const n = state.list && state.list[k] ? \" · \" + state.list[k].length : \"\";\n    return `<button class=\"tab ${state.tab === k ? \"on\" : \"\"}\" onclick=\"state.tab='${k}';location.hash='';route()\">${v}${[\"fixes\", \"logs\", \"prayers\", \"radios\"].includes(k) ? \"\" : n}</button>`;\n  }).join(\"\");\n}\nasync function route() {\n  const m = location.hash.match(/^#post-(\\d+)(\\/fix)?$/);\n  try {\n    if (m) return m[2] ? await showFix(Number(m[1])) : await showPost(Number(m[1]));\n    if (state.tab === \"logs\") return await showLogs();\n    if (state.tab === \"prayers\") return await showPrayers();\n    if (state.tab === \"fixes\") return await showFixes();\n    if (state.tab === \"radios\") return await showRadios();\n    await showList();\n  } catch (e) { $(\"#main\").innerHTML = `<div class=\"empty\">${esc(e.message)}</div>`; }\n}\nwindow.addEventListener(\"hashchange\", () => { state.busy = false; route(); });\n// AUTO-REFRESH: every 20 s while the page is visible, and right away when you come back to it.\n// Lists redraw only when something changed. An open post redraws when the bot or Facebook changed it,\n// unless you are editing it: then a banner offers the newer version instead of wiping your edits.\n// The fix screen is never refreshed underneath you.\nasync function autoRefresh() {\n  if (document.hidden || state.busy) return;\n  const m = location.hash.match(/^#post-(\\d+)(\\/fix)?$/);\n  try {\n    if (m) { if (!m[2]) await showPost(Number(m[1]), true); }\n    else if (state.tab === \"logs\") await showLogs(true);\n    else if (state.tab === \"prayers\") await showPrayers(true);\n    else if (state.tab !== \"fixes\" && state.tab !== \"radios\") await showList(true);\n  } catch (e) {}\n}\nsetInterval(autoRefresh, 20000);\ndocument.addEventListener(\"visibilitychange\", () => { if (!document.hidden) autoRefresh(); });\n// Back goes UP one level (fix -> post -> list), never through browser history:\n// after a save or publish the history can hold the same post twice.\nfunction goBack() {\n  const m = location.hash.match(/^#post-(\\d+)(\\/fix)?$/);\n  location.hash = m && m[2] ? \"#post-\" + m[1] : \"\";\n}\n\nasync function showList(quiet) {\n  const list = await api(\"list\");\n  const sig = JSON.stringify([state.tab, list]);\n  if (quiet && sig === state.listSig) return;\n  state.list = list; state.listSig = sig;\n  setHeader({ draft: \"Drafts\", scheduled: \"Auto-posts\", published: \"Live posts\" }[state.tab], false, true);\n  const items = state.list[state.tab] || [];\n  const fb = state.list.facebook === \"connected\" ? \"\" : `<div class=\"box small\">${pubName()} is not connected yet, so Publish is off.</div>`;\n  if (!items.length) { $(\"#main\").innerHTML = fb + `<div class=\"empty\">Nothing here right now.</div>`; return; }\n  $(\"#main\").innerHTML = fb + items.map((p) => {\n    const lines = String(p.text).split(\"\\n\");\n    const kick = p.state === \"scheduled\" ? `<span style=\"color:var(--fire)\">Auto-post at ${esc(p.auto_post_at)}</span>`\n      : p.state === \"failed\" ? `<span style=\"color:var(--red)\">Publish failed</span>`\n      : p.state === \"published\" ? `Published ${esc(p.published)}${p.prayers != null ? ` · 🙏 ${p.prayers}/${p.comments}` : \"\"}` : `${p.owner_edited ? \"Edited by you · \" : \"\"}Updated ${esc(p.updated)}`;\n    const thumb = p.image ? `<img class=\"thumb\" loading=\"lazy\" alt=\"\" src=\"${imgSrc(p.image)}\">` : `<div class=\"thumb\"></div>`;\n    const h = parseHead(p.text);\n    return `<a class=\"card\" href=\"#post-${p.id}\">${thumb}<div class=\"meta\"><span class=\"kicker\">${kick}</span><span class=\"title\">${esc([h.label, h.place].filter(Boolean).join(\" · \"))}</span><span class=\"small\">${esc(h.loc)}</span></div></a>`;\n  }).join(\"\");\n}\n\n// X VERSION of a post: the header (type · place), the location/time line, then as many whole sentences\n// of the summary as fit in 280 (X counts an emoji as 2). No links. Updates go out as replies (Copy update).\nfunction xLen(t) { let n = 0; for (const ch of t) n += ch.codePointAt(0) > 0x2fff ? 2 : 1; return n; }\nfunction xText(text) {\n  const lines = String(text).split(\"\\n\");\n  const hn = parseHead(text).n;\n  const head = lines.slice(0, hn).filter(Boolean).join(\"\\n\");\n  const body = (lines.slice(hn).find((l) => l.trim() && !/^(🔄|UPDATE)/.test(l.trim())) || \"\").trim();\n  let out = head;\n  for (const sent of body.match(/[^.!?]+[.!?]+(\\s|$)|[^.!?]+$/g) || []) {\n    const next = out + (out === head ? \"\\n\\n\" : \" \") + sent.trim();\n    if (xLen(next) > 280) break;\n    out = next;\n  }\n  return out;\n}\nfunction xUpdate(text) {\n  const ups = String(text).split(\"\\n\").filter((l) => /^(🔄\\s*)?UPDATE\\b/i.test(l.trim()));\n  if (!ups.length) return \"\";\n  let u = ups[ups.length - 1].trim();\n  while (xLen(u) > 275) u = u.replace(/\\s*\\S+$/, \"\") + \"…\";\n  return u;\n}\n\nasync function showPost(id, quiet) {\n  const p0 = await api(\"post?id=\" + id);\n  if (quiet && state.post && state.post.id === p0.id) {\n    const old = state.post;\n    if (p0.version === old.version && p0.state === old.state) return;\n    const t = $(\"#txt\");\n    const editing = t && (t.value !== old.text || document.activeElement === t);\n    if (editing || state.busy) {\n      const n = $(\"#newer\");\n      if (n) { n.style.display = \"block\"; n.textContent = `Newer version (v${p0.version}, ${p0.last_by}) · tap to load it. Your unsaved edits will be lost.`; }\n      return;\n    }\n    toast(`Updated by ${p0.last_by}`);\n  }\n  const p = (state.post = p0);\n  setHeader(p.state === \"published\" ? \"Live post\" : p.state === \"scheduled\" ? \"Auto-post\" : \"Review draft\", true, false);\n  const editable = [\"draft\", \"scheduled\", \"failed\", \"published\"].includes(p.state);\n  const canPublish = [\"draft\", \"scheduled\", \"failed\"].includes(p.state);\n  const img = p.image ? `<img class=\"mapimg\" alt=\"Map image for this post\" src=\"${imgSrc(p.image)}\">` : `<div class=\"box small\">No map image.</div>`;\n  $(\"#main\").innerHTML = `\n    <div class=\"box small\" id=\"newer\" style=\"display:none;cursor:pointer;color:var(--fire)\" onclick=\"state.post=null;route()\"></div>\n    ${img}\n    <div>${p.state === \"scheduled\" ? `<span class=\"chip\" style=\"color:var(--fire)\">Auto-post at ${esc(p.auto_post_at)}</span>` : \"\"}\n      <span class=\"chip\">${esc(p.state)}</span><span class=\"chip\">Updated ${esc(p.updated)} by ${esc(p.last_by)}</span>\n      ${p.fb_url ? `<a class=\"chip\" href=\"${esc(p.fb_url)}\" target=\"_blank\" rel=\"noopener\">Open on Facebook</a>` : \"\"}\n      ${p.error ? `<span class=\"chip\" style=\"color:var(--red)\">${esc(p.error)}</span>` : \"\"}</div>\n    <a class=\"btn\" style=\"display:flex;align-items:center;justify-content:center;text-decoration:none\" href=\"#post-${p.id}/fix\">${p.state === \"published\" ? \"Fix location &amp; redraw image\" : \"Fix location, label &amp; image\"}</a>\n    <label for=\"txt\">Post text${editable ? \" · tap to edit\" : \"\"}</label>\n    <textarea id=\"txt\" ${editable ? \"\" : \"readonly\"}>${esc(p.text)}</textarea>\n    ${canPublish ? `<button class=\"btn primary\" id=\"pub\" ${state.list && state.list.facebook !== \"connected\" ? \"disabled\" : \"\"}>Publish to ${pubName()}</button>` : \"\"}\n    <div class=\"row\">\n      ${editable ? `<button class=\"btn\" id=\"save\">${p.state === \"published\" ? \"Save to \" + pubName() : \"Save edits\"}</button>` : \"\"}\n      ${p.state === \"scheduled\" ? `<button class=\"btn\" id=\"pull\">Hold as draft</button>` : \"\"}\n      ${canPublish ? `<button class=\"btn danger\" id=\"discard\">Discard</button>` : \"\"}\n    </div>\n    ${p.state === \"published\" ? `<h2>Post to X</h2><div class=\"box\">\n      <div class=\"small\">Short version for X (${xLen(xText(p.text))}/280): type, location and as much of the summary as fits. No links. Share opens your phone's share sheet with the map image attached: pick X.</div>\n      <div class=\"log\" id=\"xtxt\">${esc(xText(p.text))}</div>\n      <div class=\"row\"><button class=\"btn primary\" id=\"xshare\">Share to X</button><button class=\"btn\" id=\"xcopy\">Copy text</button></div>\n      ${xUpdate(p.text) ? `<div class=\"small\">Latest update (post it as a reply under your X post):</div><div class=\"log\" id=\"xupd\">${esc(xUpdate(p.text))}</div><button class=\"btn\" id=\"xcopyupd\">Copy update</button>` : \"\"}\n    </div>` : \"\"}\n    ${p.track ? `<h2>Tracking</h2><div class=\"log\">${esc(p.track)}</div>` : \"\"}\n    <h2>History</h2>${(p.versions || []).map((v) => `<div class=\"ver\">v${v.version} · ${esc(v.at)} · ${esc(v.by)}${v.note ? \" · \" + esc(v.note) : \"\"}</div>`).join(\"\")}`;\n  const txt = () => $(\"#txt\").value;\n  const busy = (b) => { state.busy = b; document.querySelectorAll(\"#main button\").forEach((x) => (x.disabled = b)); };\n  if ($(\"#save\")) $(\"#save\").onclick = async () => { busy(true); try { await api(\"save\", { id: p.id, version: p.version, text: txt() }); toast(\"Saved\"); await showPost(p.id); } catch (e) { toast(e.message, 6000); busy(false); } };\n  if ($(\"#pub\")) $(\"#pub\").onclick = async () => {\n    if (!confirm(\"Publish this post now (via \" + pubName() + \")?\")) return;\n    busy(true);\n    try { const r = await api(\"publish\", { id: p.id, version: p.version, text: txt() }); toast(\"Published\"); location.hash = \"#post-\" + r.id; await showPost(r.id); }\n    catch (e) { toast(e.message, 8000); busy(false); }\n  };\n  if ($(\"#discard\")) $(\"#discard\").onclick = async () => { if (!confirm(\"Discard this draft?\")) return; busy(true); try { await api(\"discard\", { id: p.id }); toast(\"Discarded\"); location.hash = \"\"; } catch (e) { toast(e.message, 6000); busy(false); } };\n  const copy = async (t) => { try { await navigator.clipboard.writeText(t); toast(\"Copied\"); } catch { toast(\"Copy failed; long-press the text instead\"); } };\n  if ($(\"#xcopy\")) $(\"#xcopy\").onclick = () => copy(xText(p.text));\n  if ($(\"#xcopyupd\")) $(\"#xcopyupd\").onclick = () => copy(xUpdate(p.text));\n  if ($(\"#xshare\")) $(\"#xshare\").onclick = async () => {\n    const text = xText(p.text);\n    try {\n      if (p.image && navigator.canShare) {\n        const blob = await (await fetch(imgSrc(p.image))).blob();\n        const file = new File([blob], \"map.png\", { type: blob.type || \"image/png\" });\n        if (navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], text }); return; }\n      }\n    } catch (e) { if (e && e.name === \"AbortError\") return; }\n    window.open(\"https://x.com/intent/post?text=\" + encodeURIComponent(text), \"_blank\", \"noopener\");\n  };\n  if ($(\"#pull\")) $(\"#pull\").onclick = async () => { busy(true); try { await api(\"pullback\", { id: p.id }); toast(\"Held as a draft\"); await showPost(p.id); } catch (e) { toast(e.message, 6000); busy(false); } };\n}\n\nconst MODES = [[\"pin\", \"Pin\", \"Exact address or intersection: a pin at zoom 18.\"], [\"block\", \"Block\", \"A home: a soft circle on the block, no pin.\"], [\"road\", \"Road\", \"A road or interstate exit: a wider circle.\"], [\"mile\", \"MM\", \"Interstate mile marker: wide circle, zoom 14.5.\"], [\"town\", \"Town\", \"Town view, no marker.\"]];\nasync function showFix(id) {\n  const p = (state.post = await api(\"post?id=\" + id));\n  setHeader(\"Fix details\", true, false);\n  const lines = String(p.text).split(\"\\n\");\n  const hd = parseHead(p.text);\n  const labelPart = hd.label, placePart = hd.place, locPart = hd.loc, datePart = hd.date;\n  const img = Object.assign({ e: \"\", l1: \"\", l2: \"\", l3: \"\", mode: \"town\", q: \"\", lat: \"\", lon: \"\", z: \"\" }, p.image || {});\n  $(\"#main\").innerHTML = `\n    <img class=\"mapimg\" id=\"prev\" alt=\"Map preview\" src=\"${p.image ? imgSrc(p.image) : \"\"}\">\n    ${p.state === \"published\" ? `<div class=\"box small\">This post is live. Text changes go to Facebook when you save. Facebook can't swap the photo automatically: redraw it here, tap <b>Download image</b>, then on Facebook edit the post, remove the old photo and add the new one.</div>\n    <a class=\"btn\" id=\"dl\" download=\"map.png\" style=\"display:flex;align-items:center;justify-content:center;text-decoration:none\" href=\"${p.image ? imgSrc(p.image) : \"#\"}\">Download image</a>` : \"\"}\n    <h2>Post header</h2>\n    <div class=\"small\">The first line of the post text, not the image. Fix it here when the location is wrong; Look up coordinates uses it when the search box is empty.</div>\n    <label>Label<input id=\"f_label\" value=\"${esc(labelPart || \"\")}\"></label>\n    <label>Town, county and state<input id=\"f_place\" value=\"${esc(placePart || \"\")}\"></label>\n    <label>Location line<input id=\"f_loc\" value=\"${esc(locPart || \"\")}\"></label>\n    <h2>Map image</h2>\n    <div class=\"seg\" role=\"group\" aria-label=\"How the location is marked\">${MODES.map(([k, v]) => `<button data-m=\"${k}\" class=\"${img.mode === k ? \"on\" : \"\"}\">${v}</button>`).join(\"\")}</div>\n    <div class=\"small\" id=\"modehelp\"></div>\n    <label>Find this place (address, cross streets or town)<input id=\"f_q\" value=\"${esc(img.q)}\"></label>\n    <div class=\"row\"><label>Latitude<input id=\"f_lat\" inputmode=\"decimal\" value=\"${esc(img.lat)}\"></label><label>Longitude<input id=\"f_lon\" inputmode=\"decimal\" value=\"${esc(img.lon)}\"></label></div>\n    <div class=\"small\">Latitude and longitude, when filled, win over the search text (used for mile markers).</div>\n    <button class=\"btn\" id=\"lookup\">Look up coordinates</button>\n    <div id=\"lookres\"></div>\n    <label>Zoom (blank = default for the mode)<input id=\"f_z\" inputmode=\"decimal\" value=\"${esc(img.z)}\"></label>\n    <label>Image line 1<input id=\"f_l1\" value=\"${esc(img.l1)}\"></label>\n    <label>Image line 2<input id=\"f_l2\" value=\"${esc(img.l2)}\"></label>\n    <label>Image line 3<input id=\"f_l3\" value=\"${esc(img.l3)}\"></label>\n    <label style=\"flex-direction:row;align-items:center;justify-content:space-between;min-height:44px\">Attach the image<input type=\"checkbox\" id=\"f_img\" ${p.image ? \"checked\" : \"\"} style=\"width:22px;height:22px\"></label>\n    <button class=\"btn\" id=\"preview\">Preview map</button>\n    <div class=\"box\"><h2 style=\"margin:0\">Teach the bot this fix</h2>\n      <div class=\"small\">Saved as a correction the bot reads every run, like places.md. Example: heard \"GRACELAND\" on Lincoln County fire means Branchland.</div>\n      <label>Heard as<input id=\"c_heard\" placeholder=\"e.g. GRACELAND\"></label>\n      <label>Means<input id=\"c_means\" placeholder=\"e.g. Branchland (Lincoln County, WV)\"></label>\n      <label>Where it applies (optional)<input id=\"c_scope\" placeholder=\"e.g. Lincoln WV fire channels\"></label>\n    </div>\n    <button class=\"btn primary\" id=\"savefix\">Save and redraw</button>`;\n  let mode = img.mode;\n  const help = () => ($(\"#modehelp\").textContent = (MODES.find((x) => x[0] === mode) || [, , \"\"])[2]);\n  help();\n  document.querySelectorAll(\".seg button\").forEach((b) => (b.onclick = () => { mode = b.dataset.m; document.querySelectorAll(\".seg button\").forEach((x) => x.classList.toggle(\"on\", x === b)); help(); }));\n  const curImage = () => {\n    if (!$(\"#f_img\").checked) return null;\n    const o = { e: img.e || (labelPart || \"\").trim().split(\" \")[0], l1: $(\"#f_l1\").value, l2: $(\"#f_l2\").value, l3: $(\"#f_l3\").value, mode, q: $(\"#f_q\").value, lat: $(\"#f_lat\").value, lon: $(\"#f_lon\").value, z: $(\"#f_z\").value };\n    for (const k of Object.keys(o)) if (!String(o[k]).trim()) delete o[k];\n    return o;\n  };\n  // Pasting \"38.23140376988755, -81.91326185060728\" (as Google Maps copies it) into Latitude, Longitude or\n  // \"Find this place\" splits it into both boxes.\n  const splitLatLon = (el) => {\n    const m = String(el.value).match(/^\\s*\\(?\\s*(-?\\d{1,2}(?:\\.\\d+)?)\\s*[,\\s]\\s*(-?\\d{1,3}(?:\\.\\d+)?)\\s*\\)?\\s*$/);\n    if (!m) return;\n    const lat = Number(m[1]), lon = Number(m[2]);\n    if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return;\n    $(\"#f_lat\").value = lat.toFixed(6); $(\"#f_lon\").value = lon.toFixed(6);\n    if (el.id === \"f_q\") el.value = \"\";\n    if (mode === \"town\" || mode === \"county\") { mode = \"pin\"; document.querySelectorAll(\".seg button\").forEach((y) => y.classList.toggle(\"on\", y.dataset.m === \"pin\")); help(); }\n    toast(\"Latitude and longitude filled; tap Preview map\");\n  };\n  [\"#f_lat\", \"#f_lon\", \"#f_q\"].forEach((id) => $(id).addEventListener(\"input\", (e) => splitLatLon(e.target)));\n  // A new search text replaces the saved point: clear the coordinates so the map is looked up again.\n  $(\"#f_q\").addEventListener(\"input\", () => { if ($(\"#f_q\").value.trim()) { $(\"#f_lat\").value = \"\"; $(\"#f_lon\").value = \"\"; } });\n  $(\"#lookup\").onclick = async () => {\n    // Empty search box: look up the post's own location line and town instead.\n    let q = $(\"#f_q\").value.trim();\n    if (!q && $(\"#f_loc\").value.trim()) { q = [$(\"#f_loc\").value.trim(), $(\"#f_place\").value.trim()].filter(Boolean).join(\", \"); $(\"#f_q\").value = q; }\n    if (!q) { toast(\"Type the address in \\u201cFind this place\\u201d first.\"); return; }\n    const btn = $(\"#lookup\"); btn.disabled = true; btn.textContent = \"Looking up\\u2026\";\n    try {\n      const d = await api(\"geocode?q=\" + encodeURIComponent(q) + \"&l3=\" + encodeURIComponent($(\"#f_l3\").value));\n      const c = d.candidates || [];\n      $(\"#lookres\").innerHTML = c.length ? c.map((x, i) => `<div class=\"box small\"><b>${esc(x.source)}</b> ${x.inCounty === true ? \"\\u2705 in the county\" : x.inCounty === false ? \"\\u274c \" + esc(x.county || \"other county\") : \"county unknown\"}<br>${esc(x.name)}<br>${Number(x.lat).toFixed(5)}, ${Number(x.lon).toFixed(5)} <button class=\"btn\" data-use=\"${i}\">Use this</button></div>`).join(\"\") : `<div class=\"box small\">No source found that address.</div>`;\n      document.querySelectorAll(\"[data-use]\").forEach((b) => (b.onclick = () => {\n        const x = c[Number(b.dataset.use)];\n        $(\"#f_lat\").value = Number(x.lat).toFixed(5); $(\"#f_lon\").value = Number(x.lon).toFixed(5);\n        if (mode === \"town\" || mode === \"county\") { mode = \"pin\"; document.querySelectorAll(\".seg button\").forEach((y) => y.classList.toggle(\"on\", y.dataset.m === \"pin\")); help(); }\n        toast(\"Coordinates set; tap Preview map\");\n      }));\n    } catch (e) { toast(e.message, 8000); }\n    finally { btn.disabled = false; btn.textContent = \"Look up coordinates\"; }\n  };\n  $(\"#preview\").onclick = async () => {\n    const o = curImage();\n    if (!o) { toast(\"Turn on \\u201cAttach the image\\u201d first.\"); return; }\n    const btn = $(\"#preview\"); btn.disabled = true; btn.textContent = \"Drawing map\\u2026\"; $(\"#prev\").style.opacity = \".4\";\n    try {\n      const r = await fetch(imgSrc(o) + \"&t=\" + Date.now());\n      if (!r.ok) {\n        const t = await r.text(); let msg = t;\n        try { msg = JSON.parse(t).error || t; } catch {}\n        throw new Error(\"Couldn't draw the map: \" + String(msg).slice(0, 200));\n      }\n      const blob = await r.blob();\n      $(\"#prev\").src = URL.createObjectURL(blob);\n      if ($(\"#dl\")) $(\"#dl\").href = imgSrc(o);\n      toast(\"Preview updated\");\n    } catch (e) { toast(e.message, 8000); }\n    finally { btn.disabled = false; btn.textContent = \"Preview map\"; $(\"#prev\").style.opacity = \"1\"; }\n  };\n  $(\"#savefix\").onclick = async () => {\n    const newLines = buildHead({ one: hd.one, label: $(\"#f_label\").value, place: $(\"#f_place\").value, loc: $(\"#f_loc\").value, date: datePart }).concat(lines.slice(hd.n));\n    try {\n      const heard = $(\"#c_heard\").value.trim(), means = $(\"#c_means\").value.trim();\n      if (heard && means) await api(\"corrections\", { heard, means, scope: $(\"#c_scope\").value.trim() });\n      await api(\"save\", { id: p.id, version: p.version, text: newLines.join(\"\\n\"), image: curImage(), image_set: true });\n      toast(\"Saved\"); location.hash = \"#post-\" + p.id;\n    } catch (e) { toast(e.message, 6000); }\n  };\n}\n\nasync function showFixes() {\n  setHeader(\"Bot fixes\", false, true);\n  const r = await api(\"corrections\");\n  $(\"#main\").innerHTML = `<div class=\"box\"><h2 style=\"margin:0\">Add a fix</h2>\n      <label>Heard as<input id=\"c_heard\" placeholder=\"e.g. GRACELAND\"></label>\n      <label>Means<input id=\"c_means\" placeholder=\"e.g. Branchland (Lincoln County, WV)\"></label>\n      <label>Where it applies (optional)<input id=\"c_scope\"></label>\n      <button class=\"btn\" id=\"add\">Save fix</button></div>` +\n    ((r.corrections || []).map((c) => `<div class=\"card\" style=\"cursor:default\"><div class=\"meta\" style=\"flex:1\"><span class=\"title\">${esc(c.heard)} → ${esc(c.means)}</span><span class=\"small\">${esc(c.scope || \"everywhere\")} · added ${esc(c.created)}</span></div><button class=\"btn danger\" data-del=\"${c.id}\" style=\"height:44px\">Remove</button></div>`).join(\"\") || `<div class=\"empty\">No fixes saved yet.</div>`);\n  $(\"#add\").onclick = async () => { try { await api(\"corrections\", { heard: $(\"#c_heard\").value, means: $(\"#c_means\").value, scope: $(\"#c_scope\").value }); toast(\"Saved\"); showFixes(); } catch (e) { toast(e.message); } };\n  document.querySelectorAll(\"[data-del]\").forEach((b) => (b.onclick = async () => { if (!confirm(\"Remove this fix?\")) return; await api(\"corrections/delete\", { id: Number(b.dataset.del) }); showFixes(); }));\n}\n\n// RADIOS: what the Worker learned about each 🆔 radio ID, and the network map. Your choices win and are never relearned.\n// One sortable table row per radio; filters and sorting run in the page. The network map uses dropdowns of the\n// systems and talkgroups ThinLine lists (daily talkgroup check) plus any the Worker has heard.\nfunction radioRole(x) {\n  if (x.owner_state === \"ignored\") return \"ignored\";\n  if (x.owner_state === \"set\") return x.owner_role || \"unit\";\n  return x.learned_role || \"unsure\";\n}\nfunction radioLabel(x, unitLabels) {\n  if (x.owner_state === \"ignored\") return { t: \"(ignored)\", cls: \"small\" };\n  if (x.owner_state === \"set\") return { t: \"✔ \" + (x.owner_label || (x.owner_role === \"dispatch\" ? \"Dispatch\" : \"\")), cls: \"\" };\n  if (x.learned_role === \"dispatch\") return { t: \"~Dispatch\", cls: \"\" };\n  if (x.learned_role === \"unit\") return { t: \"~\" + x.learned_label + (unitLabels ? \"\" : \" (shadow)\"), cls: unitLabels ? \"\" : \"small\" };\n  return { t: \"\", cls: \"small\" };\n}\nasync function showRadios() {\n  setHeader(\"Radios\", false, true);\n  const rf = (state.rf = state.rf || { q: \"\", net: \"\", sys: \"\", tg: \"\", role: \"\", sort: \"heard\", dir: -1 });\n  const [r, ch] = await Promise.all([api(\"radios\"), state.rch ? Promise.resolve(state.rch) : api(\"radios/channels\").catch(() => ({ systems: [], talkgroups: [] }))]);\n  state.rch = ch;\n  const t = r.totals || {}, all = r.radios || [];\n  const sysName = new Map((ch.systems || []).map((s) => [String(s.ref), s.label]));\n  const tgName = new Map((ch.talkgroups || []).map((g) => [g.key, g.label]));\n  const ruleText = (rule) => { const [s, g] = rule.split(\"/\"); return `${esc(sysName.get(s) || \"System \" + s)} [${esc(s)}]` + (g ? ` / ${esc(tgName.get(rule) || \"talkgroup \" + g)} [${esc(g)}]` : \" (whole system)\"); };\n  const uniq = (xs) => [...new Set(xs.filter(Boolean))].sort((a, b) => String(a).localeCompare(String(b)));\n  const nets = uniq(all.map((x) => x.network)), systems = uniq(all.map((x) => x.system));\n  const tgOpts = new Map();\n  // With a System picked, the Talkgroup filter lists only that system's talkgroups (and drops a choice from another system).\n  const sysRefs = new Set(rf.sys ? all.filter((x) => x.system === rf.sys).flatMap((x) => x.talkgroups.map((g) => g.tg.split(\"/\")[0])) : []);\n  for (const x of all) for (const g of x.talkgroups) if (!tgOpts.has(g.tg) && (!rf.sys || sysRefs.has(g.tg.split(\"/\")[0]))) tgOpts.set(g.tg, g.label || tgName.get(g.tg) || g.tg);\n  if (rf.tg && !tgOpts.has(rf.tg)) rf.tg = \"\";\n  const opt = (v, l, cur) => `<option value=\"${esc(v)}\" ${cur === v ? \"selected\" : \"\"}>${esc(l)}</option>`;\n  const sel = (id, label, cur, list) => `<select id=\"${id}\" aria-label=\"${label}\">${opt(\"\", label + \": all\", cur)}${list.map(([v, l]) => opt(v, l, cur)).join(\"\")}</select>`;\n  const COLS = [[\"unit_ref\", \"ID\"], [\"label\", \"Label\"], [\"role\", \"Role\"], [\"network\", \"Network\"], [\"system\", \"System\"], [\"tg\", \"Top talkgroup\"], [\"heard\", \"Heard\"], [\"last\", \"Last heard\"], [\"\", \"\"]];\n  const val = (x, c) => c === \"label\" ? radioLabel(x, r.unitLabels).t : c === \"role\" ? radioRole(x) : c === \"tg\" ? ((x.talkgroups[0] || {}).label || \"\") : c === \"last\" ? x.last_ms : c === \"unit_ref\" ? (Number(x.unit_ref) || x.unit_ref) : x[c];\n  let rows = all.filter((x) => (!rf.net || x.network === rf.net) && (!rf.sys || x.system === rf.sys) && (!rf.tg || x.talkgroups.some((g) => g.tg === rf.tg)) && (!rf.role || (rf.role === \"owner\" ? !!x.owner_state : radioRole(x) === rf.role)));\n  if (rf.q) { const q = rf.q.toLowerCase(); rows = rows.filter((x) => [x.unit_ref, x.network, x.system, x.learned_label, x.owner_label, ...x.talkgroups.map((g) => g.label)].some((v) => String(v || \"\").toLowerCase().includes(q))); }\n  rows.sort((a, b) => { const va = val(a, rf.sort), vb = val(b, rf.sort); return (typeof va === \"number\" && typeof vb === \"number\" ? va - vb : String(va ?? \"\").localeCompare(String(vb ?? \"\"))) * rf.dir; });\n  const shown = rows.slice(0, 500);\n  const act = (x, a, l, cls) => `<button class=\"rbtn ${cls || \"\"}\" data-k=\"${esc(x.k)}\" data-a=\"${a}\">${l}</button>`;\n  const tr = (x) => {\n    const lb = radioLabel(x, r.unitLabels), g = x.talkgroups[0];\n    const learnedTgs = x.learned_role === \"dispatch\" && !x.owner_state ? \" on \" + x.learned_tgs.map((tg) => (x.talkgroups.find((y) => y.tg === tg) || {}).label || tg).join(\", \") : \"\";\n    return `<tr title=\"${esc(x.talkgroups.map((y) => (y.label || y.tg) + \" ×\" + y.n).join(\" · \") + (x.says.length ? \" · says \" + x.says.join(\", \") : \"\"))}\">\n      <td><button class=\"rbtn rid\" data-lines=\"${esc(x.k)}\" title=\"Show this radio's transcripts\">${esc(x.unit_ref)} ▸</button></td><td class=\"${lb.cls}\">${esc(lb.t)}<span class=\"small\">${esc(learnedTgs)}</span></td><td>${esc(radioRole(x))}</td>\n      <td>${esc(x.network)}</td><td>${esc(x.system || \"\")}</td><td>${esc(g ? (g.label || g.tg) + \" ×\" + g.n : \"\")}</td><td style=\"text-align:right\">${x.heard}</td><td class=\"small\">${esc(x.last)}</td>\n      <td style=\"white-space:nowrap\">${!x.owner_state && x.learned_role ? act(x, \"confirm\", \"Confirm\") : \"\"}${act(x, \"rename\", \"Rename\")}${x.owner_state !== \"ignored\" ? act(x, \"ignore\", \"Ignore\", \"danger\") : \"\"}${x.owner_state ? act(x, \"reset\", \"Relearn\") : \"\"}</td></tr>`;\n  };\n  const sugg = (r.suggestions || []).map((s, i) => `<div class=\"small\" style=\"padding:8px 0;border-top:1px solid var(--line2)\"><b>${esc(s.from)}</b> and <b>${esc(s.into)}</b> share ${s.shared} radios (${s.examples.map(esc).join(\", \")}…). Heard on ${esc(s.from)}: ${s.talkgroups.map((g) => esc(g.label || g.tg)).join(\", \") || \"?\"}; on ${esc(s.into)}: ${(s.intoTalkgroups || []).map((g) => esc(g.label || g.tg)).join(\", \") || \"?\"}.\n      <button class=\"rbtn\" data-sugg=\"${i}\">Merge those talkgroups…</button></div>`).join(\"\");\n  const sysList = ch.systems || [];\n  const tgsOf = (sr) => (ch.talkgroups || []).filter((g) => g.key.split(\"/\")[0] === sr);\n  $(\"#main\").innerHTML = `\n    <div class=\"box\"><div class=\"small\">${r.on ? \"\" : \"<b>Learning is off (RADIO_LEARN=off).</b> \"}${t.radios || 0} radios · ${t.dispatch || 0} learned dispatch · ${t.units || 0} learned units · ${t.owner || 0} set by you.\n      \"~\" labels are learned: dispatch ones go to the bot, unit ones ${r.unitLabels ? \"too\" : \"stay here until RADIO_UNIT_LABELS=on\"}. Labels never appear in posts.</div></div>\n    <details class=\"box\" ${state.rmapOpen || !(r.networks || []).length ? \"open\" : \"\"} id=\"rmap\"><summary style=\"cursor:pointer;font-weight:600\">Network map (${(r.networks || []).length} rule${(r.networks || []).length === 1 ? \"\" : \"s\"})${(r.suggestions || []).length ? \" · \" + r.suggestions.length + \" suggestion(s)\" : \"\"}</summary>\n      <div class=\"small\">Radio IDs belong to the radio network, not the ThinLine system. Pick a system (and optionally one talkgroup) and give its network a name. A talkgroup rule beats a system rule; anything unmapped is its own network. Map first: a change restarts learning for those channels.${ch.fromThinLine ? \"\" : \" (Only systems the Worker has heard are listed until the daily talkgroup check runs.)\"}</div>\n      ${(r.networks || []).map((n) => `<div class=\"row\" style=\"gap:8px;align-items:center\"><span style=\"flex:1\">${ruleText(n.rule)} → <b>${esc(n.network)}</b></span><button class=\"rbtn danger\" data-rmnet=\"${esc(n.rule)}\">Remove</button></div>`).join(\"\")}\n      <div class=\"row\" style=\"gap:8px;flex-wrap:wrap\">\n        <select id=\"n_sys\" style=\"flex:2;min-width:180px\"><option value=\"\">System…</option>${sysList.map((s) => `<option value=\"${esc(s.ref)}\">${esc((s.label || \"System\") + \" [\" + s.ref + \"]\")}</option>`).join(\"\")}</select>\n        <select id=\"n_tg\" style=\"flex:2;min-width:180px\" disabled><option value=\"\">Whole system</option></select>\n        <input id=\"n_net\" list=\"n_nets\" placeholder=\"Network, e.g. WVSIRN\" style=\"flex:1;min-width:140px\"><datalist id=\"n_nets\">${uniq((r.networks || []).map((n) => n.network)).map((n) => `<option value=\"${esc(n)}\">`).join(\"\")}</datalist>\n        <button class=\"btn\" id=\"n_add\">Add</button></div>\n      ${sugg}</details>\n    <div class=\"row\" style=\"gap:8px;flex-wrap:wrap\">\n      <input id=\"rq\" placeholder=\"Search\" value=\"${esc(rf.q)}\" style=\"flex:1;min-width:140px\">\n      ${sel(\"rnet\", \"Network\", rf.net, nets.map((n) => [n, n]))}\n      ${sel(\"rsys\", \"System\", rf.sys, systems.map((n) => [n, n]))}\n      ${sel(\"rtg\", \"Talkgroup\", rf.tg, [...tgOpts].sort((a, b) => String(a[1]).localeCompare(String(b[1]))))}\n      ${sel(\"rrole\", \"Role\", rf.role, [[\"dispatch\", \"Dispatch\"], [\"unit\", \"Unit\"], [\"unsure\", \"Not sure yet\"], [\"ignored\", \"Ignored\"], [\"owner\", \"Set by you\"]])}\n    </div>\n    <div class=\"small\">${rows.length} of ${all.length} radios${rows.length > shown.length ? \" (first 500 shown)\" : \"\"}. Tap a column to sort; tap an ID for what that radio said; hover a row for all its talkgroups and the numbers it says.\n      <button class=\"rbtn\" id=\"rexp\">Download labels (CSV)</button><button class=\"rbtn\" id=\"rexpall\">…with learned</button></div>\n    <div class=\"rtable\"><table><thead><tr>${COLS.map(([c, l]) => c ? `<th data-sort=\"${c}\">${l}${rf.sort === c ? (rf.dir > 0 ? \" ▲\" : \" ▼\") : \"\"}</th>` : \"<th></th>\").join(\"\")}</tr></thead>\n      <tbody>${shown.map(tr).join(\"\") || `<tr><td colspan=\"9\" class=\"empty\">${all.length ? \"No radios match.\" : \"No radios yet. They appear a few minutes after traffic with radio IDs comes in.\"}</td></tr>`}</tbody></table></div>`;\n  $(\"#rmap\").ontoggle = () => { state.rmapOpen = $(\"#rmap\").open; };\n  // Transcripts: tap a radio ID to open its recent lines under its row (from the Worker's own saved batches).\n  document.querySelectorAll(\"[data-lines]\").forEach((b) => (b.onclick = async () => {\n    const trEl = b.closest(\"tr\"), next = trEl.nextElementSibling;\n    if (next && next.classList.contains(\"rlines\")) { next.remove(); b.textContent = b.textContent.replace(\"▾\", \"▸\"); return; }\n    b.disabled = true;\n    try {\n      const d = await api(\"radios/lines?k=\" + encodeURIComponent(b.dataset.lines));\n      const row = document.createElement(\"tr\"); row.className = \"rlines\";\n      row.innerHTML = `<td colspan=\"9\" style=\"white-space:normal;background:var(--card2)\">${(d.lines || []).map((l) => `<div style=\"padding:4px 0\"><span class=\"small\">${esc(l.when)} · ${esc(l.channel)}${l.kind === \"alert\" ? \" · alert\" : \"\"}</span><br>${esc(l.text)}</div>`).join(\"\") || `<div class=\"small\">No saved lines from this radio in the last ${d.keep_days} days (only alerts and radio batches the Worker saved are kept; short lines are left out of batches).</div>`}</td>`;\n      trEl.after(row); b.textContent = b.textContent.replace(\"▸\", \"▾\");\n    } catch (e) { toast(e.message, 6000); }\n    b.disabled = false;\n  }));\n  const dl = async (learned) => {\n    try {\n      const r2 = await fetch(API + \"radios/export\" + (learned ? \"?learned=1\" : \"\"), { headers: { \"X-Scribe\": \"1\" } });\n      if (!r2.ok) throw new Error(\"export failed (HTTP \" + r2.status + \")\");\n      const a = document.createElement(\"a\"); a.href = URL.createObjectURL(await r2.blob()); a.download = learned ? \"radio-labels-all.csv\" : \"radio-labels.csv\"; a.click();\n    } catch (e) { toast(e.message, 6000); }\n  };\n  $(\"#rexp\").onclick = () => dl(false); $(\"#rexpall\").onclick = () => dl(true);\n  $(\"#rq\").onchange = () => { rf.q = $(\"#rq\").value.trim(); showRadios(); };\n  for (const [id, key] of [[\"rnet\", \"net\"], [\"rsys\", \"sys\"], [\"rtg\", \"tg\"], [\"rrole\", \"role\"]]) $(\"#\" + id).onchange = () => { rf[key] = $(\"#\" + id).value; showRadios(); };\n  document.querySelectorAll(\"th[data-sort]\").forEach((th) => (th.onclick = () => { const c = th.dataset.sort; rf.dir = rf.sort === c ? -rf.dir : ([\"heard\", \"last\"].includes(c) ? -1 : 1); rf.sort = c; showRadios(); }));\n  $(\"#n_sys\").onchange = () => {\n    const sr = $(\"#n_sys\").value, list = sr ? tgsOf(sr) : [];\n    $(\"#n_tg\").innerHTML = `<option value=\"\">Whole system</option>` + list.map((g) => `<option value=\"${esc(g.key)}\">${esc((g.label || \"Talkgroup\") + \" [\" + g.key.split(\"/\")[1] + \"]\")}</option>`).join(\"\");\n    $(\"#n_tg\").disabled = !sr;\n  };\n  const net = async (body) => { try { await api(\"radios/network\", body); toast(\"Saved\"); showRadios(); } catch (e) { toast(e.message, 6000); } };\n  $(\"#n_add\").onclick = () => { const rule = $(\"#n_tg\").value || $(\"#n_sys\").value; if (!rule) return toast(\"Pick a system first\"); net({ rule, network: $(\"#n_net\").value.trim() }); };\n  document.querySelectorAll(\"[data-rmnet]\").forEach((b) => (b.onclick = () => { if (confirm(\"Remove this rule? Those channels go back to their own network and start learning again.\")) net({ rule: b.dataset.rmnet, remove: true }); }));\n  document.querySelectorAll(\"[data-sugg]\").forEach((b) => (b.onclick = async () => {\n    const s = r.suggestions[Number(b.dataset.sugg)];\n    const named = [s.into, s.from].find((n) => !n.startsWith(\"sys:\")) || \"\";\n    const name = prompt(\"Network these talkgroups share (e.g. WVSIRN). Only the talkgroups listed are mapped; add a whole-system rule yourself if the whole system is on it:\", named);\n    if (!name) return;\n    try {\n      for (const g of [...s.talkgroups, ...(s.intoTalkgroups || [])]) if (!(r.networks || []).some((n) => n.rule === g.tg && n.network === name)) await api(\"radios/network\", { rule: g.tg, network: name });\n      toast(\"Mapped\"); showRadios();\n    } catch (e) { toast(e.message, 6000); }\n  }));\n  document.querySelectorAll(\"[data-a]\").forEach((b) => (b.onclick = async () => {\n    const body = { k: b.dataset.k, action: b.dataset.a };\n    if (body.action === \"rename\") { const l = prompt(\"Unit or role for this radio (e.g. Medic 5, Engine 8, Dispatch). Never a person's name:\", \"\"); if (!l) return; body.label = l; }\n    try { await api(\"radios/set\", body); toast(\"Saved\"); showRadios(); } catch (e) { toast(e.message, 6000); }\n  }));\n}\n\nasync function showPrayers(quiet, refresh, scan) {\n  const r = await api(\"prayers\" + (refresh ? \"?refresh=1\" : scan ? \"?scan=\" + scan : \"\"));\n  const sig = JSON.stringify(r); if (quiet && sig === state.prSig) return; state.prSig = sig;\n  setHeader(\"Prayer meter\", false, true);\n  const pct = (x) => (x.c ? Math.round((100 * x.p) / x.c) + \"% of comments\" : \"no comments yet\");\n  const stat = (label, x) => `<div class=\"box\" style=\"flex:1;align-items:center;gap:2px\"><div class=\"small\">${label}</div><div style=\"font-size:30px;font-weight:700\">🙏 ${x.p}</div><div class=\"small\">${pct(x)}</div></div>`;\n  $(\"#main\").innerHTML = `\n    <div class=\"row\">${stat(\"Today\", r.today)}${stat(\"7 days\", r.week)}</div>\n    ${stat(\"All time\", r.all)}\n    <h2>Most prayed for</h2>\n    ${(r.top || []).map((t, i) => `<div class=\"card\" style=\"cursor:default\"><div class=\"meta\"><span class=\"kicker\">#${i + 1} · ${esc(t.when)}</span><span class=\"title\">${esc(t.title)}</span><span class=\"small\">🙏 ${t.prayers} of ${t.comments} comments</span></div></div>`).join(\"\") || `<div class=\"empty\">No prayers counted yet.</div>`}\n    <h2>Prayers per post, by call type</h2>\n    ${(r.types || []).map((t) => `<div class=\"ver\">${esc(t.type)} · 🙏 ${(t.prayers / t.posts).toFixed(1)} per post · ${t.posts} post${t.posts === 1 ? \"\" : \"s\"}</div>`).join(\"\") || `<div class=\"small\">Nothing yet.</div>`}\n    <div class=\"small\">Last checked ${esc(r.last || \"never\")}. Counts only, no names or comment text are kept.</div>\n    <button class=\"btn\" id=\"prnow\">Check now</button>\n    <div class=\"box small\">${!r.scan ? \"All time counts posts from the last few days until you scan the Page's older posts.\"\n      : r.scan.running ? `Scanning older posts: ${r.scan.posts} so far${r.scan.oldest ? \", back to \" + esc(r.scan.oldest) : \"\"}. About 25 posts a minute; this page updates on its own.`\n      : `Scanned ${r.scan.posts} posts${r.scan.oldest ? \", back to \" + esc(r.scan.oldest) : \"\"}.`}\n      ${r.scan && r.scan.running ? `<button class=\"btn\" id=\"prscan\" data-a=\"stop\">Stop scanning</button>` : `<button class=\"btn\" id=\"prscan\" data-a=\"start\">${r.scan ? \"Scan again\" : \"Count all past posts\"}</button>`}</div>`;\n  $(\"#prscan\").onclick = async () => { const a = $(\"#prscan\").dataset.a; if (a === \"start\" && !confirm(\"Count prayers on every older post? It runs in the background, about 25 posts a minute.\")) return; try { await showPrayers(false, false, a); toast(a === \"start\" ? \"Scan started\" : \"Scan stopped\"); } catch (e) { toast(e.message, 6000); } };\n  $(\"#prnow\").onclick = async () => { $(\"#prnow\").disabled = true; try { await showPrayers(false, true); toast(\"Counted\"); } catch (e) { toast(e.message, 6000); $(\"#prnow\").disabled = false; } };\n}\n\nasync function showLogs(quiet) {\n  setHeader(\"Run logs\", false, true);\n  const r = await api(\"runlogs\");\n  const sig = JSON.stringify(r.runlogs || []); if (quiet && sig === state.logSig) return; state.logSig = sig;\n  $(\"#main\").innerHTML = `<div class=\"log\"><a href=\"/review/setup\">⚙️ Setup check</a>: what's connected, what the ThinLine key can hear, and talkgroup changes.</div>` + ((r.runlogs || []).map((l) => `<div class=\"log\">${esc(l.text)}</div>`).join(\"\") || `<div class=\"empty\">No run logs yet.</div>`);\n}\nroute();\n</script>\n</body>\n</html>\n";

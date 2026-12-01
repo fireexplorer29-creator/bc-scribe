@@ -8,7 +8,7 @@
 5. **Publish.** The Worker posts to the Facebook Page (Graph API), or through Publer with `PUBLISHER=publer` (docs/PUBLISHING.md), and edits live posts as updates arrive. Discord and Pushover get notices.
 
 ## Storage
-- **D1** (`DB`): alerts, context batches, incidents (tracking records), posts and their versions, run logs, corrections, storm tracker, prayer counts. Tables are created on first use; old alerts and batches are cleaned after `D1_KEEP_DAYS`.
+- **D1** (`DB`): alerts, context batches, incidents (tracking records), posts and their versions, run logs, corrections, storm tracker, prayer counts, learned radio IDs and the radio network map (the review page's Radios tab). Tables are created on first use; old alerts and batches are cleaned after `D1_KEEP_DAYS`.
 - **KV** (`SEEN`): poller cursors, wake timing, notice de-duplication.
 
 ## Safety
@@ -29,4 +29,5 @@ A profile is a `RULES.md` plus templates. The Worker and connector are the same 
 - Worker talkgroup check: once a day it saves ThinLine's talkgroup list and reports new, renamed and removed talkgroups (Discord log channel, `/status`, `/review/setup`, the `talkgroups` tool). `TALKGROUP_CHECK=off` turns it off.
 - `/review/setup` (Worker): one-page setup check behind the review sign-in, with a fix for every missing piece.
 - `tools/build_worker.py`: inlines `worker/review.html` into `worker.js`.
+- `tools/check_deploy.mjs`: pre-deploy check of a wrangler config (ids, bindings, cron, keep_vars, review page inlined); the build command of a GitHub auto-deploy.
 - `tools/import_symbols.py`: turns a saved railfan wiki symbol page into `local/symbols/<railroad>.csv` for the railroad profile.

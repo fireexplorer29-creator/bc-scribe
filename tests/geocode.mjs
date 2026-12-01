@@ -3,7 +3,7 @@
 import assert from "assert";
 import fs from "fs";
 let src = fs.readFileSync("../imageworker/src/index.js", "utf8");
-src = src.replace(/^import .*$/mg, "").replace(/^const FONTS.*$/m, "").replace("export default {", "const W = {") + "\nexport { expectedCounty, locate, normQuery, routeVariants, streetOnly };";
+src = src.replace(/^import .*$/mg, "").replace(/^const FONTS.*$/m, "").replace(/^const LOGO_B64.*$/m, "").replace("export default {", "const W = {") + "\nexport { expectedCounty, locate, normQuery, routeVariants, streetOnly };";
 fs.writeFileSync("geo_w.mjs", src);
 const { expectedCounty, locate, normQuery, routeVariants, streetOnly } = await import("./geo_w.mjs");
 

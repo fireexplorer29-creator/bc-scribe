@@ -40,6 +40,8 @@ assert.ok(at.auto_post_at - at.created_at >= 5 * 60000 - 10);
 // 3. caps: 2 per hour; the third due auto-post becomes a draft
 env = { ...base, AUTO_POST: "on", AUTO_POST_MAX_PER_HOUR: "2" };
 const ids = [c.id, (await mcp("post_create", { text: T("C"), auto_post_minutes: 5, image: { e: "🔥", l1: "FIRE", mode: "town", q: "Ashland, KY" } })).id, (await mcp("post_create", { text: T("D"), auto_post_minutes: 5 })).id];
+// Caps only: give every scheduled post a map point (the map requirement is tests/mapfill.mjs).
+sq.prepare("UPDATE posts SET image = json_set(COALESCE(image, '{\"l1\":\"FIRE\"}'), '$.lat', '38.4', '$.lon', '-82.6') WHERE state = 'scheduled'").run();
 sq.prepare("UPDATE posts SET auto_post_at = 0 WHERE state = 'scheduled'").run();
 await cron();
 const states = ids.map((id) => sq.prepare("SELECT state FROM posts WHERE id = ?").get(id).state);
