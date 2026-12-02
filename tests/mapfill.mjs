@@ -76,4 +76,19 @@ const a4 = await mcp("post_create", { text: cases[0][0] + foot, auto_post_minute
 sq.prepare("UPDATE posts SET auto_post_at = 0 WHERE id = ?").run(a4.id);
 await new Promise((res) => { const q = []; W.scheduled({}, { ...env, POLL: "off", IMAGE_SHAPE: "tall" }, { waitUntil: (x) => q.push(x) }); Promise.all(q).then(res); });
 assert.match(photoOf(), /shape=tall/); assert.ok(!photoOf().includes("map=off"));
+// IMAGE_MAP=none: text-only publish (feed, no photo), and a post with no map point is still held as a draft.
+const none = { ...env, POLL: "off", IMAGE_MAP: "none" };
+const a5 = await mcp("post_create", { text: cases[0][0] + foot, auto_post_minutes: 5 });
+found = false;
+const a6 = await mcp("post_create", { text: cases[0][0] + foot, auto_post_minutes: 5 });
+assert.match(a6.map_warning, /map point not found/);
+found = true;
+sq.prepare("UPDATE posts SET auto_post_at = 0 WHERE id IN (?, ?)").run(a5.id, a6.id);
+const nPhotos = fb.filter((x) => x.includes("/photos")).length, nFeed = fb.filter((x) => x.includes("/feed")).length;
+await new Promise((res) => { const q = []; W.scheduled({}, none, { waitUntil: (x) => q.push(x) }); Promise.all(q).then(res); });
+assert.equal(st(a5.id), "published"); assert.equal(st(a6.id), "draft");
+assert.equal(fb.filter((x) => x.includes("/photos")).length, nPhotos);
+assert.equal(fb.filter((x) => x.includes("/feed")).length, nFeed + 1);
+const lst = await (await W.fetch(new Request("https://x/review/api/list", { headers: { cookie: "scribe_review=rt", "X-Scribe": "1" } }), none, {})).json();
+assert.equal(lst.images, "none");
 console.log("mapfill ok");
