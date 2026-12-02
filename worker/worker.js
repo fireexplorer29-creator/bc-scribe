@@ -111,7 +111,7 @@
  *                       Read docs/PUBLISHING.md for the drawbacks first.
  *   IMAGE_BASE          Your image Worker's map URL, e.g. https://<name>.<account>.workers.dev/map.png
  *                       (images are off until IMAGE_BASE and IMAGE_KEY are set).
- *   IMAGE_MAP           "off" draws post images with no map: a 16:9 banner with the text and logo, a shape
+ *   IMAGE_MAP           "off" draws post images with no map: a 1.91:1 banner with the text and logo, the widest shape
  *                       Facebook's phone feed shows whole. Default on. The map point is still looked up and still required for auto-posts.
  *                       Takes effect for everything published (and every review-page preview) after the change.
  *   FB_LINK_COMMENT     "on" moves the post's last line, when it starts with 🎧 (the footer's link line), out of the
