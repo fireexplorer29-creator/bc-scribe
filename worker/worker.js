@@ -111,9 +111,16 @@
  *                       Read docs/PUBLISHING.md for the drawbacks first.
  *   IMAGE_BASE          Your image Worker's map URL, e.g. https://<name>.<account>.workers.dev/map.png
  *                       (images are off until IMAGE_BASE and IMAGE_KEY are set).
- *   IMAGE_MAP           "off" draws post images with no map: the image is cropped to the text band and logo
- *                       (a wide banner, 1080x320 layout). Default on. The map point is still looked up and still required for auto-posts.
+ *   IMAGE_MAP           "off" draws post images with no map: a 1.91:1 banner with the text and logo, the widest shape
+ *                       Facebook's phone feed shows whole. Default on. The map point is still looked up and still required for auto-posts.
  *                       Takes effect for everything published (and every review-page preview) after the change.
+ *   FB_LINK_COMMENT     "on" moves the post's last line, when it starts with 🎧 (the footer's link line), out of the
+ *                       Facebook post and into a Page comment posted right after it. Another value is the start of
+ *                       the line to move. Default off. FB_LINK_COMMENT_TEXT: the comment's text instead of that line.
+ *                       The stored text keeps the line; live edits keep each post the way it was published. Needs
+ *                       pages_manage_engagement on the Page token. A failed comment doesn't fail the publish. Facebook only (not Publer).
+ *   IMAGE_SHAPE         "tall" draws post images 4:5 portrait (1080x1350 layout, the shape phone feeds show largest);
+ *                       with IMAGE_MAP=off too, a square text card (lines on top, logo centred below). Default square.
  *   IMAGE_WORKER        (optional binding, not a variable) a Service binding to the image Worker; lookups then go straight to it.
  *   STALE_DRAFT_HOURS   Drafts untouched this long expire. Default 12.
  *   --- Safety limits (enforced by the Worker, whatever the agent does) ---
@@ -2394,6 +2401,7 @@ async function imageUrl(env, img) {
   const u = new URL(String(env.IMAGE_BASE));
   for (const [k, v] of Object.entries(img)) u.searchParams.set(k, v);
   if (String(env.IMAGE_MAP || "").trim().toLowerCase() === "off") u.searchParams.set("map", "off");
+  if (String(env.IMAGE_SHAPE || "").trim().toLowerCase() === "tall") u.searchParams.set("shape", "tall");
   u.searchParams.set("sig", await imageSig(env.IMAGE_KEY, u.searchParams));
   return u.toString();
 }
@@ -2488,18 +2496,52 @@ async function fbCall(env, path, params, method = "POST") {
   }
   return data;
 }
+// FB_LINK_COMMENT: move the post's last line (the footer's promo/link line) out of the Facebook post and into a
+// Page comment posted right after it. The stored post text keeps the line, so the footer rules, live-edit checks
+// and the review page are unchanged; only what Facebook shows differs. "on" moves a last line starting with 🎧;
+// any other value is the start of the line to move. FB_LINK_COMMENT_TEXT replaces the comment's text.
+function linkCommentSplit(env, text) {
+  const v = String(env.FB_LINK_COMMENT || "").trim();
+  const t = String(text || "");
+  if (!v || v.toLowerCase() === "off") return null;
+  const prefix = v.toLowerCase() === "on" ? "🎧" : v;
+  const lines = t.replace(/\s+$/, "").split("\n");
+  const last = lines[lines.length - 1].trim();
+  if (lines.length < 2 || !last.startsWith(prefix)) return null;
+  const body = dropLastLine(t);
+  const comment = String(env.FB_LINK_COMMENT_TEXT || "").trim() || last;
+  return { body, comment };
+}
+function dropLastLine(text) { return String(text).replace(/\s+$/, "").split("\n").slice(0, -1).join("\n").replace(/\s+$/, ""); }
+// True when Facebook shows this stored text without its last line (published with FB_LINK_COMMENT). Live edits
+// keep such a post that way, so flipping FB_LINK_COMMENT later doesn't break updates to older posts.
+function linkWasMoved(text, liveText) {
+  return String(text).trim().includes("\n") && String(liveText || "").trim() !== "" && String(liveText).trim() === dropLastLine(text).trim();
+}
 async function fbPublish(env, text, img) {
+  const split = linkCommentSplit(env, text);
+  const message = split ? split.body : text;
+  let fb_id = null;
   const photo = await imageUrl(env, img);
   if (photo) {
     try {
-      const r = await fbCall(env, `${env.FB_PAGE_ID}/photos`, { url: photo, message: text, published: "true" });
-      return { fb_id: r.post_id || r.id };
+      const r = await fbCall(env, `${env.FB_PAGE_ID}/photos`, { url: photo, message, published: "true" });
+      fb_id = r.post_id || r.id;
     } catch (e) {
       console.warn("facebook: photo post failed, posting text only", String(e)); // HARD RULE 2: retry without the image
     }
   }
-  const r = await fbCall(env, `${env.FB_PAGE_ID}/feed`, { message: text });
-  return { fb_id: r.id };
+  if (!fb_id) fb_id = (await fbCall(env, `${env.FB_PAGE_ID}/feed`, { message })).id;
+  if (split) {
+    // A failed comment never fails the publish: the post is already live.
+    try { await fbCall(env, `${fb_id}/comments`, { message: split.comment }); }
+    catch (e) {
+      console.warn("facebook: link comment failed", String(e));
+      const hook = env.DISCORD_WEBHOOK_POSTS || env.DISCORD_WEBHOOK_URL;
+      if (hook) await sendDiscord(env, "⚠️ Link comment failed", `The post published, but its link comment didn't: ${String(e.message || e).slice(0, 300)}`, 0xe67e22, hook).catch(() => {});
+    }
+  }
+  return { fb_id };
 }
 async function fbPermalink(env, fbId) {
   try { const r = await fbCall(env, fbId, { fields: "permalink_url" }, "GET"); return r.permalink_url || null; } catch { return null; }
@@ -2667,12 +2709,17 @@ async function updateLivePost(env, cur, by, newText, note) {
   }
   if (!fbReady(env)) throw new Error("Facebook is not connected");
   const live = await fbReadText(env, cur.fb_id);
-  if (live.trim() && live.trim() !== String(cur.text).trim()) {
+  // Published with FB_LINK_COMMENT: Facebook shows the text without its last line; keep it that way.
+  let linkMoved = linkWasMoved(cur.text, live);
+  if (live.trim() && live.trim() !== String(cur.text).trim() && !linkMoved) {
     // Edited on Facebook since we last wrote it: take that as an owner edit and refuse a stale update.
-    await changePost(env, cur.id, "owner", null, { text: live }, "edited on Facebook");
+    // If the stored last line (a link line moved to a comment) isn't on Facebook, keep it in the stored text.
+    const lastLine = String(cur.text).trim().split("\n").pop().trim();
+    linkMoved = String(cur.text).trim().includes("\n") && !live.split("\n").some((x) => x.trim() === lastLine);
+    await changePost(env, cur.id, "owner", null, { text: linkMoved ? live.replace(/\s+$/, "") + "\n" + lastLine : live }, "edited on Facebook");
     if (by !== "owner") throw new Error(`post ${cur.id} was edited on Facebook by the owner. Read it again with post_list and apply your change to the current text.`);
   }
-  await fbEdit(env, cur.fb_id, newText);
+  await fbEdit(env, cur.fb_id, linkMoved ? dropLastLine(newText) : newText);
   return await changePost(env, cur.id, by, null, { text: newText }, note);
 }
 

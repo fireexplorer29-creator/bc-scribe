@@ -113,7 +113,7 @@ The review page (`/review`) is where you read, edit and publish drafts. It must 
 
 Prefer Publer over a Meta app? See [PUBLISHING.md](PUBLISHING.md) for the trade-offs (daily post caps, rate limits) and setup, then skip this step.
 
-Create a Meta app, get a never-expiring Page access token with `pages_manage_posts`, `pages_read_engagement` (plus `pages_read_user_content` only if you turn on the optional, just-for-fun prayer tracker with `PRAYERS=on`), and save `FB_PAGE_ID` and `FB_PAGE_TOKEN` as Worker secrets. `/privacy` is the privacy page Meta asks for (`PRIVACY_NAME`, `PRIVACY_EMAIL`).
+Create a Meta app, get a never-expiring Page access token with `pages_manage_posts`, `pages_read_engagement` (plus `pages_read_user_content` only if you turn on the optional, just-for-fun prayer tracker with `PRAYERS=on`) (plus `pages_manage_engagement` only if you set `FB_LINK_COMMENT=on`, which moves the footer's 🎧 link line into a comment under each post), and save `FB_PAGE_ID` and `FB_PAGE_TOKEN` as Worker secrets. `/privacy` is the privacy page Meta asks for (`PRIVACY_NAME`, `PRIVACY_EMAIL`).
 
 ## 5. Map images (optional)
 ```powershell
@@ -122,7 +122,7 @@ npm install
 npx wrangler deploy --name <your-image-worker>
 npx wrangler secret put IMAGE_KEY
 ```
-Set the same `IMAGE_KEY` on the main Worker and `IMAGE_BASE` = `https://<your-image-worker>.<account>.workers.dev/map.png`. Image URLs are signed with it (the key itself is never sent); once both Workers are deployed, set `IMAGE_REQUIRE_SIG=on` on the image Worker. To post images without the map (cropped to the text band and logo), set `IMAGE_MAP=off` on the main Worker; delete it to bring the map back.
+Set the same `IMAGE_KEY` on the main Worker and `IMAGE_BASE` = `https://<your-image-worker>.<account>.workers.dev/map.png`. Image URLs are signed with it (the key itself is never sent); once both Workers are deployed, set `IMAGE_REQUIRE_SIG=on` on the image Worker. To post images without the map (a 1.91:1 banner with the text and logo), set `IMAGE_MAP=off` on the main Worker; delete it to bring the map back. `IMAGE_SHAPE=tall` makes images 4:5 portrait (the size phone feeds show largest); with the map off too, a square text card.
 
 ## 6. The scheduled task (Claude)
 1. In claude.ai, add a custom connector with the URL `https://<your-worker>.<account>.workers.dev/mcp/<MCP_SECRET>` (claude.ai's connector form does not send custom headers to the server, so the secret goes in the URL there; on other platforms that do send headers, `/mcp` with `Authorization: Bearer <MCP_SECRET>` keeps it out of URLs and logs). Keep Headers and Authentication empty when the secret is in the URL: an `Authorization` header is checked first.
