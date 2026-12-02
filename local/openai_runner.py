@@ -349,6 +349,9 @@ def as_dict(item: Any) -> dict[str, Any]:
 
 
 def main() -> int:
+    if os.getenv("AI_PROCESSING_ENABLED", "").lower() != "true":
+        print("Paid processing disabled; set AI_PROCESSING_ENABLED=true after validation.")
+        return 0
     budget_enabled = os.getenv("AI_BUDGET_ENABLED", "").strip().lower() != "false"
     required_env = ["OPENAI_API_KEY", "TLR_MCP_SECRET", "TLR_MCP_URL"]
     if budget_enabled:
@@ -369,9 +372,6 @@ def main() -> int:
         print(f"Preflight failed; no OpenAI request made: {type(exc).__name__}")
         return 4
 
-    if os.getenv("AI_PROCESSING_ENABLED", "").lower() != "true":
-        print("Paid processing disabled; set AI_PROCESSING_ENABLED=true after validation.")
-        return 0
 
     try:
         repository_context = read_required_files()
@@ -473,6 +473,9 @@ Repository instructions and local references for this run:
             total_output += response.usage.output_tokens
             total_cost += pricing.actual(response.usage) if pricing else 0
             print(f"Completed request {request_count}; estimated cost: " + (f"${total_cost / 1000000:.6f}" if pricing else "not tracked"))
+            if response.status != "completed":
+                print("Stopped: incomplete API response.")
+                return 3
             output_items = [as_dict(item) for item in response.output]
             history.extend(output_items)
 
@@ -558,15 +561,17 @@ Repository instructions and local references for this run:
               f"input_tokens={total_input}; output_tokens={total_output}; "
               f"cost_usd={total_cost / 1000000:.6f}; tools={tool_count}" if pricing else
               f"Unbudgeted cycle: requests={request_count}; input_tokens={total_input}; output_tokens={total_output}; tools={tool_count}")
-        print("Unsettled reservations, if any, remain charged against the daily allowance.")
+        if budget_enabled:
+            print("Unsettled reservations, if any, remain charged against the daily allowance.")
         try:
-            if budget is None:
-                raise ValueError("Budget disabled")
-            status = budget.status()
-            print(f"Daily ledger: used_usd={status['used_micros'] / 1000000:.6f}; "
-                  f"remaining_usd={status['remaining_micros'] / 1000000:.6f}")
-            if status.get("warning"):
-                print("WARNING: daily budget warning threshold reached.")
+            status = budget.status() if budget else None
+            if status is None:
+                print("Daily budget disabled.")
+            else:
+                print(f"Daily ledger: used_usd={status['used_micros'] / 1000000:.6f}; remaining_usd={status['remaining_micros'] / 1000000:.6f}")
+                if status.get("warning"):
+                    print("WARNING: daily budget warning threshold reached.")
+
         except Exception:
             print("Daily ledger status unavailable.")
 
