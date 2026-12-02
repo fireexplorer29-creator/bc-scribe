@@ -44,8 +44,8 @@ await call("tools/call", { name: "get_work", arguments: {} });
 sq.prepare("UPDATE items SET status = 'new'").run();
 kv.set("run:kind", "main"); kv.set("run:started", String(now - 30000));
 await call("tools/call", { name: "runlog_write", arguments: { run: "main", text: "Did things." } });
-const urgentWaiting = sq.prepare("SELECT MAX(urgent) AS u FROM items WHERE status = 'new'").get().u;
-if (!urgentWaiting) assert.equal(fires, 2, "chain does not start a run mid-slot");
+now += 6 * 60000; await flush(); // past the urgent gap, still mid-slot
+assert.equal(fires, 2, "chain does not start a run mid-slot, even with an urgent item waiting");
 now = Math.floor(now / slot) * slot + slot + 10000; await flush();
 assert.ok(fires >= 3, "leftover work runs at the next slot");
 

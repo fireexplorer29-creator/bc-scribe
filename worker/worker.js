@@ -58,8 +58,9 @@
  *                       minutes (15 = :00/:15/:30/:45; use a divisor of 60, or 60), once per slot, only when
  *                       work is waiting. Busy periods no longer chain runs back to back: leftover work waits
  *                       for the next slot. Unset or 0 = the usual event-driven wakes. Minimum 5.
- *   WAKE_FIXED_URGENT_MINUTES  With WAKE_FIXED_MINUTES, urgent alerts/traffic (structure fire, entrapment,
- *                       shooting... see URGENT_ALERT) and light-run escalations still wake within this long.
+ *   WAKE_FIXED_URGENT_MINUTES  With WAKE_FIXED_MINUTES, urgent alerts (structure fire, entrapment, shooting...
+ *                       see URGENT_ALERT), strong radio lines (URGENT_CONTEXT: shots fired, working fire...) and
+ *                       light-run escalations still wake within this long. Plain keyword traffic waits for the slot.
  *                       Default 3; 0 = they wait for the slot too.
  *   ALERT_URGENT_FIRE_MINUTES  Alerts with an urgent word (structure fire, entrapment, water rescue,
  *                       shooting... see URGENT_ALERT) wake Claude within this long instead. Default 3.
@@ -450,7 +451,10 @@ async function pollTranscripts(env, ctx) {
     // Routine radio traffic with no ongoing incident can go to the LIGHT task (if configured).
     const light = !lastBundleUrgent && !t.active;
     await requestWake(env, lastBundleUrgent ? "urgent context radio traffic (incident keyword)" : "new context radio traffic",
-      lastBundleUrgent ? Math.min(gap, Number(env.CONTEXT_URGENT_FIRE_MINUTES ?? 2)) : gap, light, !!lastBundleUrgent);
+      lastBundleUrgent ? Math.min(gap, Number(env.CONTEXT_URGENT_FIRE_MINUTES ?? 2)) : gap, light,
+      // FIXED-TIME RUNS: only strong words (URGENT_CONTEXT) skip the slot; a plain keyword (crash, fire...)
+      // or follow-up line is on almost every busy minute and would turn the slots back into constant runs.
+      fixedEvery(env) ? lastBundleStrong : !!lastBundleUrgent);
   }
 
   if (saved) console.log(`poll: ${saved} missed alert(s) saved`);
@@ -459,6 +463,7 @@ async function pollTranscripts(env, ctx) {
 }
 
 let lastBundleUrgent = false;
+let lastBundleStrong = false; // the bundle has an URGENT_CONTEXT line (shots fired, working fire, entrapment...), not just a keyword
 // URGENT ALERTS: alerts with one of these words wake Claude within ALERT_URGENT_FIRE_MINUTES (default 3)
 // instead of waiting for WAKE_EVERY_MINUTES, so a structure fire or entrapment is never held back by a
 // slow routine schedule. ALERT_URGENT=off disables; ALERT_URGENT_WORDS (regex) replaces the list.
@@ -910,6 +915,7 @@ async function collectContext(env, results, keywords) {
   // poller doesn't turn into alerts (law, tac, fireground) is bundled right away instead of waiting
   // for the next CONTEXT_EVERY_MINUTES tick, and wakes Claude within CONTEXT_URGENT_FIRE_MINUTES.
   lastBundleUrgent = false;
+  lastBundleStrong = false;
   const followUp = await followUpCheck(env);
   let urgentNow = false;
   if (String(env.CONTEXT_URGENT || "on").toLowerCase() !== "off") {
@@ -918,10 +924,11 @@ async function collectContext(env, results, keywords) {
       const tg = String(r.talkgroupLabel || r.talkgroupName || "").toLowerCase();
       if (ctxTalkgroups.length && !ctxTalkgroups.includes(tg)) continue;
       if (junkReason(String(r.transcript || "").trim())) continue;
-      if (!(findKeyword(String(r.transcript || "").toLowerCase(), keywords) || urgentContextRe(env).test(String(r.transcript || "")) || followUp(r))) continue;
+      const strong = urgentContextRe(env).test(String(r.transcript || ""));
+      if (!(strong || findKeyword(String(r.transcript || "").toLowerCase(), keywords) || followUp(r))) continue;
       if (await alreadySeen(env, r.callId)) continue; // already an alert: it will not be in the bundle
       urgentNow = true;
-      break;
+      if (strong) { lastBundleStrong = true; break; }
     }
   }
   if (!urgentNow && Math.floor(Date.now() / 60000) % every !== 0) return 0;
@@ -2247,11 +2254,11 @@ async function mcpTool(name, a, env) {
         await env.SEEN.put("run:done", String(now), { expirationTtl: 86400 });
         // SHORT RUNS: work still waiting (the run hit RUN_MAX_ITEMS, or traffic came in while it ran)
         // starts the next full run right away instead of waiting for the usual wake gap.
-        // FIXED-TIME RUNS: it waits for the next slot instead (urgent items still follow WAKE_FIXED_URGENT_MINUTES).
-        const waiting = await db.prepare("SELECT COUNT(*) AS n, MAX(COALESCE(urgent, 0)) AS u FROM items WHERE status = 'new'").first();
+        // FIXED-TIME RUNS: it waits for the next slot instead (an urgent item already woke Claude when it arrived).
+        const waiting = await db.prepare("SELECT COUNT(*) AS n FROM items WHERE status = 'new'").first();
         if (waiting && Number(waiting.n) > 0 && !/ESCALATE:/.test(body)) {
           const fixed = fixedEvery(env);
-          await env.SEEN.put("wake:pending", JSON.stringify({ reason: `${waiting.n} item(s) waiting after the last run`, gapMin: fixed ? (Number(waiting.u) ? 0 : fixed) : 0, light: false, urgent: !!(fixed && Number(waiting.u)) }));
+          await env.SEEN.put("wake:pending", JSON.stringify({ reason: `${waiting.n} item(s) waiting after the last run`, gapMin: fixed || 0, light: false }));
           await flushPendingWake(env).catch((e) => console.log("wake: next run not started yet", String(e)));
         }
       }
