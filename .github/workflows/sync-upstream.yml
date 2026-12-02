@@ -43,7 +43,7 @@ jobs:
             exit 0
           fi
           git merge upstream/main --no-edit --no-ff
-          git diff --exit-code "$before" HEAD -- local/ imageworker/logo.png imageworker/test/render-brazoria.mjs imageworker/.gitignore .github/workflows/tlr-scribe.yml .github/workflows/sync-upstream.yml
+          git diff --exit-code "$before" HEAD -- local/ imageworker/logo.png imageworker/test/render-brazoria.mjs imageworker/.gitignore imageworker/package.json imageworker/package-lock.json .github/workflows/validate.yml .github/workflows/tlr-scribe.yml .github/workflows/sync-upstream.yml
           git check-ignore -q --no-index local/wrangler.toml
           echo "changed=true" >> "$GITHUB_OUTPUT"
 
@@ -63,6 +63,7 @@ jobs:
         working-directory: imageworker
         run: |
           npm ci
+          npm audit --audit-level=high
           npm test
           node test/render-brazoria.mjs
 
