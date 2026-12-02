@@ -119,6 +119,8 @@
  *                       the line to move. Default off. FB_LINK_COMMENT_TEXT: the comment's text instead of that line.
  *                       The stored text keeps the line; live edits keep each post the way it was published. Needs
  *                       pages_manage_engagement on the Page token. A failed comment doesn't fail the publish. Facebook only (not Publer).
+ *   IMAGE_SHAPE         "tall" draws post images 4:5 portrait (1080x1350 layout, the shape phone feeds show largest);
+ *                       with IMAGE_MAP=off too, a square text card (lines on top, logo centred below). Default square.
  *   IMAGE_WORKER        (optional binding, not a variable) a Service binding to the image Worker; lookups then go straight to it.
  *   STALE_DRAFT_HOURS   Drafts untouched this long expire. Default 12.
  *   --- Safety limits (enforced by the Worker, whatever the agent does) ---
@@ -2399,6 +2401,7 @@ async function imageUrl(env, img) {
   const u = new URL(String(env.IMAGE_BASE));
   for (const [k, v] of Object.entries(img)) u.searchParams.set(k, v);
   if (String(env.IMAGE_MAP || "").trim().toLowerCase() === "off") u.searchParams.set("map", "off");
+  if (String(env.IMAGE_SHAPE || "").trim().toLowerCase() === "tall") u.searchParams.set("shape", "tall");
   u.searchParams.set("sig", await imageSig(env.IMAGE_KEY, u.searchParams));
   return u.toString();
 }

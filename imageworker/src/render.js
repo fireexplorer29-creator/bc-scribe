@@ -4,8 +4,14 @@
 export const WIDTH = 1080;
 export const MAP_HEIGHT = 760;
 export const HEIGHT = 1080;
+const MAP_HEIGHT_SQ = MAP_HEIGHT, HEIGHT_SQ = HEIGHT;
 // Logo box (bottom-right of the band): 300 of the band's 320 units, about 570 px in the 2048 px output.
 export const LOGO_BOX = 300;
+// Tall (shape=tall): 4:5 portrait, the shape a phone feed shows largest. The map gets the extra height.
+export const TALL_HEIGHT = 1350;
+export const TALL_MAP_HEIGHT = TALL_HEIGHT - (HEIGHT - MAP_HEIGHT);
+// Tall with no map: a square card, the lines full width on top and a large logo centred below them.
+export const CARD_LOGO = 470;
 
 // Accent colour by the post's call emoji (MAP-IMAGES.md).
 export const ACCENTS = {
@@ -36,9 +42,12 @@ function fitSize(text, base, min, maxWidth, avgEm) {
 // mapPngBase64: the map image as base64 (or null for a plain background).
 // noMap: the text-only image (map=off): the image is cropped to the text band and logo (1080x320 units),
 // with no map area at all.
-export function buildSvg({ line1, line2, line3, accent, mapPngBase64, logoPngBase64, noMap = false }) {
+// tall: 4:5 portrait (see TALL_HEIGHT); with noMap too, the square stacked card.
+export function buildSvg({ line1, line2, line3, accent, mapPngBase64, logoPngBase64, noMap = false, tall = false }) {
   const a = "#" + String(accent || ACCENTS["⚠️"]).replace(/^#/, "");
   const l1 = String(line1 || "").toUpperCase();
+  if (tall && noMap) return buildCard({ l1, line2, line3, a, logoPngBase64 });
+  const HEIGHT = tall ? TALL_HEIGHT : HEIGHT_SQ, MAP_HEIGHT = tall ? TALL_MAP_HEIGHT : MAP_HEIGHT_SQ;
   // With a logo, it fills the bottom-right corner of the band (LOGO_BOX units square) and the text keeps clear
   // of it: the lines get the width left of the logo and shrink further than usual to fit.
   const textW = logoPngBase64 ? WIDTH - 60 - LOGO_BOX - 24 - 30 : WIDTH - 120;
@@ -77,11 +86,37 @@ export function buildSvg({ line1, line2, line3, accent, mapPngBase64, logoPngBas
 </svg>`;
 }
 
+// The square text card (tall + no map): accent stripe, the three lines full width and larger, the logo centred below.
+function buildCard({ l1, line2, line3, a, logoPngBase64 }) {
+  const H = WIDTH, textW = WIDTH - 120;
+  const s1 = fitSize(l1, 128, 64, textW, 0.5);
+  const s2 = fitSize(line2, 60, 34, textW, 0.55);
+  const s3 = fitSize(line3, 50, 30, textW, 0.52);
+  const has2 = String(line2 || "").trim() !== "";
+  const logoH = logoPngBase64 ? CARD_LOGO : 0;
+  const blockH = s1 + (has2 ? 28 + s2 + 24 : 32) + s3;
+  // Text and logo together are centred in the space under the stripe.
+  const gap = logoH ? 48 : 0;
+  const top = 12 + Math.max(40, Math.round((H - 12 - blockH - gap - logoH) / 2));
+  const y1 = top + s1, y2 = y1 + 28 + s2, y3 = has2 ? y2 + 24 + s3 : y1 + 32 + s3;
+  const logo = logoPngBase64
+    ? `<image href="data:image/png;base64,${logoPngBase64}" x="${(WIDTH - CARD_LOGO) / 2}" y="${y3 + gap}" width="${CARD_LOGO}" height="${CARD_LOGO}" preserveAspectRatio="xMidYMid meet"/>`
+    : "";
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${H}" viewBox="0 0 ${WIDTH} ${H}">
+  <rect width="${WIDTH}" height="${H}" fill="#0f1114"/>
+  <rect x="0" y="0" width="${WIDTH}" height="12" fill="${a}"/>
+  <text x="${WIDTH / 2}" y="${y1}" text-anchor="middle" font-family="Oswald" font-weight="700" font-size="${s1}" fill="#ffffff">${esc(l1)}</text>
+  ${has2 ? `<text x="${WIDTH / 2}" y="${y2}" text-anchor="middle" font-family="Inter" font-weight="600" font-size="${s2}" fill="${a}">${esc(line2)}</text>` : ""}
+  <text x="${WIDTH / 2}" y="${y3}" text-anchor="middle" font-family="Inter" font-weight="400" font-size="${s3}" fill="#c9ced6">${esc(line3)}</text>
+  ${logo}
+</svg>`;
+}
+
 // Mapbox Static Images URL for the incident (@2x: same framing, twice the pixels, sharper labels), following the 📍 privacy levels:
 // pin = exact address / intersection / mile marker; block = residential block (a soft circle, no pin);
 // road = road only or an interstate exit; mile = interstate mile marker (lat/lon from the road file);
 // town = town map; county = county map.
-export function mapboxStaticUrl({ lon, lat, mode, accent, token, zoom: zoomOverride, style = "mapbox/dark-v11" }) {
+export function mapboxStaticUrl({ lon, lat, mode, accent, token, zoom: zoomOverride, style = "mapbox/dark-v11", height = MAP_HEIGHT }) {
   // Default zoom per privacy level; &z= on the request overrides it (0-20).
   const zoom = Number.isFinite(zoomOverride) ? Math.max(0, Math.min(20, zoomOverride)) : ({ pin: 18, block: 16, road: 15.5, mile: 14.5, town: 13, county: 10 }[mode] ?? 14);
   const a = String(accent || ACCENTS["⚠️"]).replace(/^#/, "");
@@ -102,7 +137,7 @@ export function mapboxStaticUrl({ lon, lat, mode, accent, token, zoom: zoomOverr
     const gj = { type: "Feature", properties: { fill: "#" + a, "fill-opacity": 0.3, stroke: "#" + a, "stroke-width": 4, "stroke-opacity": 0.9 }, geometry: { type: "Polygon", coordinates: [pts] } };
     overlay = `geojson(${encodeURIComponent(JSON.stringify(gj))})/`;
   }
-  return `https://api.mapbox.com/styles/v1/${style}/static/${overlay}${lon.toFixed(5)},${lat.toFixed(5)},${zoom},0/${WIDTH}x${MAP_HEIGHT}@2x?access_token=${encodeURIComponent(token)}`;
+  return `https://api.mapbox.com/styles/v1/${style}/static/${overlay}${lon.toFixed(5)},${lat.toFixed(5)},${zoom},0/${WIDTH}x${height}@2x?access_token=${encodeURIComponent(token)}`;
 }
 
 export function toBase64(buf) {

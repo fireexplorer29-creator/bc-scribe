@@ -24,5 +24,6 @@ fs.writeFileSync(dir + "test/out-logo.png", new Resvg(svgL, { font: { fontBuffer
 // Text-only image (map=off): cropped to the band and logo.
 const svgN = buildSvg({ line1: "Structure Fire", line2: "Working fire", line3: "Ashland, Boyd Co, KY", accent: accentFor("🔥"), mapPngBase64: null, logoPngBase64: Buffer.from(logoPng).toString("base64"), noMap: true });
 fs.writeFileSync(dir + "test/out-nomap.png", new Resvg(svgN, { font: { fontBuffers: fonts, loadSystemFonts: false, defaultFontFamily: "Inter" } }).render().asPng());
+for (const [n, noMap] of [["tall", false], ["card", true]]) fs.writeFileSync(dir + `test/out-${n}.png`, new Resvg(buildSvg({ line1: "Vehicle Crash", line2: "Injuries reported", line3: "Huntington, Cabell Co, WV", accent: accentFor("🚗"), mapPngBase64: null, logoPngBase64: Buffer.from(logoPng).toString("base64"), noMap, tall: true }), { font: { fontBuffers: fonts, loadSystemFonts: false, defaultFontFamily: "Inter" } }).render().asPng());
 console.log(mapboxStaticUrl({ lon: -82.64, lat: 38.48, mode: "block", accent: accentFor("🚗"), token: "pk.TEST" }).slice(0, 160));
 console.log("ok");

@@ -4,6 +4,8 @@
 //              (or &lat=..&lon=.. instead of q); optional &z=17 to set the zoom
 //              &map=off draws only the text band and logo (a 1080x320 image, no map) (no geocoding, no Mapbox call); the main Worker
 //              adds it to every image while its IMAGE_MAP variable is "off".
+//              &shape=tall: 4:5 portrait (1080x1350 layout; with map=off, a square text card); the main Worker adds
+//              it while its IMAGE_SHAPE variable is "tall".
 // Returns a 1080x1080 PNG: dark Mapbox map with the incident marked per the 📍 privacy level,
 // and a three-line text band in the incident's accent colour. Results are cached for 7 days.
 //
@@ -18,7 +20,7 @@ import interReg from "../fonts/Inter_400Regular.ttf";
 // Your logo, drawn in the bottom-right of the text band: replace logo.png with a PNG (transparent background,
 // square, about 600x600 px). The 1x1 placeholder in the repo means no logo.
 import logoPng from "../logo.png";
-import { buildSvg, mapboxStaticUrl, accentFor, toBase64 } from "./render.js";
+import { buildSvg, mapboxStaticUrl, accentFor, toBase64, MAP_HEIGHT, TALL_MAP_HEIGHT } from "./render.js";
 
 let wasmReady = null;
 const LOGO_B64 = logoPng && logoPng.byteLength > 200 ? toBase64(logoPng) : null;
@@ -280,6 +282,7 @@ export default {
     let lon = parseFloat(p.get("lon")), lat = parseFloat(p.get("lat"));
     let found = "";
     const noMap = String(p.get("map") || "").toLowerCase() === "off";
+    const tall = String(p.get("shape") || "").toLowerCase() === "tall";
     try {
       if (!noMap && !(isFinite(lon) && isFinite(lat))) {
         const q = (p.get("q") || p.get("l3") || "").trim();
@@ -299,11 +302,11 @@ export default {
       }
       let mapB64 = null;
       if (!noMap) {
-        const mapRes = await fetch(mapboxStaticUrl({ lon, lat, mode, accent, token: env.MAPBOX_TOKEN, zoom: p.has("z") ? parseFloat(p.get("z")) : undefined }), { signal: AbortSignal.timeout(20000) });
+        const mapRes = await fetch(mapboxStaticUrl({ lon, lat, mode, accent, token: env.MAPBOX_TOKEN, zoom: p.has("z") ? parseFloat(p.get("z")) : undefined, height: tall ? TALL_MAP_HEIGHT : MAP_HEIGHT }), { signal: AbortSignal.timeout(20000) });
         if (!mapRes.ok) return new Response(`map ${mapRes.status}\n`, { status: 502 });
         mapB64 = toBase64(await mapRes.arrayBuffer());
       }
-      const svg = buildSvg({ line1: p.get("l1"), line2: p.get("l2"), line3: p.get("l3"), accent, mapPngBase64: mapB64, logoPngBase64: LOGO_B64, noMap });
+      const svg = buildSvg({ line1: p.get("l1"), line2: p.get("l2"), line3: p.get("l3"), accent, mapPngBase64: mapB64, logoPngBase64: LOGO_B64, noMap, tall });
       if (!wasmReady) wasmReady = initWasm(resvgWasm);
       await wasmReady;
       const png = new Resvg(svg, {

@@ -71,5 +71,9 @@ const a3 = await mcp("post_create", { text: cases[0][0] + foot, auto_post_minute
 sq.prepare("UPDATE posts SET auto_post_at = 0 WHERE id = ?").run(a3.id);
 await new Promise((res) => { const q = []; W.scheduled({}, { ...env, POLL: "off", IMAGE_MAP: "off" }, { waitUntil: (x) => q.push(x) }); Promise.all(q).then(res); });
 assert.equal(st(a3.id), "published");
-assert.match(photoOf(), /map=off/);
+assert.match(photoOf(), /map=off/); assert.ok(!photoOf().includes("shape="));
+const a4 = await mcp("post_create", { text: cases[0][0] + foot, auto_post_minutes: 5 });
+sq.prepare("UPDATE posts SET auto_post_at = 0 WHERE id = ?").run(a4.id);
+await new Promise((res) => { const q = []; W.scheduled({}, { ...env, POLL: "off", IMAGE_SHAPE: "tall" }, { waitUntil: (x) => q.push(x) }); Promise.all(q).then(res); });
+assert.match(photoOf(), /shape=tall/); assert.ok(!photoOf().includes("map=off"));
 console.log("mapfill ok");
