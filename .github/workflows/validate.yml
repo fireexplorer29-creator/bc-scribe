@@ -15,6 +15,10 @@ jobs:
         with:
           node-version: "22"
           package-manager-cache: false
+      - name: Budget ledger regression tests
+        run: python3 local/test_ai_budget.py -v
+      - name: Budget endpoint regression tests
+        run: node --test local/test-ai-budget.mjs
       - name: Worker smoke tests
         run: node tests/run-all.mjs
       - name: Image rendering tests
