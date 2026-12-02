@@ -6,11 +6,10 @@ PAGE
 - PROFILE: public-safety
 - PAGE_NAME: Radio.bc-scanner.org
 - REGION_NAME: Brazoria County   (used in storm roundup headers)
-- SITE_ADDRESS: radio.bc-scanner.org   (written exactly like this in posts: never with https://, http:// or www.)
+- SITE_ADDRESS: https://radio.bc-scanner.org   (written exactly like this in posts)
 - FOOTER (two lines, copied character for character at the end of every post):
   Information is from live scanner transcriptions and may not be complete or accurate.
-  🎧 Listen to live scanner traffic and receive alerts ➜ radio.bc-scanner.org
-
+  🎧 Listen to live scanner traffic and receive alerts ➜ https://radio.bc-scanner.org
 COVERAGE
 - Counties: Brazoria County, TX   (the systems and channels are in channels.csv and systems.csv)
 - Counties with the same name in different states are different counties: never confuse or combine them.
