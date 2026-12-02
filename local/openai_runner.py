@@ -447,6 +447,8 @@ Repository instructions and local references for this run:
     input_bound = int(os.environ["AI_VERIFIED_INPUT_BOUND"])
     output_limit = 2048
     local_tool_cache: dict[str, dict[str, Any]] = {}
+    seen_calls: set[str] = set()
+    tool_count = 0
 
     try:
         for _ in range(15):
@@ -507,6 +509,21 @@ Repository instructions and local references for this run:
                     f"Local tool round: {name}; "
                     f"cache={'hit' if cache_hit else 'miss'}"
                 )
+
+                parsed = json.loads(arguments)
+                if not isinstance(parsed, dict):
+                    raise ValueError("Tool arguments must be an object")
+                signature = json.dumps([name, parsed], sort_keys=True, separators=(",", ":"))
+                tool_count += 1
+                if tool_count > 30:
+                    print("Stopped: total tool-call limit reached.")
+                    return 3
+                # Read-only MCP calls may legitimately change as work progresses.
+                repeatable = {"mcp_get_work", "mcp_recent_items", "mcp_post_list"}
+                if signature in seen_calls and name not in repeatable:
+                    print("Stopped: duplicate tool call: " + name)
+                    return 3
+                seen_calls.add(signature)
 
                 if name.startswith("mcp_"):
                     result = mcp.call(name[4:], json.loads(arguments))
