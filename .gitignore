@@ -25,3 +25,4 @@ tests/geo_w.mjs
 # local development files
 .venv/
 worker/wrangler.toml.backup
+/local/wrangler.toml
