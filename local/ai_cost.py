@@ -21,6 +21,8 @@ class Pricing:
             raise ValueError("Model pricing not explicitly configured")
         self.input_rate = rate("AI_INPUT_USD_PER_MILLION")
         self.output_rate = rate("AI_OUTPUT_USD_PER_MILLION")
+        # Charge all input at the configured worst-case rate; no discounts.
+        self.input_rate = max(self.input_rate, rate("AI_MAX_INPUT_USD_PER_MILLION"))
 
     def cost(self, input_tokens, output_tokens):
         if any(type(n) is not int or n < 0 for n in (input_tokens, output_tokens)):
