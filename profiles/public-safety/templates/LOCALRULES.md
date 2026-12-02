@@ -38,6 +38,7 @@ SETTINGS
 - SERIOUS_AUTO_POST: draft   (draft = a crash, fire or road block with a death, coroner, CPR or other SERIOUS sign never auto-posts; auto = it may, with no word about a death. Older name: SERIOUS_CRASHES)
 - STRUCTURE_FIRE_AUTO: confirmed   (confirmed = a structure fire auto-posts only on a working fire or multiple callers; dispatched = on the dispatch, labeled "Possible Structure Fire" until confirmed)
 - AUTO_POST_LOCATION: reference   (reference = an auto-posted crash, fire or road block needs a point of reference: block, intersection, mile marker, business or landmark; road = a verified road name is enough. A town or county alone never auto-posts)
+- INJURY_DETAIL: condition   (condition = patients get only a plain condition: "minor injuries", "one patient transported"; basic = a simple reported injury may be named too, "a possible broken arm", "bleeding", never graphic detail, illness symptoms or anything SERIOUS)
 - DRAFT_ONLY_COUNTIES: none   (incidents in these counties are never auto-posted)
 - IMAGES: on   (off = no map images; on = a map image on every new incident post, drafts and auto-posts; older "drafts"/"all" also mean on)
 - STORM_MODE: on   (off = storm calls are always handled one by one)
