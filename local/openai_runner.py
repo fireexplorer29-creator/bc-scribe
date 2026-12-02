@@ -449,6 +449,7 @@ Repository instructions and local references for this run:
     local_tool_cache: dict[str, dict[str, Any]] = {}
     seen_calls: set[str] = set()
     tool_count = 0
+    total_input = total_output = total_cost = request_count = 0
 
     try:
         for _ in range(15):
@@ -462,6 +463,11 @@ Repository instructions and local references for this run:
                 store=False,
             )
 
+            request_count += 1
+            total_input += response.usage.input_tokens
+            total_output += response.usage.output_tokens
+            total_cost += pricing.actual(response.usage)
+            print(f"Settled request {request_count}: cumulative cost ${total_cost / 1000000:.6f}")
             output_items = [as_dict(item) for item in response.output]
             history.extend(output_items)
 
@@ -481,13 +487,6 @@ Repository instructions and local references for this run:
                     print(final_text)
                 else:
                     print("TLR Scribe cycle finished; no additional text returned.")
-                usage = getattr(response, "usage", None)
-                if usage:
-                    print(
-                        "API usage — input tokens: "
-                        f"{getattr(usage, 'input_tokens', 'n/a')}; output tokens: "
-                        f"{getattr(usage, 'output_tokens', 'n/a')}"
-                    )
                 return 0
 
             for call in local_calls:
@@ -548,6 +547,20 @@ Repository instructions and local references for this run:
                 message = message.replace(secret_value, "[REDACTED]")
         print(f"TLR Scribe API/connector failure: {type(exc).__name__}: {message}")
         return 4
+
+    finally:
+        print(f"Settled cycle totals: requests={request_count}; "
+              f"input_tokens={total_input}; output_tokens={total_output}; "
+              f"cost_usd={total_cost / 1000000:.6f}; tools={tool_count}")
+        print("Unsettled reservations, if any, remain charged against the daily allowance.")
+        try:
+            status = budget.status()
+            print(f"Daily ledger: used_usd={status['used_micros'] / 1000000:.6f}; "
+                  f"remaining_usd={status['remaining_micros'] / 1000000:.6f}")
+            if status.get("warning"):
+                print("WARNING: daily budget warning threshold reached.")
+        except Exception:
+            print("Daily ledger status unavailable.")
 
 
 if __name__ == "__main__":
