@@ -10,10 +10,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: "22"
+          package-manager-cache: false
       - name: Worker smoke tests
         run: node tests/run-all.mjs
       - name: Image rendering tests
@@ -22,6 +23,9 @@ jobs:
           npm ci
           npm test
           node test/render-brazoria.mjs
+      - name: Dependency security report
+        working-directory: imageworker
+        run: npm audit --json || true
       - name: Python syntax
         run: python3 -m py_compile local/openai_runner.py local/roadmatch_texas.py
       - name: Verify local configuration is ignored
