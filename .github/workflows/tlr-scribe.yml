@@ -17,8 +17,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
-      - name: Check out private repository
-        uses: actions/checkout@v4
+      - name: Check out repository
+        uses: actions/checkout@v5
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -32,5 +32,11 @@ jobs:
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           TLR_MCP_SECRET: ${{ secrets.TLR_MCP_SECRET }}
+          AI_BUDGET_SECRET: ${{ secrets.AI_BUDGET_SECRET }}
+          TLR_MCP_URL: ${{ vars.TLR_MCP_URL }}
+          AI_PRICED_MODEL: ${{ vars.AI_PRICED_MODEL }}
+          AI_INPUT_USD_PER_MILLION: ${{ vars.AI_INPUT_USD_PER_MILLION }}
+          AI_OUTPUT_USD_PER_MILLION: ${{ vars.AI_OUTPUT_USD_PER_MILLION }}
+          AI_VERIFIED_INPUT_BOUND: ${{ vars.AI_VERIFIED_INPUT_BOUND }}
           OPENAI_MODEL: gpt-6-luna
         run: python local/openai_runner.py
