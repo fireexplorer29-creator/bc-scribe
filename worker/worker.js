@@ -2363,6 +2363,30 @@ function postOut(r) {
     fb_url: r.fb_url || null, error: r.error || null,
   };
 }
+// HOUSE STYLE (mechanical, not left to the prompt): tidies bot-written post text before it is saved.
+// "6:21PM" -> "6:21 PM", " & " -> " and ", "US-60" -> "US 60", "Madison St" -> "Madison Street",
+// "800 block N Carol Malone" -> "800 block of North Carol Malone", doubled spaces. Lines already in
+// `keep` (the post's current text, which may hold the owner's own edits) stay exactly as they are,
+// and the footer (links) is never touched.
+const TIDY_SUFFIX = { St: "Street", Ave: "Avenue", Blvd: "Boulevard", Rd: "Road", Dr: "Drive", Ln: "Lane", Hwy: "Highway", Pkwy: "Parkway", Ct: "Court", Cir: "Circle" };
+const TIDY_DIR = { N: "North", S: "South", E: "East", W: "West" };
+function tidyLine(line) {
+  if (/https?:\/\/|➜|www\.|\.network\b/.test(line)) return line;
+  let s = line;
+  s = s.replace(/\b(\d{1,2}:\d{2}) ?([ap]m|[AP]M)\b/g, (m, t, ap) => `${t} ${ap.toUpperCase()}`);
+  s = s.replace(/ & /g, " and ");
+  s = s.replace(/\b(US|KY|WV|OH|VA)-(\d)/g, "$1 $2");
+  s = s.replace(/\b(\d+(?:-\d+)?|block(?: of)?) ([NSEW])\.? (?=[A-Z][a-z])/g, (m, a, d) => `${a} ${TIDY_DIR[d]} `);
+  s = s.replace(/\b(\d+(?:-\d+)?) block (?!of\b)/g, "$1 block of ");
+  s = s.replace(/\b([A-Z][A-Za-z']*|\d+(?:st|nd|rd|th)) (St|Ave|Blvd|Rd|Dr|Ln|Hwy|Pkwy|Ct|Cir)(\.?)(?=$| ·|,|\)| and | near | at |\. [A-Z])/g,
+    (m, w, ab, dot, off, all) => `${w} ${TIDY_SUFFIX[ab]}${dot && off + m.length === all.length ? "." : ""}`);
+  s = s.replace(/ {2,}/g, " ").replace(/ +([,.;:])(?=\s|$)/g, "$1");
+  return s;
+}
+function tidyPostText(text, keep) {
+  const old = new Set(String(keep || "").split("\n"));
+  return String(text).split("\n").map((l) => (old.has(l) ? l : tidyLine(l))).join("\n");
+}
 function cleanImage(img) {
   if (!img || typeof img !== "object") return null;
   const out = {};
@@ -3278,7 +3302,7 @@ async function postTool(name, a, env) {
     return { posts: (rows.results || []).map(postOut), facebook: publisherReady(env) ? "connected" : "not connected", publisher: publisherName(env) };
   }
   if (name === "post_create") {
-    const text = String(a.text || "").trim();
+    const text = tidyPostText(String(a.text || "").trim());
     if (!text) throw new Error("text is required");
     const fill = fillImage(env, cleanImage(a.image), text);
     const { img, note: mapNote0 } = await locateImage(env, cleanImage(fill.img));
@@ -3316,7 +3340,7 @@ async function postTool(name, a, env) {
       const who = cur.last_by === "owner" ? "the owner edited it" : `changed by ${cur.last_by}`;
       throw new Error(`post ${cur.id} changed since you read it (${who}; now version ${cur.version}). Read it again with post_list and apply your change to the current text; never undo the owner's edits.`);
     }
-    const text = String(a.text || "").trim();
+    const text = tidyPostText(String(a.text || "").trim(), cur.text);
     if (!text) throw new Error("text is required");
     let row, mapNote = null;
     if (cur.state === "published") {
