@@ -10,6 +10,10 @@ export const LOGO_BOX = 300;
 // Tall (shape=tall): 4:5 portrait, the shape a phone feed shows largest. The map gets the extra height.
 export const TALL_HEIGHT = 1350;
 export const TALL_MAP_HEIGHT = TALL_HEIGHT - (HEIGHT - MAP_HEIGHT);
+// No map (square shape): a 16:9 banner, inside the widest shape Facebook's phone feed shows without cutting the
+// sides off (the old 1080x320 crop was cut off there). Text on the left, logo on the right, both vertically centred.
+export const BANNER_HEIGHT = 608;
+export const BANNER_LOGO = 400;
 // Tall with no map: a square card, the lines full width on top and a large logo centred below them.
 export const CARD_LOGO = 470;
 
@@ -40,13 +44,13 @@ function fitSize(text, base, min, maxWidth, avgEm) {
 }
 
 // mapPngBase64: the map image as base64 (or null for a plain background).
-// noMap: the text-only image (map=off): the image is cropped to the text band and logo (1080x320 units),
-// with no map area at all.
+// noMap: the text-only image (map=off): a 16:9 banner with the text and logo (see BANNER_HEIGHT).
 // tall: 4:5 portrait (see TALL_HEIGHT); with noMap too, the square stacked card.
 export function buildSvg({ line1, line2, line3, accent, mapPngBase64, logoPngBase64, noMap = false, tall = false }) {
   const a = "#" + String(accent || ACCENTS["⚠️"]).replace(/^#/, "");
   const l1 = String(line1 || "").toUpperCase();
   if (tall && noMap) return buildCard({ l1, line2, line3, a, logoPngBase64 });
+  if (noMap) return buildBanner({ l1, line2, line3, a, logoPngBase64 });
   const HEIGHT = tall ? TALL_HEIGHT : HEIGHT_SQ, MAP_HEIGHT = tall ? TALL_MAP_HEIGHT : MAP_HEIGHT_SQ;
   // With a logo, it fills the bottom-right corner of the band (LOGO_BOX units square) and the text keeps clear
   // of it: the lines get the width left of the logo and shrink further than usual to fit.
@@ -66,22 +70,42 @@ export function buildSvg({ line1, line2, line3, accent, mapPngBase64, logoPngBas
     has2 ? `<text x="60" y="${y2}" font-family="Inter" font-weight="600" font-size="${s2}" fill="${a}">${esc(line2)}</text>` : "",
     `<text x="60" y="${y3}" font-family="Inter" font-weight="400" font-size="${s3}" fill="#c9ced6">${esc(line3)}</text>`,
   ].join("\n  ");
-  const map = noMap
-    ? ""
-    : mapPngBase64
+  const map = mapPngBase64
     ? `<image href="data:image/png;base64,${mapPngBase64}" x="0" y="0" width="${WIDTH}" height="${MAP_HEIGHT}" preserveAspectRatio="xMidYMid slice"/>`
     : `<rect x="0" y="0" width="${WIDTH}" height="${MAP_HEIGHT}" fill="#2b2f36"/>`;
   const logo = logoPngBase64
     ? `<image href="data:image/png;base64,${logoPngBase64}" x="${WIDTH - 24 - LOGO_BOX}" y="${HEIGHT - 8 - LOGO_BOX}" width="${LOGO_BOX}" height="${LOGO_BOX}" preserveAspectRatio="xMaxYMax meet"/>`
     : "";
-  // Cropped: the same drawing, with the view box starting at the top of the band.
-  const vb = noMap ? `0 ${bandTop} ${WIDTH} ${HEIGHT - bandTop}` : `0 0 ${WIDTH} ${HEIGHT}`;
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${noMap ? HEIGHT - bandTop : HEIGHT}" viewBox="${vb}">
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}">
   <rect width="${WIDTH}" height="${HEIGHT}" fill="#0f1114"/>
   ${map}
   <rect x="0" y="${bandTop}" width="${WIDTH}" height="${HEIGHT - bandTop}" fill="#0f1114"/>
   <rect x="0" y="${bandTop}" width="${WIDTH}" height="12" fill="${a}"/>
   ${textBlock}
+  ${logo}
+</svg>`;
+}
+
+// The 16:9 text banner (no map, square shape).
+function buildBanner({ l1, line2, line3, a, logoPngBase64 }) {
+  const H = BANNER_HEIGHT;
+  const textW = logoPngBase64 ? WIDTH - 60 - BANNER_LOGO - 30 - 30 : WIDTH - 120;
+  const s1 = fitSize(l1, 120, 52, textW, 0.5);
+  const s2 = fitSize(line2, 60, 30, textW, 0.55);
+  const s3 = fitSize(line3, 50, 28, textW, 0.52);
+  const has2 = String(line2 || "").trim() !== "";
+  const blockH = s1 + (has2 ? 28 + s2 + 24 : 32) + s3;
+  const y1 = 12 + Math.round((H - 12 - blockH) / 2) + s1 - Math.round(s1 * 0.12);
+  const y2 = y1 + 28 + s2, y3 = has2 ? y2 + 24 + s3 : y1 + 32 + s3;
+  const logo = logoPngBase64
+    ? `<image href="data:image/png;base64,${logoPngBase64}" x="${WIDTH - 30 - BANNER_LOGO}" y="${12 + Math.round((H - 12 - BANNER_LOGO) / 2)}" width="${BANNER_LOGO}" height="${BANNER_LOGO}" preserveAspectRatio="xMidYMid meet"/>`
+    : "";
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${H}" viewBox="0 0 ${WIDTH} ${H}">
+  <rect width="${WIDTH}" height="${H}" fill="#0f1114"/>
+  <rect x="0" y="0" width="${WIDTH}" height="12" fill="${a}"/>
+  <text x="60" y="${y1}" font-family="Oswald" font-weight="700" font-size="${s1}" fill="#ffffff">${esc(l1)}</text>
+  ${has2 ? `<text x="60" y="${y2}" font-family="Inter" font-weight="600" font-size="${s2}" fill="${a}">${esc(line2)}</text>` : ""}
+  <text x="60" y="${y3}" font-family="Inter" font-weight="400" font-size="${s3}" fill="#c9ced6">${esc(line3)}</text>
   ${logo}
 </svg>`;
 }

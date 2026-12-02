@@ -21,7 +21,7 @@ const logo = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="300" he
 const logoPng = new Resvg(logo.toString()).render().asPng();
 const svgL = buildSvg({ line1: "Vehicle Crash", l2: "", line2: "Two vehicles, injuries reported", line3: "Huntington, Cabell Co, WV", accent: accentFor("🚗"), mapPngBase64: null, logoPngBase64: Buffer.from(logoPng).toString("base64") });
 fs.writeFileSync(dir + "test/out-logo.png", new Resvg(svgL, { font: { fontBuffers: fonts, loadSystemFonts: false, defaultFontFamily: "Inter" } }).render().asPng());
-// Text-only image (map=off): cropped to the band and logo.
+// Text-only image (map=off): the 16:9 banner.
 const svgN = buildSvg({ line1: "Structure Fire", line2: "Working fire", line3: "Ashland, Boyd Co, KY", accent: accentFor("🔥"), mapPngBase64: null, logoPngBase64: Buffer.from(logoPng).toString("base64"), noMap: true });
 fs.writeFileSync(dir + "test/out-nomap.png", new Resvg(svgN, { font: { fontBuffers: fonts, loadSystemFonts: false, defaultFontFamily: "Inter" } }).render().asPng());
 for (const [n, noMap] of [["tall", false], ["card", true]]) fs.writeFileSync(dir + `test/out-${n}.png`, new Resvg(buildSvg({ line1: "Vehicle Crash", line2: "Injuries reported", line3: "Huntington, Cabell Co, WV", accent: accentFor("🚗"), mapPngBase64: null, logoPngBase64: Buffer.from(logoPng).toString("base64"), noMap, tall: true }), { font: { fontBuffers: fonts, loadSystemFonts: false, defaultFontFamily: "Inter" } }).render().asPng());

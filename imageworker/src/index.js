@@ -2,7 +2,7 @@
 // GET /map.png?sig=<HMAC>&e=🔥&l1=STRUCTURE FIRE&l2=Working fire&l3=Ashland, Boyd Co, KY
 //              &q=1200 Winchester Avenue, Ashland, KY&mode=pin|block|road|mile|town|county
 //              (or &lat=..&lon=.. instead of q); optional &z=17 to set the zoom
-//              &map=off draws only the text band and logo (a 1080x320 image, no map) (no geocoding, no Mapbox call); the main Worker
+//              &map=off draws only the text and logo (a 16:9 banner, no map) (no geocoding, no Mapbox call); the main Worker
 //              adds it to every image while its IMAGE_MAP variable is "off".
 //              &shape=tall: 4:5 portrait (1080x1350 layout; with map=off, a square text card); the main Worker adds
 //              it while its IMAGE_SHAPE variable is "tall".
