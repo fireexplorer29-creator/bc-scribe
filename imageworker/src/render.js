@@ -90,7 +90,11 @@ export function buildSvg({ line1, line2, line3, accent, mapPngBase64, logoPngBas
 function buildBanner({ l1, line2, line3, a, logoPngBase64 }) {
   const H = BANNER_HEIGHT;
   const textW = logoPngBase64 ? WIDTH - 50 - BANNER_LOGO - 10 - 24 : WIDTH - 100;
-  const s1 = fitSize(l1, 120, 44, textW, 0.6); // Oswald capitals run wider than the 0.5 the square band assumes
+  // Oswald capitals measured: about 0.54 em a letter, 0.2 em a space (the square band's flat 0.5 a character
+  // undershoots long headlines and lets them run into the logo).
+  const em1 = [...l1].reduce((n, ch) => n + (ch === " " ? 0.2 : 0.54), 0) || 1;
+  let s1 = 120;
+  while (s1 > 44 && em1 * s1 > textW) s1 -= 2;
   const s2 = fitSize(line2, 60, 30, textW, 0.55);
   const s3 = fitSize(line3, 50, 28, textW, 0.52);
   const has2 = String(line2 || "").trim() !== "";
