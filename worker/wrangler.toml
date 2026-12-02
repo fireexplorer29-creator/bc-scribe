@@ -17,11 +17,11 @@ crons = ["* * * * *"]
 [[d1_databases]]
 binding = "DB"
 database_name = "scribe-db"
-database_id = "277d3333-a449-4d61-83d4-73ae97582587"
+database_id = "<your-d1-database-id>"
 
 [[kv_namespaces]]
 binding = "SEEN"
-id = "fc2345460f9e45e2ae1ad3269ce9293f"
+id = "<your-kv-namespace-id>"
 
 # Map images: Service binding to the image Worker (needed when both are on the same account's workers.dev).
 # [[services]]
@@ -33,12 +33,10 @@ id = "fc2345460f9e45e2ae1ad3269ce9293f"
 # enabled = true
 
 [vars]
-PAGE_NAME = "Radio.bc-scanner.org"
-TIMEZONE = "America/Chicago"
+PAGE_NAME = "Example Scanner Page"
+TIMEZONE = "America/New_York"
 POLL = "on"
 CONTEXT = "on"
-TLR_HOST = "https://radio.bc-scanner.org"
-REVIEW_URL = "https://scribe.bc-scanner.org"
+# TLR_HOST = "https://scanner.example.com"
+# REVIEW_URL = "https://review.example.com"
 # WX_COUNTIES = "KYC019=Boyd County, KY"
-AUTO_POST = "off"
-IMAGE_BASE = "https://tlr-scribe-imageworker.fireexplorer29.workers.dev/map.png"
