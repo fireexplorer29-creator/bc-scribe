@@ -18,10 +18,11 @@ from pathlib import Path
 from typing import Any
 
 from openai import OpenAI
+from ai_preflight import get_work, needs_ai
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = os.getenv("OPENAI_MODEL", "gpt-6.2-astra")
-MCP_URL = "https://tlr-scribe.fireexplorer29.workers.dev/mcp"
+MCP_URL = os.getenv("TLR_MCP_URL", "")
 
 CORE_FILE = ROOT / "CORE.md"
 PROFILE_RULES_FILE = ROOT / "profiles" / "public-safety" / "RULES.md"
@@ -344,12 +345,24 @@ def as_dict(item: Any) -> dict[str, Any]:
 
 
 def main() -> int:
-    required_env = ["OPENAI_API_KEY", "TLR_MCP_SECRET"]
+    required_env = ["OPENAI_API_KEY", "TLR_MCP_SECRET", "TLR_MCP_URL"]
     absent = [name for name in required_env if not os.getenv(name)]
     if absent:
         print("Missing required GitHub Actions secrets/environment variables: "
               + ", ".join(absent))
         return 2
+
+    try:
+        if not needs_ai(get_work(MCP_URL, os.environ["TLR_MCP_SECRET"])):
+            print("No eligible work; no OpenAI request made.")
+            return 0
+    except Exception as exc:
+        print(f"Preflight failed; no OpenAI request made: {type(exc).__name__}")
+        return 4
+
+    # Fail closed until paid request reservation and settlement are integrated.
+    print("Budget enforcement not yet integrated; paid processing disabled.")
+    return 2
 
     try:
         repository_context = read_required_files()
