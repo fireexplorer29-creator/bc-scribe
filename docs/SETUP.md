@@ -113,7 +113,7 @@ The review page (`/review`) is where you read, edit and publish drafts. It must 
 
 Prefer Publer over a Meta app? See [PUBLISHING.md](PUBLISHING.md) for the trade-offs (daily post caps, rate limits) and setup, then skip this step.
 
-Create a Meta app, get a never-expiring Page access token with `pages_manage_posts`, `pages_read_engagement` (plus `pages_read_user_content` only if you turn on the optional, just-for-fun prayer tracker with `PRAYERS=on`) (plus `pages_manage_engagement` only if you set `FB_LINK_COMMENT=on`, which moves the footer's 🎧 link line into a comment under each post), and save `FB_PAGE_ID` and `FB_PAGE_TOKEN` as Worker secrets. `/privacy` is the privacy page Meta asks for (`PRIVACY_NAME`, `PRIVACY_EMAIL`).
+Create a Meta app, get a never-expiring Page access token with `pages_manage_posts`, `pages_read_engagement` (plus `pages_read_user_content` only if you turn on the optional, just-for-fun prayer tracker with `PRAYERS=on`) (plus `pages_manage_engagement` only if you set `FB_LINK_COMMENT=on`, which moves the footer's 🎧 link line into a comment under each post) (plus `read_insights` for the 📊 post stats tab: views, unique viewers, clicks and Content Monetization earnings per post, grouped by image variant; `INSIGHTS=off` turns it off), and save `FB_PAGE_ID` and `FB_PAGE_TOKEN` as Worker secrets. `/privacy` is the privacy page Meta asks for (`PRIVACY_NAME`, `PRIVACY_EMAIL`).
 
 ## 5. Map images (optional)
 ```powershell

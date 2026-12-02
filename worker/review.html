@@ -100,14 +100,14 @@ function buildHead(h) {
 }
 const pubName = () => (state.list && state.list.publisher) || "Facebook";
 function imgSrc(image) { if (!image) return ""; const q = new URLSearchParams(image); return API + "image?" + q.toString(); }
-const TABS = [["draft", "Drafts"], ["scheduled", "Auto-posts"], ["published", "Live"], ["prayers", "🙏"], ["fixes", "Fixes"], ["radios", "Radios"], ["logs", "Run logs"]];
+const TABS = [["draft", "Drafts"], ["scheduled", "Auto-posts"], ["published", "Live"], ["prayers", "🙏"], ["stats", "📊"], ["fixes", "Fixes"], ["radios", "Radios"], ["logs", "Run logs"]];
 function setHeader(title, showBack, showTabs) {
   document.querySelector(".wrap").classList.toggle("wide", title === "Radios");
   $("#htitle").textContent = title; $("#back").style.display = showBack ? "flex" : "none";
   $("#tabs").style.display = showTabs ? "flex" : "none";
-  $("#tabs").innerHTML = TABS.filter(([k]) => k !== "prayers" || (state.list && state.list.prayers)).map(([k, v]) => {
+  $("#tabs").innerHTML = TABS.filter(([k]) => (k !== "prayers" || (state.list && state.list.prayers)) && (k !== "stats" || (state.list && state.list.stats))).map(([k, v]) => {
     const n = state.list && state.list[k] ? " · " + state.list[k].length : "";
-    return `<button class="tab ${state.tab === k ? "on" : ""}" onclick="state.tab='${k}';location.hash='';route()">${v}${["fixes", "logs", "prayers", "radios"].includes(k) ? "" : n}</button>`;
+    return `<button class="tab ${state.tab === k ? "on" : ""}" onclick="state.tab='${k}';location.hash='';route()">${v}${["fixes", "logs", "prayers", "radios", "stats"].includes(k) ? "" : n}</button>`;
   }).join("");
 }
 async function route() {
@@ -116,6 +116,7 @@ async function route() {
     if (m) return m[2] ? await showFix(Number(m[1])) : await showPost(Number(m[1]));
     if (state.tab === "logs") return await showLogs();
     if (state.tab === "prayers") return await showPrayers();
+    if (state.tab === "stats") return await showStats();
     if (state.tab === "fixes") return await showFixes();
     if (state.tab === "radios") return await showRadios();
     await showList();
@@ -133,6 +134,7 @@ async function autoRefresh() {
     if (m) { if (!m[2]) await showPost(Number(m[1]), true); }
     else if (state.tab === "logs") await showLogs(true);
     else if (state.tab === "prayers") await showPrayers(true);
+    else if (state.tab === "stats") await showStats(true);
     else if (state.tab !== "fixes" && state.tab !== "radios") await showList(true);
   } catch (e) {}
 }
@@ -158,7 +160,7 @@ async function showList(quiet) {
     const lines = String(p.text).split("\n");
     const kick = p.state === "scheduled" ? `<span style="color:var(--fire)">Auto-post at ${esc(p.auto_post_at)}</span>`
       : p.state === "failed" ? `<span style="color:var(--red)">Publish failed</span>`
-      : p.state === "published" ? `Published ${esc(p.published)}${p.prayers != null ? ` · 🙏 ${p.prayers}/${p.comments}` : ""}` : `${p.owner_edited ? "Edited by you · " : ""}Updated ${esc(p.updated)}`;
+      : p.state === "published" ? `Published ${esc(p.published)}${p.reach != null ? ` · 👁 ${p.reach}` : ""}${p.prayers != null ? ` · 🙏 ${p.prayers}/${p.comments}` : ""}` : `${p.owner_edited ? "Edited by you · " : ""}Updated ${esc(p.updated)}`;
     const thumb = p.image ? `<img class="thumb" loading="lazy" alt="" src="${imgSrc(p.image)}">` : `<div class="thumb"></div>`;
     const h = parseHead(p.text);
     return `<a class="card" href="#post-${p.id}">${thumb}<div class="meta"><span class="kicker">${kick}</span><span class="title">${esc([h.label, h.place].filter(Boolean).join(" · "))}</span><span class="small">${esc(h.loc)}</span></div></a>`;
@@ -529,6 +531,38 @@ async function showPrayers(quiet, refresh, scan) {
       ${r.scan && r.scan.running ? `<button class="btn" id="prscan" data-a="stop">Stop scanning</button>` : `<button class="btn" id="prscan" data-a="start">${r.scan ? "Scan again" : "Count all past posts"}</button>`}</div>`;
   $("#prscan").onclick = async () => { const a = $("#prscan").dataset.a; if (a === "start" && !confirm("Count prayers on every older post? It runs in the background, about 25 posts a minute.")) return; try { await showPrayers(false, false, a); toast(a === "start" ? "Scan started" : "Scan stopped"); } catch (e) { toast(e.message, 6000); } };
   $("#prnow").onclick = async () => { $("#prnow").disabled = true; try { await showPrayers(false, true); toast("Counted"); } catch (e) { toast(e.message, 6000); $("#prnow").disabled = false; } };
+}
+
+// 📊 Post stats: averages per group (posts at least a day old) and each post's numbers. Read-only.
+async function showStats(quiet, refresh) {
+  state.stBy = state.stBy || "variant"; state.stDays = state.stDays || 14;
+  const r = await api(`stats?by=${state.stBy}&days=${state.stDays}${refresh ? "&refresh=1" : ""}`);
+  const sig = JSON.stringify(r); if (quiet && sig === state.stSig) return; state.stSig = sig;
+  setHeader("Post stats", false, true);
+  document.querySelector(".wrap").classList.add("wide");
+  const n = (x, d) => (x == null ? "–" : d ? Number(x).toFixed(d) : Math.round(x).toLocaleString());
+  const opt = (v, l, cur) => `<option value="${v}" ${String(cur) === String(v) ? "selected" : ""}>${l}</option>`;
+  const money = r.summary.some((g) => g.earnings_total != null);
+  $("#main").innerHTML = `
+    <div class="row" style="gap:8px;flex-wrap:wrap">
+      <select id="stby">${[["variant", "Image + link"], ["image", "Image"], ["link_comment", "Link placement"], ["type", "Call type"], ["hour", "Time of day"], ["day", "Day"]].map(([v, l]) => opt(v, l, state.stBy)).join("")}</select>
+      <select id="stdays">${[7, 14, 30, 90].map((d) => opt(d, d + " days", state.stDays)).join("")}</select>
+      <button class="btn" id="stnow" style="width:auto">Check now</button>
+    </div>
+    <h2>Average per post (posts at least ${r.min_age_hours} h old)</h2>
+    <div class="rtable"><table><thead><tr><th>Group</th><th>Posts</th><th>Reach</th><th>Median reach</th><th>Views</th><th>Reactions</th><th>Comments</th><th>Shares</th><th>Link clicks</th><th>Eng./100 reached</th>${money ? "<th>Earnings</th>" : ""}</tr></thead><tbody>
+      ${r.summary.map((g) => `<tr><td>${esc(g.group)}</td><td>${g.posts}</td><td>${n(g.avg.reach)}</td><td>${n(g.median_reach)}</td><td>${n(g.avg.views)}</td><td>${n(g.avg.reactions, 1)}</td><td>${n(g.avg.comments, 1)}</td><td>${n(g.avg.shares, 1)}</td><td>${n(g.avg.link_clicks, 1)}</td><td>${n(g.engagement_per_100_reached, 2)}</td>${money ? `<td>${n(g.earnings_total, 2)}</td>` : ""}</tr>`).join("") || `<tr><td colspan="11" class="empty">No posts old enough yet.</td></tr>`}
+    </tbody></table></div>
+    <h2>Posts</h2>
+    <div class="rtable"><table><thead><tr><th>Published</th><th>Post</th><th>Image</th><th>Link</th><th>Reach</th><th>Views</th><th>Reactions</th><th>Comments</th><th>Shares</th><th>Link clicks</th>${money ? "<th>Earnings</th>" : ""}</tr></thead><tbody>
+      ${r.posts.map((p) => `<tr title="${esc(p.error || "checked " + (p.checked || "never"))}"><td>${esc(p.published)}</td><td><a href="#post-${p.id}">${esc(p.title.slice(0, 60))}</a></td><td>${esc(p.image)}${p.variant === "inferred" ? "*" : ""}</td><td>${p.link_comment ? "comment" : "post"}</td><td>${n(p.reach)}</td><td>${n(p.views)}</td><td>${n(p.reactions)}</td><td>${n(p.comments)}</td><td>${n(p.shares)}</td><td>${n(p.link_clicks)}</td>${money ? `<td>${n(p.earnings, 2)}</td>` : ""}</tr>`).join("") || `<tr><td colspan="11" class="empty">No stats yet. Posts are read every 15 minutes.</td></tr>`}
+    </tbody></table></div>
+    <div class="small">Reach = unique viewers (post_total_media_view_unique), views = post_media_view. * = published before tracking, image read from the photo's shape. Earnings: ${esc(r.earnings)}.
+    Last check: ${r.last_check ? esc(r.last_check.at + " · " + r.last_check.read + " read" + (r.last_check.error ? " · " + r.last_check.error : "") + (r.last_check.skipped_metrics && r.last_check.skipped_metrics.length ? " · skipped: " + r.last_check.skipped_metrics.join(", ") : "")) : "none yet"}.
+    Call type moves reach far more than the image does: compare formats within a call type before deciding.</div>`;
+  $("#stby").onchange = (e) => { state.stBy = e.target.value; showStats(); };
+  $("#stdays").onchange = (e) => { state.stDays = Number(e.target.value); showStats(); };
+  $("#stnow").onclick = async () => { $("#stnow").disabled = true; try { await showStats(false, true); toast("Checked"); } catch (e) { toast(e.message, 6000); $("#stnow").disabled = false; } };
 }
 
 async function showLogs(quiet) {
