@@ -20,6 +20,9 @@ def guarded_request(client, budget, pricing, *, input_bound, output_limit, **kwa
         tools=kwargs.get("tools", []), reasoning=kwargs.get("reasoning"))
     if type(count.input_tokens) is not int or not 0 < count.input_tokens <= input_bound:
         raise ValueError("Input token ceiling exceeded or count unavailable")
+    if budget is None:
+        return client.with_options(max_retries=0, timeout=120).responses.create(
+            max_output_tokens=output_limit, service_tier="default", **kwargs)
     reserved = pricing.cost(input_bound, output_limit)
     if reserved <= 0 or reserved > budget.status()["remaining_micros"]:
         raise RuntimeError("Insufficient daily budget")
