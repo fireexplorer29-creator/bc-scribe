@@ -10,13 +10,23 @@ def guarded_request(client, budget, pricing, *, input_bound, output_limit, **kwa
         raise ValueError("Invalid output limit")
     if kwargs.get("model") != "gpt-6-luna":
         raise ValueError("Unexpected model")
+    if input_bound > 64000:
+        raise ValueError("Input ceiling exceeds policy")
+    if set(kwargs) - {"model", "input", "tools", "reasoning", "parallel_tool_calls", "store"}:
+        raise ValueError("Unexpected generation options")
+    counter = client.with_options(max_retries=0, timeout=30)
+    count = counter.responses.input_tokens.count(
+        model=kwargs["model"], input=kwargs["input"],
+        tools=kwargs.get("tools", []), reasoning=kwargs.get("reasoning"))
+    if type(count.input_tokens) is not int or not 0 < count.input_tokens <= input_bound:
+        raise ValueError("Input token ceiling exceeded or count unavailable")
     reserved = pricing.cost(input_bound, output_limit)
     if reserved <= 0 or reserved > budget.status()["remaining_micros"]:
         raise RuntimeError("Insufficient daily budget")
     key = budget.reserve(reserved)
     # Exceptions leave the full reservation in place. Never retry automatically.
     response = client.with_options(max_retries=0, timeout=120).responses.create(
-        max_output_tokens=output_limit, **kwargs)
+        max_output_tokens=output_limit, service_tier="default", **kwargs)
     actual = pricing.actual(response.usage)
     budget.settle(key, actual)
     if actual > reserved:
