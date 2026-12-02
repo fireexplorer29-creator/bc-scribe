@@ -1,0 +1,52 @@
+// FIXED-TIME RUNS: WAKE_FIXED_MINUTES wakes only on clock slots (one run per slot), urgent alerts
+// still wake within WAKE_FIXED_URGENT_MINUTES, and the short-run chain waits for the next slot.
+import { DatabaseSync } from "node:sqlite";
+import assert from "node:assert/strict";
+const W = (await import("./worker.mjs")).default;
+const sq = new DatabaseSync(":memory:");
+function stmt(sql, args = []) { return { bind: (...a) => stmt(sql, a), _sql: sql, _args: args,
+  async first() { const s = sq.prepare(sql); return (/RETURNING|^\s*SELECT/i.test(sql) ? s.get(...args) : (s.run(...args), null)) ?? null; },
+  async all() { return { results: sq.prepare(sql).all(...args) }; }, async run() { sq.prepare(sql).run(...args); return { success: true }; } }; }
+const DB = { prepare: (s) => stmt(s), async batch(l) { const o = []; for (const s of l) { if (/RETURNING|^\s*SELECT/i.test(s._sql)) o.push({ results: sq.prepare(s._sql).all(...s._args) }); else { sq.prepare(s._sql).run(...s._args); o.push({ success: true }); } } return o; } };
+const kv = new Map();
+const SEEN = { async list({ prefix = "" } = {}) { return { keys: [...kv.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true }; }, async get(k) { return kv.get(k) ?? null; }, async put(k, v) { kv.set(k, String(v)); }, async delete(k) { kv.delete(k); } };
+const env = { DB, SEEN, TLR_SECRET: "t", MCP_SECRET: "s3cret", CLAUDE_FIRE_URL: "https://fire/x", CLAUDE_FIRE_TOKEN: "k", WAKE_FIXED_MINUTES: "15", STREETS: "off" };
+let fires = 0; globalThis.fetch = async (u) => { if (String(u).startsWith("https://fire")) { fires++; return new Response("{}", { status: 200 }); } throw new Error("net " + u); };
+const slot = 15 * 60000;
+let now = Math.floor(Date.now() / slot) * slot + 2 * 60000; // 2 minutes into a slot
+Date.now = () => now;
+kv.set("wake:last", String(now - 60000)); // already woke in this slot
+const post = async (id, text) => { await W.fetch(new Request("https://x/", { method: "POST", headers: { "X-Webhook-Secret": "t", "content-type": "application/json" }, body: JSON.stringify({ message: "Boyd / Fire", transcription: text, timestamp: now, metadata: { callId: id, talkgroupLabel: "Fire" } }) }), env, { waitUntil: (p) => p }); await new Promise((r) => setTimeout(r, 50)); };
+const done = () => kv.set("run:done", String(now + 1));
+const flush = async () => { await W.scheduled({}, { ...env, POLL: "off" }, { waitUntil: (p) => p }); await new Promise((r) => setTimeout(r, 80)); };
+
+await post(1, "CAR VS DEER NO INJURIES");
+assert.equal(fires, 0, "routine alert waits for the next slot");
+assert.ok(kv.get("wake:pending"), "wake is batched");
+now += 5 * 60000; await flush();
+assert.equal(fires, 0, "still mid-slot");
+now = Math.floor(now / slot) * slot + slot + 30000; await flush();
+assert.equal(fires, 1, "fires at the slot");
+done();
+now += 60000; await post(2, "MVA ROUTE 60");
+await flush();
+assert.equal(fires, 1, "second routine alert in the same slot waits");
+
+// Urgent alert still goes within WAKE_FIXED_URGENT_MINUTES (3).
+now += 3 * 60000; await post(3, "STRUCTURE FIRE 1200 WINCHESTER");
+assert.equal(fires, 2, "urgent alert wakes within 3 minutes");
+done();
+
+// Short-run chain waits for the next slot.
+const call = async (method, params, id = 1) => { const res = await W.fetch(new Request("https://x/mcp/s3cret", { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id, method, params }) }), env, {}); return res.status === 202 ? null : await res.json(); };
+await call("initialize", { protocolVersion: "2025-06-18" });
+await call("tools/call", { name: "get_work", arguments: {} });
+sq.prepare("UPDATE items SET status = 'new'").run();
+kv.set("run:kind", "main"); kv.set("run:started", String(now - 30000));
+await call("tools/call", { name: "runlog_write", arguments: { run: "main", text: "Did things." } });
+const urgentWaiting = sq.prepare("SELECT MAX(urgent) AS u FROM items WHERE status = 'new'").get().u;
+if (!urgentWaiting) assert.equal(fires, 2, "chain does not start a run mid-slot");
+now = Math.floor(now / slot) * slot + slot + 10000; await flush();
+assert.ok(fires >= 3, "leftover work runs at the next slot");
+
+console.log("fixedruns ok");

@@ -54,6 +54,13 @@
  *                       Defaults "🚨", 280, true.
  *   TIMEZONE            Time zone of the times in posts and notices. Default "America/New_York".
  *   WAKE_EVERY_MINUTES  Wake Claude at most this often; alerts in between are batched. Default 3.
+ *   WAKE_FIXED_MINUTES  FIXED-TIME RUNS to save usage: wake Claude only on clock slots of this many
+ *                       minutes (15 = :00/:15/:30/:45; use a divisor of 60, or 60), once per slot, only when
+ *                       work is waiting. Busy periods no longer chain runs back to back: leftover work waits
+ *                       for the next slot. Unset or 0 = the usual event-driven wakes. Minimum 5.
+ *   WAKE_FIXED_URGENT_MINUTES  With WAKE_FIXED_MINUTES, urgent alerts/traffic (structure fire, entrapment,
+ *                       shooting... see URGENT_ALERT) and light-run escalations still wake within this long.
+ *                       Default 3; 0 = they wait for the slot too.
  *   ALERT_URGENT_FIRE_MINUTES  Alerts with an urgent word (structure fire, entrapment, water rescue,
  *                       shooting... see URGENT_ALERT) wake Claude within this long instead. Default 3.
  *                       ALERT_URGENT=off disables; ALERT_URGENT_WORDS (regex) replaces the word list.
@@ -291,7 +298,7 @@ async function handleAlert(request, url, env, ctx) {
   // Wake Claude's scheduled task (batched: at most once every WAKE_EVERY_MINUTES).
   if (saved.ok) {
     const urgent = alertUrgent(env, alert);
-    const wake = requestWake(env, `${urgent ? "URGENT " : ""}alert on ${meta.talkgroupLabel || "unknown talkgroup"}`, urgent ? alertUrgentGap(env) : undefined).catch((e) => console.error("claude fire failed", e));
+    const wake = requestWake(env, `${urgent ? "URGENT " : ""}alert on ${meta.talkgroupLabel || "unknown talkgroup"}`, urgent ? alertUrgentGap(env) : undefined, false, urgent).catch((e) => console.error("claude fire failed", e));
     if (ctx && ctx.waitUntil) ctx.waitUntil(wake);
     else await wake;
   }
@@ -436,14 +443,14 @@ async function pollTranscripts(env, ctx) {
   // Context: other radio traffic while an incident is active.
   const ctxSaved = await collectContext(env, results, keywords);
 
-  if (saved) await requestWake(env, `${saved} alert(s) caught by the transcript poller${urgentSaved ? " (URGENT)" : ""}`, urgentSaved ? alertUrgentGap(env) : undefined);
+  if (saved) await requestWake(env, `${saved} alert(s) caught by the transcript poller${urgentSaved ? " (URGENT)" : ""}`, urgentSaved ? alertUrgentGap(env) : undefined, false, !!urgentSaved);
   else if (ctxSaved) {
     const t = await ctxTiming(env);
     const gap = t.fireGap;
     // Routine radio traffic with no ongoing incident can go to the LIGHT task (if configured).
     const light = !lastBundleUrgent && !t.active;
     await requestWake(env, lastBundleUrgent ? "urgent context radio traffic (incident keyword)" : "new context radio traffic",
-      lastBundleUrgent ? Math.min(gap, Number(env.CONTEXT_URGENT_FIRE_MINUTES ?? 2)) : gap, light);
+      lastBundleUrgent ? Math.min(gap, Number(env.CONTEXT_URGENT_FIRE_MINUTES ?? 2)) : gap, light, !!lastBundleUrgent);
   }
 
   if (saved) console.log(`poll: ${saved} missed alert(s) saved`);
@@ -527,22 +534,39 @@ async function runInProgress(env) {
   return Date.now() - started < Number(env.MAX_RUN_MINUTES || 15) * 60000;
 }
 
-async function requestWake(env, reason, minGapMinutes, light = false) {
+// FIXED-TIME RUNS (WAKE_FIXED_MINUTES): wakes only on clock slots, at most one per slot. Slots are
+// counted from the epoch, so 15/20/30/60 line up with the local clock in whole-hour time zones.
+function fixedEvery(env) {
+  const n = Number(env.WAKE_FIXED_MINUTES || 0);
+  return n > 0 ? Math.max(5, n) : 0;
+}
+// The gap that lets exactly one wake through per slot: the last wake must be before this slot began.
+// Urgent wakes (when WAKE_FIXED_URGENT_MINUTES > 0) use that shorter gap instead.
+function fixedGapMs(env, urgent, now = Date.now()) {
+  const urgentMin = Number(env.WAKE_FIXED_URGENT_MINUTES ?? 3);
+  if (urgent && urgentMin > 0) return urgentMin * 60000;
+  const slot = fixedEvery(env) * 60000;
+  return now - Math.floor(now / slot) * slot + 1;
+}
+
+async function requestWake(env, reason, minGapMinutes, light = false, urgent = false) {
   if (!env.CLAUDE_FIRE_URL || !env.CLAUDE_FIRE_TOKEN) return;
   if (!env.SEEN) {
     await fireClaude(env, { talkgroupLabel: reason }, { timestamp: Date.now() });
     return;
   }
-  const gap = Number(minGapMinutes ?? env.WAKE_EVERY_MINUTES ?? 3) * 60000;
+  const fixed = fixedEvery(env);
+  const gap = fixed ? fixedGapMs(env, urgent) : Number(minGapMinutes ?? env.WAKE_EVERY_MINUTES ?? 3) * 60000;
   if (!(await runInProgress(env)) && (await tryAcquireWake(env, gap))) {
     await kvDelete(env, "wake:pending");
     if (await wakeWithRetry(env, reason, light)) { await kvDelete(env, "wake:tries"); console.log("wake: Claude woken -", reason, light ? "(light)" : ""); }
   } else {
     // Remember the wake with ITS OWN minimum gap, so a context wake can't ride the faster alert schedule.
     const prev = safeParse((await env.SEEN.get("wake:pending")) || "null");
-    const gapMin = gap / 60000;
+    const gapMin = fixed ? (urgent ? 0 : fixed) : gap / 60000;
     const keep = prev && typeof prev === "object" && prev.gapMin <= gapMin ? { ...prev } : { reason, gapMin };
     keep.light = !!(light && (!prev || typeof prev !== "object" || prev.light)); // any full wake waiting makes it a full run
+    keep.urgent = !!(urgent || (prev && typeof prev === "object" && prev.urgent));
     await env.SEEN.put("wake:pending", JSON.stringify(keep));
     console.log("wake: batched -", reason);
   }
@@ -557,7 +581,8 @@ async function flushPendingWake(env) {
   const reason = pending && typeof pending === "object" ? pending.reason : String(raw);
   const light = !!(pending && typeof pending === "object" && pending.light);
   if (await runInProgress(env)) return;
-  if (!(await tryAcquireWake(env, gapMin * 60000))) return;
+  const gapMs = fixedEvery(env) ? fixedGapMs(env, !!(pending && typeof pending === "object" && pending.urgent)) : gapMin * 60000;
+  if (!(await tryAcquireWake(env, gapMs))) return;
   await kvDelete(env, "wake:pending");
   if (await wakeWithRetry(env, String(reason).startsWith("retry") ? reason.replace(/^retry \d+: /, "") : `batched: ${reason}`, light)) {
     await kvDelete(env, "wake:tries");
@@ -612,7 +637,7 @@ async function notifyRunlogs(env) {
     const body = String(r.text).split("\n").slice(1).join("\n").trim();
     const esc = body.match(/ESCALATE:\s*([^\n]{0,160})/);
     if (esc && r.created_at > Date.now() - 30 * 60000) {
-      await env.SEEN.put("wake:pending", JSON.stringify({ reason: `escalated by light run: ${esc[1]}`, gapMin: 0, light: false }));
+      await env.SEEN.put("wake:pending", JSON.stringify({ reason: `escalated by light run: ${esc[1]}`, gapMin: 0, light: false, urgent: true }));
       console.log("wake: light run escalated -", esc[1]);
     }
     if (/^no new alerts\.?$/i.test(body)) { await env.SEEN.put(key, "1", { expirationTtl: 7 * 86400 }); continue; }
@@ -1660,7 +1685,7 @@ async function wakeWithRetry(env, reason, light = false) {
   }
   await env.SEEN.put("wake:tries", String(tries));
   await releaseWake(env);
-  await env.SEEN.put("wake:pending", JSON.stringify({ reason: `retry ${tries}: ${reason}`, gapMin: 1, light }));
+  await env.SEEN.put("wake:pending", JSON.stringify({ reason: `retry ${tries}: ${reason}`, gapMin: 1, light, urgent: true }));
   console.log(`wake: failed, will retry next minute (try ${tries}) -`, reason);
   return false;
 }
@@ -2222,9 +2247,11 @@ async function mcpTool(name, a, env) {
         await env.SEEN.put("run:done", String(now), { expirationTtl: 86400 });
         // SHORT RUNS: work still waiting (the run hit RUN_MAX_ITEMS, or traffic came in while it ran)
         // starts the next full run right away instead of waiting for the usual wake gap.
-        const waiting = await db.prepare("SELECT COUNT(*) AS n FROM items WHERE status = 'new'").first();
+        // FIXED-TIME RUNS: it waits for the next slot instead (urgent items still follow WAKE_FIXED_URGENT_MINUTES).
+        const waiting = await db.prepare("SELECT COUNT(*) AS n, MAX(COALESCE(urgent, 0)) AS u FROM items WHERE status = 'new'").first();
         if (waiting && Number(waiting.n) > 0 && !/ESCALATE:/.test(body)) {
-          await env.SEEN.put("wake:pending", JSON.stringify({ reason: `${waiting.n} item(s) waiting after the last run`, gapMin: 0, light: false }));
+          const fixed = fixedEvery(env);
+          await env.SEEN.put("wake:pending", JSON.stringify({ reason: `${waiting.n} item(s) waiting after the last run`, gapMin: fixed ? (Number(waiting.u) ? 0 : fixed) : 0, light: false, urgent: !!(fixed && Number(waiting.u)) }));
           await flushPendingWake(env).catch((e) => console.log("wake: next run not started yet", String(e)));
         }
       }
