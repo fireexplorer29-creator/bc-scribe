@@ -36,6 +36,7 @@ jobs:
           TLR_MCP_URL: ${{ vars.TLR_MCP_URL }}
           AI_PRICED_MODEL: ${{ vars.AI_PRICED_MODEL }}
           AI_INPUT_USD_PER_MILLION: ${{ vars.AI_INPUT_USD_PER_MILLION }}
+          AI_MAX_INPUT_USD_PER_MILLION: ${{ vars.AI_MAX_INPUT_USD_PER_MILLION }}
           AI_OUTPUT_USD_PER_MILLION: ${{ vars.AI_OUTPUT_USD_PER_MILLION }}
           AI_VERIFIED_INPUT_BOUND: ${{ vars.AI_VERIFIED_INPUT_BOUND }}
           OPENAI_MODEL: gpt-6-luna
