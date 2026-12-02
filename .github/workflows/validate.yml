@@ -23,9 +23,9 @@ jobs:
           npm ci
           npm test
           node test/render-brazoria.mjs
-      - name: Dependency security report
+      - name: Dependency security gate
         working-directory: imageworker
-        run: npm audit --json || true
+        run: npm audit --audit-level=high
       - name: Python syntax
         run: python3 -m py_compile local/openai_runner.py local/roadmatch_texas.py
       - name: Verify local configuration is ignored
