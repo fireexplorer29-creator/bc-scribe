@@ -46,6 +46,14 @@ Claude scheduled task ── scribe connector (MCP) ┘
 ## Your responsibility
 You decide what your page publishes. Sensitive categories (medical, domestic, overdose, mental health, death investigations, runaways) are off by default; if you switch one on, you are responsible for the privacy of the people involved, your scanner sources' terms and the laws where you are. Some categories are locked off for everyone.
 
+## Credits & Acknowledgments
+
+BC Scribe is a customized implementation of [TLR Scribe](https://github.com/msullivan1993/tlr-scribe), originally developed by [@msullivan1993](https://github.com/msullivan1993).
+
+All credit for the original project, core architecture and upstream development belongs to its original creator.
+
+BC Scribe extends the original project with Brazoria County-specific configurations, branding and additional functionality.
+
 ## License
 [PolyForm Shield 1.0.0](LICENSE). Free to use, change and run for your own TLR server and page, including a paid scanner service. You may not sell TLR Scribe itself or offer it as a competing product or service.
 Road data from OpenStreetMap contributors (ODbL). Fonts in `imageworker/fonts` are under the SIL Open Font License.
