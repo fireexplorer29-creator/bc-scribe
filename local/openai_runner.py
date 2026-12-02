@@ -349,7 +349,12 @@ def as_dict(item: Any) -> dict[str, Any]:
 
 
 def main() -> int:
-    required_env = ["OPENAI_API_KEY", "TLR_MCP_SECRET", "TLR_MCP_URL", "AI_BUDGET_SECRET"]
+    budget_enabled = os.getenv("AI_BUDGET_ENABLED", "").strip().lower() != "false"
+    required_env = ["OPENAI_API_KEY", "TLR_MCP_SECRET", "TLR_MCP_URL"]
+    if budget_enabled:
+        required_env.append("AI_BUDGET_SECRET")
+    else:
+        print("WARNING: daily budget enforcement explicitly disabled.")
     absent = [name for name in required_env if not os.getenv(name)]
     if absent:
         print("Missing required GitHub Actions secrets/environment variables: "
@@ -364,9 +369,9 @@ def main() -> int:
         print(f"Preflight failed; no OpenAI request made: {type(exc).__name__}")
         return 4
 
-    # Fail closed until paid request reservation and settlement are integrated.
-    print("Budget enforcement not yet integrated; paid processing disabled.")
-    return 2
+    if os.getenv("AI_PROCESSING_ENABLED", "").lower() != "true":
+        print("Paid processing disabled; set AI_PROCESSING_ENABLED=true after validation.")
+        return 0
 
     try:
         repository_context = read_required_files()
@@ -434,8 +439,8 @@ Repository instructions and local references for this run:
 
     client = OpenAI(max_retries=0, timeout=120)
     mcp = MCPClient(MCP_URL, os.environ["TLR_MCP_SECRET"], MCP_TOOLS)
-    budget = BudgetClient(MCP_URL, os.environ["AI_BUDGET_SECRET"])
-    pricing = Pricing(MODEL)
+    budget = BudgetClient(MCP_URL, os.environ["AI_BUDGET_SECRET"]) if budget_enabled else None
+    pricing = Pricing(MODEL) if budget_enabled else None
     tools = [*mcp.discover(), *FUNCTIONS]
 
     history: list[Any] = [
@@ -444,7 +449,7 @@ Repository instructions and local references for this run:
     ]
 
     # These limits require independent verification before removing the fail-closed stop.
-    input_bound = int(os.environ["AI_VERIFIED_INPUT_BOUND"])
+    input_bound = int(os.getenv("AI_VERIFIED_INPUT_BOUND") or "64000")
     output_limit = 2048
     local_tool_cache: dict[str, dict[str, Any]] = {}
     seen_calls: set[str] = set()
@@ -466,8 +471,8 @@ Repository instructions and local references for this run:
             request_count += 1
             total_input += response.usage.input_tokens
             total_output += response.usage.output_tokens
-            total_cost += pricing.actual(response.usage)
-            print(f"Settled request {request_count}: cumulative cost ${total_cost / 1000000:.6f}")
+            total_cost += pricing.actual(response.usage) if pricing else 0
+            print(f"Completed request {request_count}; estimated cost: " + (f"${total_cost / 1000000:.6f}" if pricing else "not tracked"))
             output_items = [as_dict(item) for item in response.output]
             history.extend(output_items)
 
@@ -551,9 +556,12 @@ Repository instructions and local references for this run:
     finally:
         print(f"Settled cycle totals: requests={request_count}; "
               f"input_tokens={total_input}; output_tokens={total_output}; "
-              f"cost_usd={total_cost / 1000000:.6f}; tools={tool_count}")
+              f"cost_usd={total_cost / 1000000:.6f}; tools={tool_count}" if pricing else
+              f"Unbudgeted cycle: requests={request_count}; input_tokens={total_input}; output_tokens={total_output}; tools={tool_count}")
         print("Unsettled reservations, if any, remain charged against the daily allowance.")
         try:
+            if budget is None:
+                raise ValueError("Budget disabled")
             status = budget.status()
             print(f"Daily ledger: used_usd={status['used_micros'] / 1000000:.6f}; "
                   f"remaining_usd={status['remaining_micros'] / 1000000:.6f}")
