@@ -54,6 +54,12 @@ jobs:
           node-version: "22"
           package-manager-cache: false
 
+      - name: AI guardrail regression tests
+        if: steps.merge.outputs.changed == 'true'
+        run: python3 -m unittest discover -s local -p 'test_ai*.py' -v
+      - name: Budget endpoint regression tests
+        if: steps.merge.outputs.changed == 'true'
+        run: node --test local/test-ai-budget.mjs
       - name: Run Worker smoke tests
         if: steps.merge.outputs.changed == 'true'
         run: node tests/run-all.mjs
@@ -69,7 +75,7 @@ jobs:
 
       - name: Check Python syntax
         if: steps.merge.outputs.changed == 'true'
-        run: python3 -m py_compile local/openai_runner.py local/roadmatch_texas.py
+        run: python3 -m compileall -q local
 
       - name: Push validated main
         if: steps.merge.outputs.changed == 'true'

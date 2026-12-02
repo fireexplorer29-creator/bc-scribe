@@ -18,10 +18,15 @@ from pathlib import Path
 from typing import Any
 
 from openai import OpenAI
+from ai_preflight import get_work, needs_ai
+from ai_mcp_client import MCPClient
+from ai_budget_client import BudgetClient
+from ai_cost import Pricing
+from ai_guarded_request import guarded_request
 
 ROOT = Path(__file__).resolve().parents[1]
-MODEL = os.getenv("OPENAI_MODEL", "gpt-6.2-astra")
-MCP_URL = "https://tlr-scribe.fireexplorer29.workers.dev/mcp"
+MODEL = os.getenv("OPENAI_MODEL", "gpt-6-luna")
+MCP_URL = os.getenv("TLR_MCP_URL", "")
 
 CORE_FILE = ROOT / "CORE.md"
 PROFILE_RULES_FILE = ROOT / "profiles" / "public-safety" / "RULES.md"
@@ -344,12 +349,29 @@ def as_dict(item: Any) -> dict[str, Any]:
 
 
 def main() -> int:
-    required_env = ["OPENAI_API_KEY", "TLR_MCP_SECRET"]
+    if os.getenv("AI_PROCESSING_ENABLED", "").lower() != "true":
+        print("Paid processing disabled; set AI_PROCESSING_ENABLED=true after validation.")
+        return 0
+    budget_enabled = os.getenv("AI_BUDGET_ENABLED", "").strip().lower() != "false"
+    required_env = ["OPENAI_API_KEY", "TLR_MCP_SECRET", "TLR_MCP_URL"]
+    if budget_enabled:
+        required_env.append("AI_BUDGET_SECRET")
+    else:
+        print("WARNING: daily budget enforcement explicitly disabled.")
     absent = [name for name in required_env if not os.getenv(name)]
     if absent:
         print("Missing required GitHub Actions secrets/environment variables: "
               + ", ".join(absent))
         return 2
+
+    try:
+        if not needs_ai(get_work(MCP_URL, os.environ["TLR_MCP_SECRET"])):
+            print("No eligible work; no OpenAI request made.")
+            return 0
+    except Exception as exc:
+        print(f"Preflight failed; no OpenAI request made: {type(exc).__name__}")
+        return 4
+
 
     try:
         repository_context = read_required_files()
@@ -415,33 +437,29 @@ Repository instructions and local references for this run:
         "Do not invent incidents or posts when there is no eligible work."
     )
 
-    client = OpenAI()
-    tools: list[dict[str, Any]] = [
-        {
-            "type": "mcp",
-            "server_label": "tlr_scribe",
-            "server_description": (
-                "The authenticated TLR Scribe connector for Radio.bc-scanner.org. "
-                "Use its tools to retrieve and process scanner alert work."
-            ),
-            "server_url": MCP_URL,
-            "authorization": os.environ["TLR_MCP_SECRET"],
-            "require_approval": "never",
-            "allowed_tools": MCP_TOOLS,
-        },
-        *FUNCTIONS,
-    ]
+    client = OpenAI(max_retries=0, timeout=120)
+    mcp = MCPClient(MCP_URL, os.environ["TLR_MCP_SECRET"], MCP_TOOLS)
+    budget = BudgetClient(MCP_URL, os.environ["AI_BUDGET_SECRET"]) if budget_enabled else None
+    pricing = Pricing(MODEL) if budget_enabled else None
+    tools = [*mcp.discover(), *FUNCTIONS]
 
     history: list[Any] = [
         {"role": "developer", "content": developer_prompt},
         {"role": "user", "content": user_prompt},
     ]
 
+    # These limits require independent verification before removing the fail-closed stop.
+    input_bound = int(os.getenv("AI_VERIFIED_INPUT_BOUND") or "64000")
+    output_limit = 2048
     local_tool_cache: dict[str, dict[str, Any]] = {}
+    seen_calls: set[str] = set()
+    tool_count = 0
+    total_input = total_output = total_cost = request_count = 0
 
     try:
         for _ in range(15):
-            response = client.responses.create(
+            response = guarded_request(client, budget, pricing,
+                input_bound=input_bound, output_limit=output_limit,
                 model=MODEL,
                 reasoning={"effort": "medium"},
                 input=history,
@@ -450,17 +468,25 @@ Repository instructions and local references for this run:
                 store=False,
             )
 
+            request_count += 1
+            total_input += response.usage.input_tokens
+            total_output += response.usage.output_tokens
+            total_cost += pricing.actual(response.usage) if pricing else 0
+            print(f"Completed request {request_count}; estimated cost: " + (f"${total_cost / 1000000:.6f}" if pricing else "not tracked"))
+            if response.status != "completed":
+                print("Stopped: incomplete API response.")
+                return 3
             output_items = [as_dict(item) for item in response.output]
             history.extend(output_items)
 
             local_calls = [
                 item for item in output_items
                 if item.get("type") == "function_call"
-                and item.get("name") in {
+                and (item.get("name", "").startswith("mcp_") or item.get("name") in {
                     "local_reference_search",
                     "read_public_safety_module",
                     "match_brazoria_road",
-                }
+                })
             ]
 
             if not local_calls:
@@ -469,13 +495,6 @@ Repository instructions and local references for this run:
                     print(final_text)
                 else:
                     print("TLR Scribe cycle finished; no additional text returned.")
-                usage = getattr(response, "usage", None)
-                if usage:
-                    print(
-                        "API usage — input tokens: "
-                        f"{getattr(usage, 'input_tokens', 'n/a')}; output tokens: "
-                        f"{getattr(usage, 'output_tokens', 'n/a')}"
-                    )
                 return 0
 
             for call in local_calls:
@@ -498,11 +517,25 @@ Repository instructions and local references for this run:
                     f"cache={'hit' if cache_hit else 'miss'}"
                 )
 
-                result = call_local_function(
-                    name,
-                    arguments,
-                    local_tool_cache,
-                )
+                parsed = json.loads(arguments)
+                if not isinstance(parsed, dict):
+                    raise ValueError("Tool arguments must be an object")
+                signature = json.dumps([name, parsed], sort_keys=True, separators=(",", ":"))
+                tool_count += 1
+                if tool_count > 30:
+                    print("Stopped: total tool-call limit reached.")
+                    return 3
+                # Read-only MCP calls may legitimately change as work progresses.
+                repeatable = {"mcp_get_work", "mcp_recent_items", "mcp_post_list"}
+                if signature in seen_calls and name not in repeatable:
+                    print("Stopped: duplicate tool call: " + name)
+                    return 3
+                seen_calls.add(signature)
+
+                if name.startswith("mcp_"):
+                    result = mcp.call(name[4:], json.loads(arguments))
+                else:
+                    result = call_local_function(name, arguments, local_tool_cache)
 
                 history.append({
                     "type": "function_call_output",
@@ -522,6 +555,25 @@ Repository instructions and local references for this run:
                 message = message.replace(secret_value, "[REDACTED]")
         print(f"TLR Scribe API/connector failure: {type(exc).__name__}: {message}")
         return 4
+
+    finally:
+        print(f"Settled cycle totals: requests={request_count}; "
+              f"input_tokens={total_input}; output_tokens={total_output}; "
+              f"cost_usd={total_cost / 1000000:.6f}; tools={tool_count}" if pricing else
+              f"Unbudgeted cycle: requests={request_count}; input_tokens={total_input}; output_tokens={total_output}; tools={tool_count}")
+        if budget_enabled:
+            print("Unsettled reservations, if any, remain charged against the daily allowance.")
+        try:
+            status = budget.status() if budget else None
+            if status is None:
+                print("Daily budget disabled.")
+            else:
+                print(f"Daily ledger: used_usd={status['used_micros'] / 1000000:.6f}; remaining_usd={status['remaining_micros'] / 1000000:.6f}")
+                if status.get("warning"):
+                    print("WARNING: daily budget warning threshold reached.")
+
+        except Exception:
+            print("Daily ledger status unavailable.")
 
 
 if __name__ == "__main__":
