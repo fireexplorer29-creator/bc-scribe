@@ -19,6 +19,10 @@ from typing import Any
 
 from openai import OpenAI
 from ai_preflight import get_work, needs_ai
+from ai_mcp_client import MCPClient
+from ai_budget_client import BudgetClient
+from ai_cost import Pricing
+from ai_guarded_request import guarded_request
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = os.getenv("OPENAI_MODEL", "gpt-6-luna")
@@ -345,7 +349,7 @@ def as_dict(item: Any) -> dict[str, Any]:
 
 
 def main() -> int:
-    required_env = ["OPENAI_API_KEY", "TLR_MCP_SECRET", "TLR_MCP_URL"]
+    required_env = ["OPENAI_API_KEY", "TLR_MCP_SECRET", "TLR_MCP_URL", "AI_BUDGET_SECRET"]
     absent = [name for name in required_env if not os.getenv(name)]
     if absent:
         print("Missing required GitHub Actions secrets/environment variables: "
@@ -428,33 +432,26 @@ Repository instructions and local references for this run:
         "Do not invent incidents or posts when there is no eligible work."
     )
 
-    client = OpenAI()
-    tools: list[dict[str, Any]] = [
-        {
-            "type": "mcp",
-            "server_label": "tlr_scribe",
-            "server_description": (
-                "The authenticated TLR Scribe connector for Radio.bc-scanner.org. "
-                "Use its tools to retrieve and process scanner alert work."
-            ),
-            "server_url": MCP_URL,
-            "authorization": os.environ["TLR_MCP_SECRET"],
-            "require_approval": "never",
-            "allowed_tools": MCP_TOOLS,
-        },
-        *FUNCTIONS,
-    ]
+    client = OpenAI(max_retries=0, timeout=120)
+    mcp = MCPClient(MCP_URL, os.environ["TLR_MCP_SECRET"], MCP_TOOLS)
+    budget = BudgetClient(MCP_URL, os.environ["AI_BUDGET_SECRET"])
+    pricing = Pricing(MODEL)
+    tools = [*mcp.discover(), *FUNCTIONS]
 
     history: list[Any] = [
         {"role": "developer", "content": developer_prompt},
         {"role": "user", "content": user_prompt},
     ]
 
+    # These limits require independent verification before removing the fail-closed stop.
+    input_bound = int(os.environ["AI_VERIFIED_INPUT_BOUND"])
+    output_limit = 2048
     local_tool_cache: dict[str, dict[str, Any]] = {}
 
     try:
         for _ in range(15):
-            response = client.responses.create(
+            response = guarded_request(client, budget, pricing,
+                input_bound=input_bound, output_limit=output_limit,
                 model=MODEL,
                 reasoning={"effort": "medium"},
                 input=history,
@@ -469,11 +466,11 @@ Repository instructions and local references for this run:
             local_calls = [
                 item for item in output_items
                 if item.get("type") == "function_call"
-                and item.get("name") in {
+                and (item.get("name", "").startswith("mcp_") or item.get("name") in {
                     "local_reference_search",
                     "read_public_safety_module",
                     "match_brazoria_road",
-                }
+                })
             ]
 
             if not local_calls:
@@ -511,11 +508,10 @@ Repository instructions and local references for this run:
                     f"cache={'hit' if cache_hit else 'miss'}"
                 )
 
-                result = call_local_function(
-                    name,
-                    arguments,
-                    local_tool_cache,
-                )
+                if name.startswith("mcp_"):
+                    result = mcp.call(name[4:], json.loads(arguments))
+                else:
+                    result = call_local_function(name, arguments, local_tool_cache)
 
                 history.append({
                     "type": "function_call_output",
