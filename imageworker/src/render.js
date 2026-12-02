@@ -86,7 +86,7 @@ export function buildSvg({ line1, line2, line3, accent, mapPngBase64, logoPngBas
 </svg>`;
 }
 
-// The 16:9 text banner (no map, square shape).
+// The 1.91:1 text banner (no map, square shape).
 function buildBanner({ l1, line2, line3, a, logoPngBase64 }) {
   const H = BANNER_HEIGHT;
   const textW = logoPngBase64 ? WIDTH - 50 - BANNER_LOGO - 10 - 24 : WIDTH - 100;
