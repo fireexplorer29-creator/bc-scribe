@@ -21,7 +21,7 @@ from openai import OpenAI
 from ai_preflight import get_work, needs_ai
 
 ROOT = Path(__file__).resolve().parents[1]
-MODEL = os.getenv("OPENAI_MODEL", "gpt-6.2-astra")
+MODEL = os.getenv("OPENAI_MODEL", "gpt-6-luna")
 MCP_URL = os.getenv("TLR_MCP_URL", "")
 
 CORE_FILE = ROOT / "CORE.md"
