@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from openai import OpenAI
-from ai_preflight import get_work, needs_ai
+from ai_preflight import get_work, maintenance_needed
 from ai_mcp_client import MCPClient
 from ai_budget_client import BudgetClient
 from ai_cost import Pricing
@@ -365,7 +365,9 @@ def main() -> int:
         return 2
 
     try:
-        if not needs_ai(get_work(MCP_URL, os.environ["TLR_MCP_SECRET"])):
+        if not maintenance_needed(MCP_URL, os.environ["TLR_MCP_SECRET"],
+                                  get_work(MCP_URL, os.environ["TLR_MCP_SECRET"]),
+                                  optimize=os.getenv("AI_MAINTENANCE_OPTIMIZATION", "").strip().lower() == "true"):
             print("No eligible work; no OpenAI request made.")
             return 0
     except Exception as exc:
