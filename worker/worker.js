@@ -1057,6 +1057,8 @@ async function handleStatus(request, url, env, ctx) {
     DISCORD_DRAFTS: env.DISCORD_WEBHOOK_DRAFTS ? "set" : "default",
     DISCORD_POSTS: env.DISCORD_WEBHOOK_POSTS ? "set" : "default",
     DISCORD_LOG: env.DISCORD_WEBHOOK_LOG ? "set" : "default",
+    WAKES: fixedEvery(env) ? `fixed every ${fixedEvery(env)} min, urgent within ${Number(env.WAKE_FIXED_URGENT_MINUTES ?? 3) || "the slot"}` : `event-driven (every ${env.WAKE_EVERY_MINUTES ?? 3} min at most)`,
+    recent_wakes: env.SEEN ? (safeParse((await env.SEEN.get("wake:log")) || "[]") || []).map((w) => `${localTime(w.at)} ${w.ok ? "" : "FAILED "}${w.light ? "(light) " : ""}${w.reason}`) : [],
     ACTIVE_INCIDENT: env.SEEN ? (Date.now() - Number((await env.SEEN.get("ctx:active")) || 0) < 300000 ? "yes (wakes every " + (env.ACTIVE_FIRE_EVERY_MINUTES ?? 2) + " min or faster)" : "no") : "n/a",
   };
 
@@ -1676,6 +1678,14 @@ async function wakeWithRetry(env, reason, light = false) {
   let ok = false;
   try { ok = await fireClaude(env, { talkgroupLabel: reason }, { timestamp: Date.now() }, light); }
   catch (e) { console.log("claude fire error", String(e)); }
+  if (env.SEEN) {
+    // Last 20 wakes with their reason, for /status (why did Claude run at 6:41?).
+    try {
+      const log = safeParse((await env.SEEN.get("wake:log")) || "[]") || [];
+      log.unshift({ at: Date.now(), reason: String(reason).slice(0, 140), light: !!light, ok });
+      await env.SEEN.put("wake:log", JSON.stringify(log.slice(0, 20)), { expirationTtl: 3 * 86400 });
+    } catch {}
+  }
   if (ok && env.SEEN) {
     // Remember WHICH task was woken: only that task's run log ends the run (a light run's log, or a
     // manual run of the other task, must not let a second run start while this one is still going).
@@ -1691,7 +1701,9 @@ async function wakeWithRetry(env, reason, light = false) {
     return false;
   }
   await env.SEEN.put("wake:tries", String(tries));
-  await releaseWake(env);
+  // FIXED-TIME RUNS: keep the failed attempt as the last wake, so the retry waits WAKE_FIXED_URGENT_MINUTES.
+  // A fire that reports an error can still have started a run; resetting here caused runs 2 minutes apart.
+  if (!fixedEvery(env)) await releaseWake(env);
   await env.SEEN.put("wake:pending", JSON.stringify({ reason: `retry ${tries}: ${reason}`, gapMin: 1, light, urgent: true }));
   console.log(`wake: failed, will retry next minute (try ${tries}) -`, reason);
   return false;

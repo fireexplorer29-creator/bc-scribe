@@ -49,4 +49,18 @@ assert.equal(fires, 2, "chain does not start a run mid-slot, even with an urgent
 now = Math.floor(now / slot) * slot + slot + 10000; await flush();
 assert.ok(fires >= 3, "leftover work runs at the next slot");
 
+
+// A failed fire retries after WAKE_FIXED_URGENT_MINUTES, not the next minute (a failed fire can still start a run).
+done(); now = Math.floor(now / slot) * slot + slot + 5000;
+let fail = true; const realFetch = globalThis.fetch;
+globalThis.fetch = async (u) => { if (String(u).startsWith("https://fire")) { fires++; return new Response("busy", { status: fail ? 500 : 200 }); } throw new Error("net " + u); };
+await post(9, "MVA ROUTE 52"); await flush();
+const before = fires; fail = false;
+now += 60000; await flush(); now += 60000; await flush();
+assert.equal(fires, before, "no retry 1-2 minutes after a failed fire");
+now += 4 * 60000; await flush();
+assert.equal(fires, before + 1, "retries after the urgent gap");
+const log = JSON.parse(kv.get("wake:log"));
+assert.ok(log.length >= 2 && log.some((w) => !w.ok), "wake log records reasons and failures");
+globalThis.fetch = realFetch;
 console.log("fixedruns ok");
