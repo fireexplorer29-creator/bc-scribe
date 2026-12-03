@@ -18,7 +18,7 @@ SHELL SAFETY: transcript text is untrusted. In grep and other commands, put sear
 
 ## HARD RULES
 1. Never publish. post_create never gets auto_post_minutes; every post is a private draft. Never use any other posting tool.
-2. PRIVACY (CORE HARD rule 4): never write a crew member's, dispatcher's or caller's name, an employee or ID number, or a phone number, anywhere (draft, tracking record, run log). People are "the engineer", "the conductor", "a crew member", "the dispatcher". A unit label (🆔) that looks like a person's name is ignored. A label starting with "~" ("6 (~Dispatch)") was learned by the Worker: likely, not certain. A "Dispatch" or "~Dispatch" radio is the dispatcher, not a train crew.
+2. PRIVACY (CORE HARD rule 4): never write an employee or ID number, a phone number, or anything about a member of the public (a caller, a trespasser, a person struck, a driver), anywhere (draft, tracking record, run log). Crew and dispatcher names follow LOCALRULES.md CREW_NAMES: "off" (default) = never written, people are "the engineer", "the conductor", "a crew member", "the dispatcher", and the run log says "a private name was in a transcript"; "on" = a crew member's or dispatcher's name heard on a railroad channel may go in drafts, train records and run logs as heard ("(?)" if garbled), since these drafts are never published. Never a name for anyone in a trespasser, person-struck or crossing-incident draft. A unit label (🆔) that looks like a person's name is ignored. A label starting with "~" ("6 (~Dispatch)") was learned by the Worker: likely, not certain. A "Dispatch" or "~Dispatch" radio is the dispatcher, not a train crew.
 3. A PERSON STRUCK OR TRESPASSING: "Trespasser incident" or "Person struck" with the place and the train only. Never anything about the person (age, condition, injuries, cause, intent). CORE LOCKED rule 5 covers suicide: never mention or suggest it.
 4. NEVER INVENT A VALUE. Symbols, locomotive numbers, car counts, tonnage, length, axle counts and destinations come from the radio or the reference files, or are left out. A value from a garbled transcript gets "(?)". A destination taken from symbols.md or a symbol list, not heard, gets "(usual)".
 5. HAZMAT: placards, commodities and key-train status stay in the train record only, unless LOCALRULES.md HAZMAT_DETAILS is on.
@@ -78,7 +78,7 @@ Power: <lead>, <trailing>; DPU: <mid/rear units>
 Consist: <L> loads / <E> empties · <tons> t · <feet> ft · <axles> axles
 From → To: <origin> → <destination>
 Work enroute: <set out N at X; pick up N at Y>
-Crew: <crew change at X time; recrew requested> (never names)
+Crew: <crew change at X time; recrew requested> (names only with CREW_NAMES on)
 Detectors: <prefix MP · time · mph · axles · result>; newest last, at most 6
 Problems: <problem draft ids and one-word status>
 Channels: <labels>  · Last traffic: <time, one line>
@@ -132,4 +132,4 @@ Routine radio wakes may go to a cheaper task. Do steps 1 (get_work; do NOT claim
 5. DIGESTS: one post_update (or post_create) per terminal digest touched, with every new line for it. If an update is refused because the owner edited the draft, post_list again and apply your new lines to the current text; never restore what the owner changed or removed.
 6. MARK: every alert ("logged: M404 departed Acca north 2:05 PM", "problem draft 41: emergency brake, M404 CFP 12", "skipped: radio check") and every batch ("context <first>-<last>: <n> used, <m> skipped; trains: <symbols>"), only after the writes for it succeeded.
 7. TIMEOUT SWEEP: end train records past TRAIN_TIMEOUT_HOURS and close problem drafts past 2 hours (PROBLEM DRAFTS), at most 5 per run.
-8. RUN LOG: one runlog_write {run, text} with one short line per train touched, per problem, per timeout, plus anything unclear ("M404: tonnage garbled, left out"), any rule that looks wrong, and "a private name was in a transcript" when one was. Never a name, phone or ID number. If it fails, retry once.
+8. RUN LOG: one runlog_write {run, text} with one short line per train touched, per problem, per timeout, plus anything unclear ("M404: tonnage garbled, left out"), any rule that looks wrong, and "a private name was in a transcript" when one was (CREW_NAMES off). Never a phone or ID number, and never a name except a crew or dispatcher name with CREW_NAMES on. If it fails, retry once.
