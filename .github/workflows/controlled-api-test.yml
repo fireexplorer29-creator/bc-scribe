@@ -1,0 +1,54 @@
+name: Controlled API test
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: "Type TEST to authorize one minimal paid response"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bc-scribe-controlled-api-test
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: inputs.confirmation == 'TEST'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install "openai==3.60.0"
+      - name: Test restricted Responses access
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          python - <<'PY'
+          from openai import OpenAI
+          client = OpenAI(max_retries=0, timeout=30)
+          model = "gpt-6-luna"
+          prompt = "Reply with exactly OK."
+          try:
+              count = client.responses.input_tokens.count(model=model, input=prompt)
+              print("Counted input tokens:", count.input_tokens)
+              if not 0 < count.input_tokens <= 128:
+                  raise ValueError("Unexpected input token count")
+              result = client.responses.create(
+                  model=model, input=prompt, max_output_tokens=64,
+                  store=False, service_tier="default"
+              )
+              print("Status:", result.status)
+              print("Usage:", result.usage)
+              if result.status != "completed" or result.output_text.strip() != "OK":
+                  raise ValueError("Unexpected response")
+              print("Controlled API test passed")
+          except Exception as exc:
+              print("Test failed:", type(exc).__name__, getattr(exc, "status_code", None))
+              raise SystemExit(1) from None
+          PY
