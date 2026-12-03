@@ -1,0 +1,77 @@
+name: Budget integration test
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: "Type TEST to authorize one budgeted response"
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: tlr-scribe-radio-bc-scanner
+  cancel-in-progress: false
+jobs:
+  test:
+    if: inputs.confirmation == 'TEST' && vars.AI_PROCESSING_ENABLED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install "openai==3.60.0"
+      - name: Verify reservation and settlement
+        working-directory: local
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          AI_BUDGET_SECRET: ${{ secrets.AI_BUDGET_SECRET }}
+          TLR_MCP_URL: ${{ vars.TLR_MCP_URL }}
+          AI_PRICED_MODEL: ${{ vars.AI_PRICED_MODEL }}
+          AI_INPUT_USD_PER_MILLION: ${{ vars.AI_INPUT_USD_PER_MILLION }}
+          AI_MAX_INPUT_USD_PER_MILLION: ${{ vars.AI_MAX_INPUT_USD_PER_MILLION }}
+          AI_OUTPUT_USD_PER_MILLION: ${{ vars.AI_OUTPUT_USD_PER_MILLION }}
+        run: |
+          python - <<'PY'
+          import os
+          from openai import OpenAI
+          from ai_budget_client import BudgetClient
+          from ai_cost import Pricing
+          from ai_guarded_request import guarded_request
+          class ObservedBudget(BudgetClient):
+              def reserve(self, amount):
+                  key = super().reserve(amount)
+                  self.reserved = amount
+                  print("Reserved microdollars:", amount)
+                  return key
+              def settle(self, key, amount):
+                  result = super().settle(key, amount)
+                  self.settled = amount
+                  print("Settled microdollars:", amount)
+                  return result
+          try:
+              model = "gpt-6-luna"
+              pricing = Pricing(model)
+              budget = ObservedBudget(os.environ["TLR_MCP_URL"], os.environ["AI_BUDGET_SECRET"])
+              before = budget.status()
+              if pricing.cost(128, 64) > 1000:
+                  raise ValueError("Test reservation exceeds one tenth of a cent")
+              print("Before:", before)
+              result = guarded_request(OpenAI(max_retries=0), budget, pricing,
+                  input_bound=128, output_limit=64, model=model,
+                  input="Reply with exactly OK.", store=False)
+              after = budget.status()
+              print("After:", after)
+              print("Usage:", result.usage)
+              if result.status != "completed" or result.output_text.strip() != "OK":
+                  raise ValueError("Unexpected response")
+              if before["remaining_micros"] - after["remaining_micros"] != budget.settled:
+                  raise ValueError("Ledger balance mismatch or concurrent activity")
+              if budget.settled != pricing.actual(result.usage):
+                  raise ValueError("Settlement mismatch")
+              print("Budget integration test passed")
+          except Exception as exc:
+              print("Test failed:", type(exc).__name__, getattr(exc, "status_code", None))
+              raise SystemExit(1) from None
+          PY
