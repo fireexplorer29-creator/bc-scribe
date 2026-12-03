@@ -1,5 +1,6 @@
 import unittest
-from ai_preflight import needs_ai
+from ai_preflight import needs_ai, maintenance_needed
+from unittest.mock import patch
 
 def empty():
     return dict(new_alerts=[], new_context=[], open_incidents=[],
@@ -44,6 +45,31 @@ class PreflightTests(unittest.TestCase):
             with self.subTest(key=key):
                 with self.assertRaises(ValueError):
                     needs_ai(dict(empty(), **{key: value}))
+
+class MaintenanceTests(unittest.TestCase):
+    @patch("ai_preflight._read_tool")
+    def test_corrections_only(self, read):
+        read.return_value = {"posts": []}
+        work = dict(empty(), corrections=[{"id": 1}])
+        self.assertFalse(maintenance_needed("url", "secret", work, optimize=True))
+        self.assertTrue(maintenance_needed("url", "secret", work))
+        read.assert_called_once_with("url", "secret", "post_list")
+
+    @patch("ai_preflight._read_tool")
+    def test_existing_posts(self, read):
+        read.return_value = {"posts": [{"id": 1}]}
+        self.assertTrue(maintenance_needed("url", "secret", empty(), optimize=True))
+
+    @patch("ai_preflight._read_tool")
+    def test_new_work(self, read):
+        self.assertTrue(maintenance_needed("url", "secret", dict(empty(), new_alerts=[{"id": 1}]), optimize=True))
+        read.assert_not_called()
+
+    @patch("ai_preflight._read_tool")
+    def test_invalid_post_list(self, read):
+        read.return_value = {}
+        with self.assertRaises(ValueError):
+            maintenance_needed("url", "secret", empty(), optimize=True)
 
 if __name__ == "__main__":
     unittest.main()
