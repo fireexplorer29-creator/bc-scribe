@@ -2,7 +2,7 @@
 
 ## Flow
 1. **Ingest.** ThinLine Radio sends alerts to the Worker's webhook. A backup poller (`POLL=on`, every minute) reads TLR's transcripts API for alert keywords the webhook missed, and while an incident is active it saves the surrounding radio traffic as context batches (`CONTEXT=on`).
-2. **Wake.** The Worker batches new items and fires the Claude scheduled task through its API trigger, at most every `WAKE_EVERY_MINUTES` (urgent words sooner). Routine wakes can go to a cheaper light task. A run counts as in progress until its run log arrives.
+2. **Wake.** The Worker batches new items and fires the Claude scheduled task through its API trigger, at most every `WAKE_EVERY_MINUTES` (urgent words sooner). To save usage, `WAKE_FIXED_MINUTES` (e.g. 15) switches to fixed clock-slot runs instead: at most one run per slot, only when work is waiting, urgent alerts still within `WAKE_FIXED_URGENT_MINUTES` (default 3). Routine wakes can go to a cheaper light task. A run counts as in progress until its run log arrives.
 3. **Agent run.** The task calls `get_work` on the scribe connector (MCP at `/mcp`), reads `CORE.md`, the profile's `RULES.md` and `local/`, and creates or updates drafts, tracking records and the storm tracker. It finishes with `runlog_write`.
 4. **Review.** Drafts appear on `/review` (Cloudflare Access). The owner edits, publishes, holds or discards them. Scheduled auto-posts, when enabled, publish after a delay unless held.
 5. **Publish.** The Worker posts to the Facebook Page (Graph API), or through Publer with `PUBLISHER=publer` (docs/PUBLISHING.md), and edits live posts as updates arrive. Discord and Pushover get notices.

@@ -99,6 +99,7 @@ function buildHead(h) {
   return [[h.label, h.place].map((x) => (x || "").trim()).filter(Boolean).join(" · "), [h.loc, h.date].map((x) => (x || "").trim()).filter(Boolean).join(" · ")];
 }
 const pubName = () => (state.list && state.list.publisher) || "Facebook";
+const noImages = () => !!((state.list && state.list.images === "none") || (state.post && state.post.images === "none")); // IMAGE_MAP=none: posts go out text only
 function imgSrc(image) { if (!image) return ""; const q = new URLSearchParams(image); return API + "image?" + q.toString(); }
 const TABS = [["draft", "Drafts"], ["scheduled", "Auto-posts"], ["published", "Live"], ["prayers", "🙏"], ["stats", "📊"], ["fixes", "Fixes"], ["radios", "Radios"], ["logs", "Run logs"]];
 function setHeader(title, showBack, showTabs) {
@@ -161,7 +162,7 @@ async function showList(quiet) {
     const kick = p.state === "scheduled" ? `<span style="color:var(--fire)">Auto-post at ${esc(p.auto_post_at)}</span>`
       : p.state === "failed" ? `<span style="color:var(--red)">Publish failed</span>`
       : p.state === "published" ? `Published ${esc(p.published)}${p.reach != null ? ` · 👁 ${p.reach}` : ""}${p.prayers != null ? ` · 🙏 ${p.prayers}/${p.comments}` : ""}` : `${p.owner_edited ? "Edited by you · " : ""}Updated ${esc(p.updated)}`;
-    const thumb = p.image ? `<img class="thumb" loading="lazy" alt="" src="${imgSrc(p.image)}">` : `<div class="thumb"></div>`;
+    const thumb = p.image && !noImages() ? `<img class="thumb" loading="lazy" alt="" src="${imgSrc(p.image)}">` : `<div class="thumb"></div>`;
     const h = parseHead(p.text);
     return `<a class="card" href="#post-${p.id}">${thumb}<div class="meta"><span class="kicker">${kick}</span><span class="title">${esc([h.label, h.place].filter(Boolean).join(" · "))}</span><span class="small">${esc(h.loc)}</span></div></a>`;
   }).join("");
@@ -209,7 +210,8 @@ async function showPost(id, quiet) {
   setHeader(p.state === "published" ? "Live post" : p.state === "scheduled" ? "Auto-post" : "Review draft", true, false);
   const editable = ["draft", "scheduled", "failed", "published"].includes(p.state);
   const canPublish = ["draft", "scheduled", "failed"].includes(p.state);
-  const img = p.image ? `<img class="mapimg" alt="Map image for this post" src="${imgSrc(p.image)}">` : `<div class="box small">No map image.</div>`;
+  const img = noImages() ? `<div class="box small">Images are off (IMAGE_MAP=none): this posts as text only. The map point is still checked; see it under Fix location.</div>`
+    : p.image ? `<img class="mapimg" alt="Map image for this post" src="${imgSrc(p.image)}">` : `<div class="box small">No map image.</div>`;
   $("#main").innerHTML = `
     <div class="box small" id="newer" style="display:none;cursor:pointer;color:var(--fire)" onclick="state.post=null;route()"></div>
     ${img}
@@ -250,7 +252,7 @@ async function showPost(id, quiet) {
   if ($("#xshare")) $("#xshare").onclick = async () => {
     const text = xText(p.text);
     try {
-      if (p.image && navigator.canShare) {
+      if (p.image && !noImages() && navigator.canShare) {
         const blob = await (await fetch(imgSrc(p.image))).blob();
         const file = new File([blob], "map.png", { type: blob.type || "image/png" });
         if (navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], text }); return; }
@@ -279,6 +281,7 @@ async function showFix(id) {
     <label>Town, county and state<input id="f_place" value="${esc(placePart || "")}"></label>
     <label>Location line<input id="f_loc" value="${esc(locPart || "")}"></label>
     <h2>Map image</h2>
+    ${noImages() ? `<div class="box small">Images are off (IMAGE_MAP=none): posts go out as text only. The map point still has to be found before an auto-post publishes, so fix it here.</div>` : ""}
     <div class="seg" role="group" aria-label="How the location is marked">${MODES.map(([k, v]) => `<button data-m="${k}" class="${img.mode === k ? "on" : ""}">${v}</button>`).join("")}</div>
     <div class="small" id="modehelp"></div>
     <label>Find this place (address, cross streets or town)<input id="f_q" value="${esc(img.q)}"></label>

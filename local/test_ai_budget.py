@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,15 +13,15 @@ class BudgetTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / "budget.db"
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.executescript(SCHEMA)
 
     def reserve(self, key, amount, day=DAY):
-        with sqlite3.connect(self.path, timeout=10) as db:
+        with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
             db.execute("INSERT INTO ai_budget_requests(request_id,budget_day,reserved_micros) VALUES (?,?,?)", (key,day,amount))
 
     def settle(self, key, amount):
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("UPDATE ai_budget_requests SET actual_micros=? WHERE request_id=?", (amount,key))
 
     def test_concurrent(self):

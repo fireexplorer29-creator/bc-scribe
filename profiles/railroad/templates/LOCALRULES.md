@@ -5,7 +5,7 @@ profiles/railroad/RULES.md is the shared rulebook. This file holds what is speci
 PAGE
 - PROFILE: railroad
 - PAGE_NAME: Example Rail Scribe
-- AREA: <the area covered, e.g. "Example City, ST">
+- AREA: <the area covered, e.g. "Example City, ST">   (more than one area: list them all here and map each to its TLR system in areas.csv)
 - TIMEZONE: America/New_York
 
 SETTINGS
@@ -16,6 +16,7 @@ SETTINGS
 - BLOCKED_CROSSING_MINUTES: 10   (a crossing blocked longer than this is a crossing_incident)
 - HAZMAT_DETAILS: off   (on = placards and commodities may appear in digests and drafts)
 - AXLES_TO_CARS: off   (on = detector axle counts may be shown as approximate car counts, axles / 4)
+- CREW_NAMES: off   (on = crew and dispatcher names heard on the radio may go in drafts, train records and run logs; these drafts are never published. Never member-of-the-public names, phone or ID numbers.)
 
 DIGEST RAILROADS
 - Terminal digests: the terminals in terminals.csv.

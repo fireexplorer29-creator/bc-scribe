@@ -1,4 +1,4 @@
-railroad,subdivision,prefix,mp,name,type,notes
-EXRR,Main Sub,MS,14.6,Example Creek,detector,"hot box and dragging equipment, tracks 1 and 2"
-EXRR,Main Sub,MS,22.0,CP Smith,control point,"end of double track"
-EXRR,Branch Sub,BR,8.3,Mill Junction,junction,"short line interchange"
+railroad,subdivision,prefix,mp,name,type,notes,area
+EXRR,Main Sub,MS,14.6,Example Creek,detector,"hot box and dragging equipment, tracks 1 and 2",
+EXRR,Main Sub,MS,22.0,CP Smith,control point,"end of double track",
+EXRR,Branch Sub,BR,8.3,Mill Junction,junction,"short line interchange",
