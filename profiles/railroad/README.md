@@ -23,6 +23,7 @@ The Worker is the same for every profile; these settings make it fit railroad tr
 | `STALE_DRAFT_HOURS` | `48` | yesterday's digest stays on the review page |
 | `WEATHER` | `off` | no NWS checks |
 | `POLL_TALKGROUPS`, `CONTEXT_TALKGROUPS` | empty | the TLR user behind `TLR_API_KEY` should see only the railroad channels |
+| (several areas) `POLL_TALKGROUPS`, `CONTEXT_TALKGROUPS` | ref pairs, e.g. `51087/*,21111/41,21111/51` | when a feed carries railroads you don't log yet, list only the channels in `channels.csv` (`<system ref>/<talkgroup ref>`, or `<system ref>/*` for a whole system) so their chatter doesn't crowd the batches |
 
 Urgent words regex (the same value for both):
 ```
