@@ -78,7 +78,7 @@ Power: <lead>, <trailing>; DPU: <mid/rear units>
 Consist: <L> loads / <E> empties · <tons> t · <feet> ft · <axles> axles
 From → To: <origin> → <destination>
 Work enroute: <set out N at X; pick up N at Y>
-Crew: <crew change at X time; recrew requested> (names only with CREW_NAMES on)
+Crew: <on duty <time>; crew change at X time; recrew requested> (names only with CREW_NAMES on)
 Detectors: <prefix MP · time · mph · axles · result>; newest last, at most 6
 Problems: <problem draft ids and one-word status>
 Channels: <labels>  · Last traffic: <time, one line>
