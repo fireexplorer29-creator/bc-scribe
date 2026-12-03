@@ -15,7 +15,8 @@ LIVE LISTEN LINKS
 - LISTEN_LINKS_ENABLED: on (off = omit the incident-specific listening section; keep the standard footer).
 - Section heading: 🎧 LISTEN LIVE
 - Use local/listen_links.csv as the authoritative feed inventory. Use the originating TLR alert's system and talkgroup references as the primary feed selection key. Match only initiating and subsequent confirmed dispatch alerts belonging to this incident, never incident city or unrelated context traffic. Never invent URLs.
-- Include feed name and URL on separate lines before the standard footer. Deduplicate URLs; prefer a single feed covering all matched dispatch channels where possible, then city-specific feeds for ties. For remaining ties use ascending feed_id.
+- Include feed name and URL on separate lines before the standard footer. Deduplicate URLs. Prefer regional feeds for each matched dispatch reference; use city feeds only for references not covered by any enabled regional feed. Choose the minimum number of feeds covering those references. For Jones Creek Fire [1/1532], prefer South End when otherwise equally suitable; West End may cover it when already needed. For remaining ties use ascending feed_id.
+- Listening coverage alone never enables webhook alerts or changes incident eligibility. Central EMS [1/1498] currently belongs to West End in the verified feed inventory.
 - Omit the section when no enabled feed matches. Preserve incident filtering and privacy rules. Do not add feeds based solely on unrelated traffic. Recompute on confirmed additional dispatches without duplicating the section.
 
 COVERAGE
