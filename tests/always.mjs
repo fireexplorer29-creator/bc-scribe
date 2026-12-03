@@ -47,3 +47,14 @@ check(custom.length === 1 && custom[0].urgent, "CONTEXT_URGENT_WORDS makes the e
 
 const bad = await run({ CONTEXT: "always", CONTEXT_URGENT_WORDS: "(" });
 check(bad.length === 1, "a broken CONTEXT_URGENT_WORDS regex falls back to the built-in list");
+
+// Talkgroup lists take "<system ref>/<talkgroup ref>" pairs and "<system ref>/*".
+calls.push({ callId: 13, timestamp: now - 60000, talkgroupLabel: "AAR041 LIRC Road", talkgroupRef: 41, systemRef: 21111, systemLabel: "Louisville", transcript: "EC one number twelve proceed from QSL ninety eight to the South Louisville yard limit" });
+const pair = await run({ CONTEXT: "always", CONTEXT_TALKGROUPS: "21111/41" });
+check(pair.length === 1 && /QSL ninety eight/.test(pair[0].body) && !/Q four oh four/.test(pair[0].body), "CONTEXT_TALKGROUPS pair 21111/41 keeps only that channel");
+const whole = await run({ CONTEXT: "always", CONTEXT_TALKGROUPS: "51087/*" });
+check(whole.length === 1 && /Q four oh four/.test(whole[0].body) && !/QSL/.test(whole[0].body), "CONTEXT_TALKGROUPS 51087/* keeps that system only");
+
+// Over CONTEXT_MAX_LINES: the rest waits, and the next minute bundles again (no backlog).
+const over = await run({ CONTEXT: "always", CONTEXT_MAX_LINES: "2" });
+check(over.length === 1 && t.kv.get("ctx:backlog") === "1", "a batch over CONTEXT_MAX_LINES sets the backlog flag");

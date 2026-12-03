@@ -71,7 +71,8 @@
  *   --- Backup transcript poller (catches alerts the webhook missed) ---
  *   POLL                "on" to enable (runs with the cron trigger "* * * * *").
  *   TLR_HOST            Your ThinLine address, e.g. https://scanner.example.com
- *   POLL_TALKGROUPS     Talkgroup labels to watch, comma-separated. Default: every channel.
+ *   POLL_TALKGROUPS     Talkgroups to watch, comma-separated: labels, talkgroup refs, "<system ref>/<talkgroup ref>"
+ *                       pairs ("21111/41") or whole systems ("21111/*"). Default: every channel.
  *   POLL_KEYWORDS       Words/phrases that make a transcript an alert. Default: DEFAULT_POLL_KEYWORDS.
  *   POLL_LOOKBACK_MINUTES  How far back each check looks. Default 20.
  *   POLL_MAX_PAGES      Max 200-call pages per check. Default 8.
@@ -89,7 +90,8 @@
  *   --- Context (other radio traffic during active incidents; needs POLL) ---
  *   CONTEXT             "on" to save radio traffic batches while an incident is active (an alert within
  *                       CONTEXT_WINDOW_MINUTES); "always" to save all traffic, alert or not (railroad).
- *   CONTEXT_TALKGROUPS  Channels used for context, comma-separated. Default: every channel.
+ *   CONTEXT_TALKGROUPS  Channels used for context, comma-separated, same forms as POLL_TALKGROUPS. Default: every channel.
+ *                       A busy feed that brings more than CONTEXT_MAX_LINES new lines bundles again the next minute.
  *   CONTEXT_WINDOW_MINUTES (60), CONTEXT_MIN_WORDS (6), CONTEXT_MAX_LINES (60),
  *   CONTEXT_EVERY_MINUTES (5), CONTEXT_FIRE_EVERY_MINUTES (30)  Batching and wake timing.
  *   CONTEXT_URGENT_FIRE_MINUTES  Traffic with an incident keyword wakes Claude within this long. Default 2.
@@ -391,7 +393,7 @@ async function pollTranscripts(env, ctx) {
   const sentNow = [];
   for (const r of results) {
     const tgLabel = String(r.talkgroupLabel || r.talkgroupName || "");
-    if (talkgroups.length && !talkgroups.includes(tgLabel.toLowerCase()) && !talkgroups.includes(String(r.talkgroupRef))) continue;
+    if (!tgListHas(talkgroups, r)) continue;
     const seenAs = r.callId != null ? await env.SEEN.get(`call:${r.callId}`) : null;
     let pending = null;
     if (seenAs === "webhook-notext") {
@@ -921,8 +923,7 @@ async function collectContext(env, results, keywords) {
   if (String(env.CONTEXT_URGENT || "on").toLowerCase() !== "off") {
     for (const r of results) {
       if (!isNewCall(r)) continue;
-      const tg = String(r.talkgroupLabel || r.talkgroupName || "").toLowerCase();
-      if (ctxTalkgroups.length && !ctxTalkgroups.includes(tg)) continue;
+      if (!tgListHas(ctxTalkgroups, r)) continue;
       if (junkReason(String(r.transcript || "").trim())) continue;
       const strong = urgentContextRe(env).test(String(r.transcript || ""));
       if (!(strong || findKeyword(String(r.transcript || "").toLowerCase(), keywords) || followUp(r))) continue;
@@ -931,7 +932,8 @@ async function collectContext(env, results, keywords) {
       if (strong) { lastBundleStrong = true; break; }
     }
   }
-  if (!urgentNow && Math.floor(Date.now() / 60000) % every !== 0) return 0;
+  const backlog = (await env.SEEN.get("ctx:backlog")) === "1";
+  if (!urgentNow && !backlog && Math.floor(Date.now() / 60000) % every !== 0) return 0;
   if (urgentNow) lastBundleUrgent = true;
 
   const picked = [];
@@ -939,14 +941,14 @@ async function collectContext(env, results, keywords) {
   for (const r of results) {
     if (!isNewCall(r)) continue;
     const tgLabel = String(r.talkgroupLabel || r.talkgroupName || "");
-    if (ctxTalkgroups.length && !ctxTalkgroups.includes(tgLabel.toLowerCase())) continue;
+    if (!tgListHas(ctxTalkgroups, r)) continue;
     const text = String(r.transcript || "").trim();
     if (text.split(/\s+/).length < minWords) continue;
     if (junkReason(text)) { junkDropped++; continue; } // Whisper hallucinations and acknowledgment-only lines
     const lower = text.toLowerCase();
     // Keyword hits on channels the poller watches become alerts there; on any other
     // channel (e.g. KFD3 FTAC) nothing else picks them up, so keep them as context.
-    if (findKeyword(lower, keywords) && pollTgs.includes(tgLabel.toLowerCase())) continue;
+    if (findKeyword(lower, keywords) && pollTgs.length && tgListHas(pollTgs, r)) continue;
     if (await alreadySeen(env, r.callId)) continue; // already sent by the webhook
     picked.push({ ...r, tgLabel, text });
   }
@@ -962,11 +964,20 @@ async function collectContext(env, results, keywords) {
       if (prev && now && prev[0] !== textHash(now)) corrections.push({ ...r, tgLabel: String(r.talkgroupLabel || r.talkgroupName || ""), text: now });
     }
   }
-  if (!picked.length && !corrections.length) return 0;
+  if (!picked.length && !corrections.length) {
+    if (backlog) await env.SEEN.delete("ctx:backlog");
+    return 0;
+  }
 
   // Oldest first; anything over the limit waits for the next bundle instead of being dropped.
   const maxLines = Number(env.CONTEXT_MAX_LINES || 60);
   const batch = picked.slice(0, maxLines);
+  // More waiting than one batch holds: bundle again next minute instead of next tick, so a busy
+  // feed can't build a backlog older than the poller's 60-minute reach (those lines would be lost).
+  if (picked.length > maxLines) {
+    console.warn(`context: ${picked.length} new lines, over CONTEXT_MAX_LINES (${maxLines}); the rest go in next minute's batch`);
+    await env.SEEN.put("ctx:backlog", "1");
+  } else if (backlog) await env.SEEN.delete("ctx:backlog");
   await radioLabelCalls(env, [...batch, ...corrections]);
   const fmtLine = (r) => {
     const t = r.text.length > 500 ? r.text.slice(0, 499) + "…" : r.text;
@@ -1012,6 +1023,15 @@ function formatWhen(ts, env) {
 
 // Channels polled for alerts and for context. Empty = every channel the TLR key can see. Set POLL_TALKGROUPS / CONTEXT_TALKGROUPS to a comma-separated list of labels to narrow it.
 const DEFAULT_CONTEXT_TALKGROUPS = "";
+// A talkgroup list entry is a label ("aar041 lirc road"), a talkgroup ref ("41"), a system/talkgroup
+// ref pair ("21111/41") or a whole system ("21111/*"). Pairs keep two systems' AAR channels apart.
+function tgListHas(listed, r) {
+  if (!listed.length) return true;
+  const label = String(r.talkgroupLabel || r.talkgroupName || "").toLowerCase();
+  const tg = String(r.talkgroupRef ?? "");
+  const sys = String(r.systemRef ?? "");
+  return listed.includes(label) || (tg && listed.includes(tg)) || (sys && (listed.includes(`${sys}/${tg}`) || listed.includes(`${sys}/*`)));
+}
 const DEFAULT_POLL_TALKGROUPS = "";
 
 // Whole-word keyword match, so short codes like "atl" don't match inside other words.
