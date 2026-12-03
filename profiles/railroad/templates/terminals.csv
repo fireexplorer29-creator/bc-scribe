@@ -1,2 +1,2 @@
-terminal,railroad,prefix,mp,subdivisions,channels,ends,notes
-Example Yard,EXRR,MS,2.1,Main Sub;Branch Sub,AAR060;AAR077;AAR096,"north end → Main Sub; south end → Branch Sub",
+terminal,railroad,prefix,mp,subdivisions,channels,ends,notes,area
+Example Yard,EXRR,MS,2.1,Main Sub;Branch Sub,AAR060;AAR077;AAR096,"north end → Main Sub; south end → Branch Sub",,

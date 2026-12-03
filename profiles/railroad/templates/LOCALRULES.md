@@ -5,7 +5,7 @@ profiles/railroad/RULES.md is the shared rulebook. This file holds what is speci
 PAGE
 - PROFILE: railroad
 - PAGE_NAME: Example Rail Scribe
-- AREA: <the area covered, e.g. "Example City, ST">
+- AREA: <the area covered, e.g. "Example City, ST">   (more than one area: list them all here and map each to its TLR system in areas.csv)
 - TIMEZONE: America/New_York
 
 SETTINGS
