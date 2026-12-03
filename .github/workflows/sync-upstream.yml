@@ -56,7 +56,7 @@ jobs:
 
       - name: AI guardrail regression tests
         if: steps.merge.outputs.changed == 'true'
-        run: python3 -m unittest discover -s local -p 'test_ai*.py' -v
+        run: python3 -m unittest discover -s local -p 'test_*.py' -v
       - name: Budget endpoint regression tests
         if: steps.merge.outputs.changed == 'true'
         run: node --test local/test-ai-budget.mjs
