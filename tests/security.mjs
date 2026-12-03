@@ -40,6 +40,8 @@ assert.ok(at.auto_post_at - at.created_at >= 5 * 60000 - 10);
 // 3. caps: 2 per hour; the third due auto-post becomes a draft
 env = { ...base, AUTO_POST: "on", AUTO_POST_MAX_PER_HOUR: "2" };
 const ids = [c.id, (await mcp("post_create", { text: T("C"), auto_post_minutes: 5, image: { e: "🔥", l1: "FIRE", mode: "town", q: "Ashland, KY" } })).id, (await mcp("post_create", { text: T("D"), auto_post_minutes: 5 })).id];
+// Caps only: give every scheduled post a map point (the map requirement is tests/mapfill.mjs).
+sq.prepare("UPDATE posts SET image = json_set(COALESCE(image, '{\"l1\":\"FIRE\"}'), '$.lat', '38.4', '$.lon', '-82.6') WHERE state = 'scheduled'").run();
 sq.prepare("UPDATE posts SET auto_post_at = 0 WHERE state = 'scheduled'").run();
 await cron();
 const states = ids.map((id) => sq.prepare("SELECT state FROM posts WHERE id = ?").get(id).state);
@@ -77,4 +79,35 @@ const live = `🚗 Possible Entrapment · Dry Ridge Road, Boyd County, KY\n📍 
 checkLiveEdit({}, live, live.replace("Possible Entrapment", "Crash with Injuries").replace(footer, "\n🔄 UPDATE 12:55 PM: The driver was freed." + footer));
 assert.throws(() => checkLiveEdit({}, live, "🚗 Other\n" + "x".repeat(1500) + footer));
 fs.unlinkSync("cle_w.mjs");
+// 9. auto-post content gate: death, LOCKED or phone wording, or a draft-only county, keeps it a draft (at create and when due)
+env = { ...base, AUTO_POST: "on", AUTO_POST_DRAFT_ONLY_COUNTIES: "Raleigh County, WV; Adams County, OH" };
+const C = (h, b) => `🚗 Vehicle Crash · Main Street · ${h} · Nov 30, 2026, 7:00 AM\n\n${b}` + footer;
+assert.equal((await mcp("post_create", { text: C("Beaver, Raleigh County, WV", "Crews responded."), auto_post_minutes: 5 })).state, "draft");
+assert.equal((await mcp("post_create", { text: C("Ashland, Boyd County, KY", "The coroner was requested."), auto_post_minutes: 5 })).state, "draft");
+assert.equal((await mcp("post_create", { text: C("Ashland, Boyd County, KY", "Call 606-555-0100 for details."), auto_post_minutes: 5 })).state, "draft");
+const ok = await mcp("post_create", { text: C("Ashland, Boyd County, KY", "Ashland FD responded to a crash at 13th Street."), auto_post_minutes: 5 });
+assert.equal(ok.state, "scheduled");
+sq.prepare("UPDATE posts SET text = ?, auto_post_at = 0 WHERE id = ?").run(C("Ashland, Boyd County, KY", "UPDATE 7:04 AM: One person is deceased."), ok.id);
+await cron();
+assert.equal(sq.prepare("SELECT state FROM posts WHERE id = ?").get(ok.id).state, "draft");
+// 9b. an old incident never auto-posts: a draft from 2 hours ago touched by new traffic stays a draft
+env = { ...base, AUTO_POST: "on" };
+const old = await mcp("post_create", { text: C("Ashland, Boyd County, KY", "Crews responded."), incident_id: 777 });
+sq.prepare("UPDATE posts SET created_at = ? WHERE id = ?").run(Date.now() - 2 * 3600000, old.id);
+const again = await mcp("post_create", { text: C("Ashland, Boyd County, KY", "Crews responded. UPDATE: cleared."), incident_id: 777, auto_post_minutes: 5 });
+assert.equal(again.state, "draft");
+assert.ok(/older than 60/.test(again.held), JSON.stringify(again));
+assert.equal((await mcp("post_create", { text: C("Ashland, Boyd County, KY", "Fresh crash."), incident_id: 778, auto_post_minutes: 5 })).state, "scheduled");
+// 10. an auto-post's push is normal priority even when urgent, and links to the post so it can be held
+let push = null;
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (u, init = {}) => { if (String(u).includes("pushover")) { push = new URLSearchParams(init.body); return new Response("{}"); } return realFetch(u, init); };
+env = { ...base, AUTO_POST: "on", PUSHOVER_TOKEN: "pt", PUSHOVER_USER: "pu", REVIEW_URL: "https://review.example" };
+const ent = await mcp("post_create", { text: C("Ashland, Boyd County, KY", "Crews responded to a crash with entrapment.").replace("Vehicle Crash", "Vehicle Crash with Entrapment"), auto_post_minutes: 5 });
+assert.equal(ent.state, "scheduled");
+assert.ok(!push.get("priority") || push.get("priority") === "0", push.get("priority"));
+assert.equal(push.get("url"), `https://review.example/review#post-${ent.id}`);
+await mcp("post_create", { text: C("Ashland, Boyd County, KY", "Crews responded to a crash with entrapment.").replace("Vehicle Crash", "Vehicle Crash with Entrapment") });
+assert.equal(push.get("priority"), "1");
+globalThis.fetch = realFetch;
 console.log("security ok");

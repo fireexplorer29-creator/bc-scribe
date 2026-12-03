@@ -12,6 +12,7 @@ The Worker publishes what you approve on the review page, and the scheduled auto
 | Post link on the review page | Always | When Publer returns one |
 | Other networks | Facebook only | Any network you add to `PUBLER_ACCOUNTS` that accepts long posts with an image |
 | Prayer tracker (🙏, optional, `PRAYERS=on`) | Yes | Only if you also set `FB_PAGE_ID` and `FB_PAGE_TOKEN` |
+| Post stats (📊 views, reach, clicks, earnings per image variant) | Yes (needs `read_insights`) | No |
 | Cost | Free | Your Publer plan |
 
 **Choose Publer if** you can't or won't set up a Meta app, you already pay for Publer, or you want the same posts on several networks. **Stay with Facebook directly if** your page is busy, since storm nights can easily exceed 24 posts. Facebook directly is also the only way to keep edits you make on Facebook.

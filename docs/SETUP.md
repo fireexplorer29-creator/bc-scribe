@@ -62,9 +62,24 @@ npx wrangler secret put TLR_SECRET -c local\wrangler.toml
 npx wrangler secret put MCP_SECRET -c local\wrangler.toml
 npx wrangler secret put STATUS_SECRET -c local\wrangler.toml
 ```
-Put every Text variable in `local/wrangler.toml` `[vars]`: a variable added only in the dashboard is removed by the next `wrangler deploy`.
+Put every Text variable in `local/wrangler.toml` `[vars]`: a variable added only in the dashboard is removed by the next `wrangler deploy`. Or add `keep_vars = true` and keep them in the dashboard.
 
-**Check it.** Every setting is documented at the top of `worker/worker.js`. Open `/status` with the `X-Status-Secret` header:
+**C. Auto-deploy from GitHub (Workers Builds)**
+Every push to `main` that changes the Worker deploys it; no pasting. Works for a Worker made with A or B.
+1. Write `local/wrangler.toml` (copy `worker/wrangler.toml`) to match the live Worker exactly: its name, `main = "../worker/worker.js"`, `compatibility_date`, the D1 binding (`DB` or `WAKELOCK`, with its database id), KV `SEEN` (its namespace id), the `* * * * *` cron, any `[[services]]` (e.g. `IMAGE_WORKER`), custom domains under `routes`, `[observability] enabled = true` if Workers Logs is on, and `keep_vars = true` so the dashboard's Text variables stay. Read each id from the dashboard (Storage & Databases → D1 / KV). A wrong or missing binding is removed from the live Worker on deploy. Secrets are never touched.
+2. Check it: `node tools/check_deploy.mjs local/wrangler.toml` (fails on placeholders, missing bindings, missing cron, or an old copy of the review page in `worker.js`). Commit and push it.
+3. Cloudflare: Workers & Pages → your Worker → **Settings → Build → Connect** → GitHub → your instance repo:
+   - Branch: `main`
+   - Build command: `node tools/check_deploy.mjs local/wrangler.toml && node tests/run-all.mjs`
+   - Deploy command: `npx wrangler deploy -c local/wrangler.toml`
+   - Root directory: `/` (blank)
+   - Build watch paths, include: `worker/*`, `local/wrangler.toml` (rule and road edits then don't redeploy)
+   - Builds for non-production branches: off
+4. Watch the first build under **Deployments**; it should end with the new version active. If the tests fail with an error about `node:sqlite`, add the build variable `NODE_VERSION` = `22`.
+
+After this, don't edit code in the dashboard: the next build replaces it. A failing build deploys nothing and the live version keeps running.
+
+**Check it.** Every setting is documented at the top of `worker/worker.js`. Easiest: once the review page works, open `https://<your-worker>/review/setup`. It checks every binding and secret, what the ThinLine key is allowed to do, which systems it can hear, the connector, the task triggers, publishing and notices, and says how to fix each missing piece. Or open `/status` with the `X-Status-Secret` header:
 ```powershell
 Invoke-RestMethod -Headers @{ "X-Status-Secret" = (Read-Host "STATUS_SECRET") } https://<your-worker>.<account>.workers.dev/status | ConvertTo-Json -Depth 5
 ```
@@ -91,12 +106,14 @@ The review page (`/review`) is where you read, edit and publish drafts. It must 
 - `REVIEW_TOKEN` is only for testing before Access is set up; it stops working once Access is configured.
 - `/status` needs the header `X-Status-Secret` (set `STATUS_SECRET`, or it uses `TLR_SECRET`).
 
+**Radios tab.** When ThinLine sends radio IDs (P25, DMR, MDC1200, FleetSync), the Worker learns which radio is the dispatch console on each talkgroup and which unit each radio probably is, and tags radio lines for the bot ("🆔 6 (~Dispatch)"). Dispatch labels go to the bot right away. Learned unit labels stay on the Radios tab until you set `RADIO_UNIT_LABELS=on`. On the tab you can **Confirm**, **Rename** (a unit or role, never a person's name) or **Ignore** a radio, and your choice is never relearned. Fill in the **network map** first if you have a statewide network: radio IDs belong to the radio network, not the ThinLine system, so map each ThinLine system (e.g. `5454 → WVSIRN`) or a single talkgroup (`54011/4109 → WVSIRN`) to its network. Anything unmapped counts as its own network. The tab suggests merges when the same radios show up under two networks. Channels with no radio IDs (most analog) work as before. `RADIO_LEARN=off` turns all of this off.
+
 ## 4. Facebook
 **No publishing?** Skip this step (and `PRIVACY_*`). The review page still works for drafts; Publish stays off. The railroad profile always works this way.
 
 Prefer Publer over a Meta app? See [PUBLISHING.md](PUBLISHING.md) for the trade-offs (daily post caps, rate limits) and setup, then skip this step.
 
-Create a Meta app, get a never-expiring Page access token with `pages_manage_posts`, `pages_read_engagement` (plus `pages_read_user_content` only if you turn on the optional, just-for-fun prayer tracker with `PRAYERS=on`), and save `FB_PAGE_ID` and `FB_PAGE_TOKEN` as Worker secrets. `/privacy` is the privacy page Meta asks for (`PRIVACY_NAME`, `PRIVACY_EMAIL`).
+Create a Meta app, get a never-expiring Page access token with `pages_manage_posts`, `pages_read_engagement` (plus `pages_read_user_content` only if you turn on the optional, just-for-fun prayer tracker with `PRAYERS=on`) (plus `pages_manage_engagement` only if you set `FB_LINK_COMMENT=on`, which moves the footer's 🎧 link line into a comment under each post) (plus `read_insights` for the 📊 post stats tab: views, unique viewers, clicks and Content Monetization earnings per post, grouped by image variant; `INSIGHTS=off` turns it off), and save `FB_PAGE_ID` and `FB_PAGE_TOKEN` as Worker secrets. `/privacy` is the privacy page Meta asks for (`PRIVACY_NAME`, `PRIVACY_EMAIL`).
 
 ## 5. Map images (optional)
 ```powershell
@@ -105,7 +122,7 @@ npm install
 npx wrangler deploy --name <your-image-worker>
 npx wrangler secret put IMAGE_KEY
 ```
-Set the same `IMAGE_KEY` on the main Worker and `IMAGE_BASE` = `https://<your-image-worker>.<account>.workers.dev/map.png`. Image URLs are signed with it (the key itself is never sent); once both Workers are deployed, set `IMAGE_REQUIRE_SIG=on` on the image Worker.
+Set the same `IMAGE_KEY` on the main Worker and `IMAGE_BASE` = `https://<your-image-worker>.<account>.workers.dev/map.png`. Image URLs are signed with it (the key itself is never sent); once both Workers are deployed, set `IMAGE_REQUIRE_SIG=on` on the image Worker. To post images without the map (a 1.91:1 banner with the text and logo), set `IMAGE_MAP=off` on the main Worker; delete it to bring the map back. `IMAGE_MAP=none` posts text only (no image attached on Facebook or Publer) while the map point is still looked up and still required for auto-posts; keep `IMAGE_BASE` and `IMAGE_KEY` set (deleting `IMAGE_BASE` turns images off too, but also drops that auto-post check). `IMAGE_SHAPE=tall` makes images 4:5 portrait (the size phone feeds show largest); with the map off too, a square text card.
 
 ## 6. The scheduled task (Claude)
 1. In claude.ai, add a custom connector with the URL `https://<your-worker>.<account>.workers.dev/mcp/<MCP_SECRET>` (claude.ai's connector form does not send custom headers to the server, so the secret goes in the URL there; on other platforms that do send headers, `/mcp` with `Authorization: Bearer <MCP_SECRET>` keeps it out of URLs and logs). Keep Headers and Authentication empty when the secret is in the URL: an `Authorization` header is checked first.

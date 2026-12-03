@@ -43,7 +43,7 @@ Build each file from what the owner tells you. Show a short summary of each file
    - STATE POLICE, AIRPORTS, MUTUAL AID PARTNERS, DAILY TESTS: ask once whether any apply. Remove the sections that don't.
 2. **`local/counties.txt`**: one `Name:ST:FIPS` line per county. You may look up FIPS codes; the owner confirms the list.
 3. **`local/channels.csv` and `local/systems.csv`**: the talkgroup key.
-   - Best source: the owner runs `tools/talkgroups.sql` (read-only) in psql and gives you the CSV. Walk them through "Getting data out of your ThinLine server" in [SETUP.md](SETUP.md) step by step: open psql, paste the `\copy` line, copy the CSV over. Without database access: `py tools/fetch_channels.py --hours 168` writes `local/channels-seen.csv` from recent calls.
+   - Best source (ThinLine 26.12.01+): once the Worker is deployed, the connector's `talkgroups` tool lists every system, and every talkgroup of the systems you name, straight from ThinLine (no script, nothing to run). Or `py tools/fetch_channels.py` lists every system and talkgroup the API key can see into `local/channels-seen.csv`. Without that: the owner runs `tools/talkgroups.sql` (read-only) in psql and gives you the CSV. Walk them through "Getting data out of your ThinLine server" in [SETUP.md](SETUP.md) step by step: open psql, paste the `\copy` line, copy the CSV over. Without database access: `py tools/fetch_channels.py --hours 168` writes `local/channels-seen.csv` from recent calls.
    - From that list, propose rows only for the channels that matter: fire and EMS paging, dispatch, sheriff and police, fireground and tac, state police, air medical.
    - For each row fill `role`, `can_start` (`yes`, or `NO...` for update-only channels: EMS, air medical, tac, fireground) and `default_place`. Ask the owner about any channel whose purpose isn't clear from its name. Never guess a channel's county.
    - Then run `py tools/fetch_channels.py --from <csv> --fill` (or `--fill` alone) to add the system and talkgroup refs.
@@ -65,6 +65,7 @@ Walk through [SETUP.md](SETUP.md) step 2, the dashboard route (A) unless the own
 - Facebook: Meta app, Page token, `FB_PAGE_ID` and `FB_PAGE_TOKEN` as secrets (step 4). Publer: `PUBLISHER=publer`, the `PUBLER_KEY` secret, `PUBLER_WORKSPACE`, `PUBLER_ACCOUNTS` and `PUBLER_DAILY_LIMIT` (PUBLISHING.md). The owner does the Meta dashboard steps themselves. Explain each screen, but don't ask for the token.
 - Optional: the map image Worker (step 5), and Discord or Pushover notices (step 7).
 - Check: `/status` shows `facebook: ok (<page name>)` (or `publer: ok (...)`), and `/review` opens behind the Access login.
+- Then open `/review/setup` with the owner: every row should be ✅ or ℹ️; each ⚠️ or ❌ row says what to fix.
 
 ### Phase 6: The agent
 Set up the scheduled agent on the owner's AI platform ([RUNTIMES.md](RUNTIMES.md)):
@@ -78,7 +79,7 @@ Set up the scheduled agent on the owner's AI platform ([RUNTIMES.md](RUNTIMES.md
 ### Phase 7: First day
 - Leave `AUTO_POST: off`. Have the owner review a day of drafts.
 - Each wrong post is a fix in `local/`: a misheard place name goes in `places.md`, an unknown unit in `units.md`, a road the map lacks in `local/roads/manual/`. Or use the review page's "teach the bot" box. Never edit the profile rules for a local quirk.
-- When drafts look right, the owner may set `AUTO_POST: on` and pick which categories are `auto`.
+- When drafts look right, the owner may set `AUTO_POST: on` and pick which categories are `auto`. Setting a category to `dry` first runs a trial: everything stays a draft, and each run log lists `WOULD AUTO-POST:` lines to compare against what the owner would have approved.
 
 ### When you're done
 Summarize for the owner: what is set up, which settings are still off, where to change things (`local/`), and how to update (`git fetch upstream; git merge upstream/main`, see [UPDATING.md](UPDATING.md)).

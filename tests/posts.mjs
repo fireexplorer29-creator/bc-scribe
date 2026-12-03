@@ -61,3 +61,62 @@ console.log("list:", Object.entries((await rv("list"))[1]).map(([k, v]) => k + "
 console.log("image:", (await rv("image?l1=A&mode=town&q=Ashland"))[0]);
 console.log("page:", (await W.fetch(new Request("https://x/review?token=rt"), env, {})).status, (await W.fetch(new Request("https://x/review"), env, {})).status);
 console.log("off:", (await mcp.call(null, "post_list", {}, { ...env })) && "");
+// DRY RUN: a note on post_create stays a draft and lands in the post's history
+{
+  const assert = (await import("node:assert")).default;
+  const d = await mcp("post_create", { text: "🚗 Vehicle Crash · US 23 near exit 1 · Ashland, Boyd County, KY · Nov 29, 2026, 2:00 AM\n\nAshland FD is responding to a crash.", note: "dry run: would auto-post (crash_injury: respond for an MVA)" });
+  assert.equal(d.state, "draft");
+  const v = (await rv("post?id=" + d.id))[1].versions[0];
+  assert.ok(/^draft · dry run: would auto-post/.test(v.note), v.note);
+  console.log("dry run ok");
+}
+
+// FB_LINK_COMMENT: the footer's 🎧 line goes to a Page comment; the stored text keeps it; live edits stay stripped.
+{
+  const assert = (await import("node:assert")).default;
+  const envL = { ...env, FB_LINK_COMMENT: "on" };
+  const promo = "🎧 Listen to live scanner traffic ➜ scanner.example.com";
+  const t = "🔥 Brush Fire · Link Test, Boyd County, KY\nRoute 5 · Nov 26, 2026, 3:00 AM\n\nCrews are responding.\n\nInformation is from live scanner transcriptions and may not be complete or accurate.\n" + promo;
+  const c = await mcp("post_create", { text: t });
+  fbLog = []; let comment = null;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (u, init = {}) => {
+    if (String(u).includes("/comments")) { comment = new URLSearchParams(init.body).get("message"); return new Response(JSON.stringify({ id: "C_1" })); }
+    return realFetch(u, init);
+  };
+  const p = (await W.fetch(new Request("https://x/review/api/post?id=" + c.id, { headers: { Cookie: "scribe_review=rt", "X-Scribe": "1" } }), envL, {}));
+  const pv = (await p.json());
+  const pub = await W.fetch(new Request("https://x/review/api/publish", { method: "POST", headers: { Cookie: "scribe_review=rt", "X-Scribe": "1", "Content-Type": "application/json" }, body: JSON.stringify({ id: c.id, version: pv.version, text: pv.text }) }), envL, {});
+  assert.equal(pub.status, 200);
+  const fbId = sq.prepare("SELECT fb_id, text, state FROM posts WHERE id = ?").get(c.id);
+  assert.equal(fbId.state, "published");
+  assert.ok(fbId.text.endsWith(promo), "stored text keeps the line");
+  assert.ok(!fbText[fbId.fb_id].includes("🎧"), "Facebook text has no link line");
+  assert.equal(comment, promo);
+  // bot live edit: no false "edited on Facebook", Facebook stays stripped
+  const cur = (await mcp("post_list", {})).posts.find((x) => x.id === c.id);
+  const upd = await mcp("post_update", { id: c.id, version: cur.version, text: cur.text.replace("responding.", "responding.\n\nUPDATE 3:10 AM: Fire is out.") });
+  assert.ok(typeof upd === "object", String(upd));
+  assert.ok(fbText[fbId.fb_id].includes("Fire is out") && !fbText[fbId.fb_id].includes("🎧"));
+  // works after the switch is turned off too (env without FB_LINK_COMMENT)
+  const cur2 = (await mcp("post_list", {})).posts.find((x) => x.id === c.id);
+  const upd2 = await mcp("post_update", { id: c.id, version: cur2.version, text: cur2.text.replace("Fire is out.", "Fire is out. Crews cleared.") });
+  assert.ok(typeof upd2 === "object", String(upd2));
+  assert.ok(!fbText[fbId.fb_id].includes("🎧"));
+  // owner edit on Facebook keeps the stored link line
+  fbText[fbId.fb_id] += "\n(owner fix)";
+  const cur3 = (await mcp("post_list", {})).posts.find((x) => x.id === c.id);
+  const r3 = await mcp("post_update", { id: c.id, version: cur3.version, text: cur3.text.replace("Crews cleared.", "Crews cleared the scene.") });
+  assert.ok(String(r3).includes("edited on Facebook"), String(r3));
+  const after = sq.prepare("SELECT text FROM posts WHERE id = ?").get(c.id).text;
+  assert.ok(after.includes("(owner fix)") && after.endsWith(promo), after);
+  // a failed comment doesn't fail the publish
+  globalThis.fetch = async (u, init = {}) => String(u).includes("/comments") ? new Response(JSON.stringify({ error: { message: "no permission" } }), { status: 403 }) : realFetch(u, init);
+  const c2 = await mcp("post_create", { text: t.replace("Link Test", "Link Test Two") });
+  const pv2 = await (await W.fetch(new Request("https://x/review/api/post?id=" + c2.id, { headers: { Cookie: "scribe_review=rt", "X-Scribe": "1" } }), envL, {})).json();
+  const pub2 = await W.fetch(new Request("https://x/review/api/publish", { method: "POST", headers: { Cookie: "scribe_review=rt", "X-Scribe": "1", "Content-Type": "application/json" }, body: JSON.stringify({ id: c2.id, version: pv2.version, text: pv2.text }) }), envL, {});
+  assert.equal(pub2.status, 200);
+  assert.equal(sq.prepare("SELECT state FROM posts WHERE id = ?").get(c2.id).state, "published");
+  globalThis.fetch = realFetch;
+  console.log("link comment: ok");
+}

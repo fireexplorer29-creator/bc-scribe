@@ -2,13 +2,13 @@
 
 ## Flow
 1. **Ingest.** ThinLine Radio sends alerts to the Worker's webhook. A backup poller (`POLL=on`, every minute) reads TLR's transcripts API for alert keywords the webhook missed, and while an incident is active it saves the surrounding radio traffic as context batches (`CONTEXT=on`).
-2. **Wake.** The Worker batches new items and fires the Claude scheduled task through its API trigger, at most every `WAKE_EVERY_MINUTES` (urgent words sooner). Routine wakes can go to a cheaper light task. A run counts as in progress until its run log arrives.
+2. **Wake.** The Worker batches new items and fires the Claude scheduled task through its API trigger, at most every `WAKE_EVERY_MINUTES` (urgent words sooner). To save usage, `WAKE_FIXED_MINUTES` (e.g. 15) switches to fixed clock-slot runs instead: at most one run per slot, only when work is waiting, urgent alerts still within `WAKE_FIXED_URGENT_MINUTES` (default 3). Routine wakes can go to a cheaper light task. A run counts as in progress until its run log arrives.
 3. **Agent run.** The task calls `get_work` on the scribe connector (MCP at `/mcp`), reads `CORE.md`, the profile's `RULES.md` and `local/`, and creates or updates drafts, tracking records and the storm tracker. It finishes with `runlog_write`.
 4. **Review.** Drafts appear on `/review` (Cloudflare Access). The owner edits, publishes, holds or discards them. Scheduled auto-posts, when enabled, publish after a delay unless held.
 5. **Publish.** The Worker posts to the Facebook Page (Graph API), or through Publer with `PUBLISHER=publer` (docs/PUBLISHING.md), and edits live posts as updates arrive. Discord and Pushover get notices.
 
 ## Storage
-- **D1** (`DB`): alerts, context batches, incidents (tracking records), posts and their versions, run logs, corrections, storm tracker, prayer counts. Tables are created on first use; old alerts and batches are cleaned after `D1_KEEP_DAYS`.
+- **D1** (`DB`): alerts, context batches, incidents (tracking records), posts and their versions, run logs, corrections, storm tracker, prayer counts, learned radio IDs and the radio network map (the review page's Radios tab). Tables are created on first use; old alerts and batches are cleaned after `D1_KEEP_DAYS`.
 - **KV** (`SEEN`): poller cursors, wake timing, notice de-duplication.
 
 ## Safety
@@ -22,7 +22,12 @@ A profile is a `RULES.md` plus templates. The Worker and connector are the same 
 
 ## Tools
 - `tools/fetch_roads.py`: builds road files from OpenStreetMap (roads, route names, intersections and road points with coordinates, interstate exits, addressed places).
+- `tools/fetch_milepoints.py`: KY, WV and OH. Writes `local/roads/mp/<county>-<st>.txt` from the state DOT map services (a point per route per whole mile), used for route mile marker map pins.
 - `tools/roadmatch.py`: sound-alike road matching for garbled transcripts (consonant skeletons, weighted edits for radio and accent confusions, cross-road boost).
-- `tools/fetch_channels.py`: fills the system and talkgroup refs in `local/channels.csv`, from recent calls on the API or from a database export (`tools/talkgroups.sql`).
+- `tools/fetch_channels.py`: lists every system and talkgroup the API key can see (ThinLine 26.12.01+ `/systems` and `/talkgroups`; recent calls on older servers, or a database export from `tools/talkgroups.sql`) and fills the refs in `local/channels.csv`.
+- Connector tool `talkgroups` (Worker): the same lists live from ThinLine's `/systems` and `/talkgroups`, for an assistant setting up or checking `channels.csv`. Read-only; only what the API key's ThinLine user can hear.
+- Worker talkgroup check: once a day it saves ThinLine's talkgroup list and reports new, renamed and removed talkgroups (Discord log channel, `/status`, `/review/setup`, the `talkgroups` tool). `TALKGROUP_CHECK=off` turns it off.
+- `/review/setup` (Worker): one-page setup check behind the review sign-in, with a fix for every missing piece.
 - `tools/build_worker.py`: inlines `worker/review.html` into `worker.js`.
+- `tools/check_deploy.mjs`: pre-deploy check of a wrangler config (ids, bindings, cron, keep_vars, review page inlined); the build command of a GitHub auto-deploy.
 - `tools/import_symbols.py`: turns a saved railfan wiki symbol page into `local/symbols/<railroad>.csv` for the railroad profile.

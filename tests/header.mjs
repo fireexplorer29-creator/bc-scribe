@@ -7,7 +7,7 @@ const helpers = html.slice(html.indexOf("const HEAD_DATE"), html.indexOf("const 
 const { parseHead, buildHead } = new Function(helpers + "; return { parseHead, buildHead };")();
 const w = readFileSync(new URL("../worker/worker.js", import.meta.url), "utf8");
 const consts = w.slice(w.indexOf("const INCIDENT_START"), w.indexOf("function isOngoingText"));
-let fn = w.slice(w.indexOf("function isOngoingText")); fn = fn.slice(0, fn.indexOf("\n}\n") + 3);
+let fn = w.slice(w.indexOf("function isOngoingText")); fn = fn.slice(0, fn.indexOf("function closesPost")); fn += w.slice(w.indexOf("function closesPost")).split("\n}\n")[0] + "\n}\n";
 const isOngoingText = new Function(consts + fn + "; return isOngoingText;")();
 
 const one = "🔥 Structure Fire · 1200 block of Winchester Avenue · Ashland, Boyd County, KY · Nov 28, 2026, 2:00 PM";
@@ -24,4 +24,8 @@ assert.equal(isOngoingText(one + "\n\nAshland FD is responding."), true);
 assert.equal(isOngoingText(one + "\n\nAshland FD responded."), false);
 assert.equal(isOngoingText(two + "\n\nAshland FD responded."), false);
 assert.equal(isOngoingText(two + "\n\nAshland FD is responding."), true);
+const crash = "🚗 Vehicle Crash · I-64 westbound, MM 149 · Carter County, KY · Nov 29, 2026, 6:27 PM\n\nOlive Hill FD is responding.";
+assert.equal(isOngoingText(crash + "\n\nUPDATE 6:51 PM: Morehead FD was asked to disregard, and a wrecker was requested."), true);
+assert.equal(isOngoingText(crash + "\n\nUPDATE 6:51 PM: The call was cancelled."), false);
+assert.equal(isOngoingText(crash + "\n\nUPDATE 7:20 PM: Crews cleared the scene, and the road remains closed."), false);
 console.log("header ok");

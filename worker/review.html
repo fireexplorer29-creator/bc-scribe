@@ -13,6 +13,7 @@ body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-a
 button,input,select,textarea{font:inherit;color:inherit}
 a{color:inherit}
 .wrap{max-width:640px;margin:0 auto;min-height:100vh;display:flex;flex-direction:column}
+.wrap.wide{max-width:1280px}
 header{position:sticky;top:0;z-index:5;background:var(--bg);padding:14px 16px 10px;border-bottom:1px solid var(--line2);display:flex;align-items:center;gap:10px}
 header h1{margin:0;font-size:22px;font-weight:700;flex:1}
 header .sub{font-size:12px;color:var(--muted);letter-spacing:.06em;text-transform:uppercase}
@@ -46,6 +47,14 @@ h2{margin:6px 0 0;font-size:12px;font-weight:600;letter-spacing:.06em;text-trans
 .seg button{height:40px;border-radius:9px;border:none;background:transparent;color:#c9ced6;font-weight:600;cursor:pointer}
 .seg button.on{background:var(--blue);color:#fff}
 .box{padding:14px;border-radius:12px;background:var(--card2);border:1px solid var(--line2);display:flex;flex-direction:column;gap:10px}
+.rtable{overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:var(--card)}
+.rtable table{border-collapse:collapse;width:100%;font-size:14px}
+.rtable th,.rtable td{padding:8px 10px;border-bottom:1px solid var(--line2);text-align:left;vertical-align:top;white-space:nowrap}
+.rtable th{position:sticky;top:0;background:var(--card2);cursor:pointer;user-select:none;font-weight:600}
+.rtable tr:last-child td{border-bottom:0}
+.rbtn{height:32px;padding:0 10px;margin-right:4px;border-radius:8px;border:1px solid var(--line);background:var(--card);font-weight:600;cursor:pointer}
+.rbtn.danger{color:var(--red);border-color:#3a2424}
+.rbtn.rid{font-weight:700;margin:0}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#232833;border:1px solid var(--line);padding:12px 16px;border-radius:12px;max-width:90vw;z-index:20;display:none}
 .log{white-space:pre-wrap;font-size:13px;padding:12px;border-radius:12px;background:var(--card);border:1px solid var(--line)}
 .ver{font-size:13px;color:var(--muted);border-top:1px solid var(--line2);padding-top:8px}
@@ -90,14 +99,16 @@ function buildHead(h) {
   return [[h.label, h.place].map((x) => (x || "").trim()).filter(Boolean).join(" · "), [h.loc, h.date].map((x) => (x || "").trim()).filter(Boolean).join(" · ")];
 }
 const pubName = () => (state.list && state.list.publisher) || "Facebook";
+const noImages = () => !!((state.list && state.list.images === "none") || (state.post && state.post.images === "none")); // IMAGE_MAP=none: posts go out text only
 function imgSrc(image) { if (!image) return ""; const q = new URLSearchParams(image); return API + "image?" + q.toString(); }
-const TABS = [["draft", "Drafts"], ["scheduled", "Auto-posts"], ["published", "Live"], ["prayers", "🙏"], ["fixes", "Fixes"], ["logs", "Run logs"]];
+const TABS = [["draft", "Drafts"], ["scheduled", "Auto-posts"], ["published", "Live"], ["prayers", "🙏"], ["stats", "📊"], ["fixes", "Fixes"], ["radios", "Radios"], ["logs", "Run logs"]];
 function setHeader(title, showBack, showTabs) {
+  document.querySelector(".wrap").classList.toggle("wide", title === "Radios");
   $("#htitle").textContent = title; $("#back").style.display = showBack ? "flex" : "none";
   $("#tabs").style.display = showTabs ? "flex" : "none";
-  $("#tabs").innerHTML = TABS.filter(([k]) => k !== "prayers" || (state.list && state.list.prayers)).map(([k, v]) => {
+  $("#tabs").innerHTML = TABS.filter(([k]) => (k !== "prayers" || (state.list && state.list.prayers)) && (k !== "stats" || (state.list && state.list.stats))).map(([k, v]) => {
     const n = state.list && state.list[k] ? " · " + state.list[k].length : "";
-    return `<button class="tab ${state.tab === k ? "on" : ""}" onclick="state.tab='${k}';location.hash='';route()">${v}${["fixes", "logs", "prayers"].includes(k) ? "" : n}</button>`;
+    return `<button class="tab ${state.tab === k ? "on" : ""}" onclick="state.tab='${k}';location.hash='';route()">${v}${["fixes", "logs", "prayers", "radios", "stats"].includes(k) ? "" : n}</button>`;
   }).join("");
 }
 async function route() {
@@ -106,7 +117,9 @@ async function route() {
     if (m) return m[2] ? await showFix(Number(m[1])) : await showPost(Number(m[1]));
     if (state.tab === "logs") return await showLogs();
     if (state.tab === "prayers") return await showPrayers();
+    if (state.tab === "stats") return await showStats();
     if (state.tab === "fixes") return await showFixes();
+    if (state.tab === "radios") return await showRadios();
     await showList();
   } catch (e) { $("#main").innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
 }
@@ -122,7 +135,8 @@ async function autoRefresh() {
     if (m) { if (!m[2]) await showPost(Number(m[1]), true); }
     else if (state.tab === "logs") await showLogs(true);
     else if (state.tab === "prayers") await showPrayers(true);
-    else if (state.tab !== "fixes") await showList(true);
+    else if (state.tab === "stats") await showStats(true);
+    else if (state.tab !== "fixes" && state.tab !== "radios") await showList(true);
   } catch (e) {}
 }
 setInterval(autoRefresh, 20000);
@@ -147,8 +161,8 @@ async function showList(quiet) {
     const lines = String(p.text).split("\n");
     const kick = p.state === "scheduled" ? `<span style="color:var(--fire)">Auto-post at ${esc(p.auto_post_at)}</span>`
       : p.state === "failed" ? `<span style="color:var(--red)">Publish failed</span>`
-      : p.state === "published" ? `Published ${esc(p.published)}${p.prayers != null ? ` · 🙏 ${p.prayers}/${p.comments}` : ""}` : `${p.owner_edited ? "Edited by you · " : ""}Updated ${esc(p.updated)}`;
-    const thumb = p.image ? `<img class="thumb" loading="lazy" alt="" src="${imgSrc(p.image)}">` : `<div class="thumb"></div>`;
+      : p.state === "published" ? `Published ${esc(p.published)}${p.reach != null ? ` · 👁 ${p.reach}` : ""}${p.prayers != null ? ` · 🙏 ${p.prayers}/${p.comments}` : ""}` : `${p.owner_edited ? "Edited by you · " : ""}Updated ${esc(p.updated)}`;
+    const thumb = p.image && !noImages() ? `<img class="thumb" loading="lazy" alt="" src="${imgSrc(p.image)}">` : `<div class="thumb"></div>`;
     const h = parseHead(p.text);
     return `<a class="card" href="#post-${p.id}">${thumb}<div class="meta"><span class="kicker">${kick}</span><span class="title">${esc([h.label, h.place].filter(Boolean).join(" · "))}</span><span class="small">${esc(h.loc)}</span></div></a>`;
   }).join("");
@@ -196,7 +210,8 @@ async function showPost(id, quiet) {
   setHeader(p.state === "published" ? "Live post" : p.state === "scheduled" ? "Auto-post" : "Review draft", true, false);
   const editable = ["draft", "scheduled", "failed", "published"].includes(p.state);
   const canPublish = ["draft", "scheduled", "failed"].includes(p.state);
-  const img = p.image ? `<img class="mapimg" alt="Map image for this post" src="${imgSrc(p.image)}">` : `<div class="box small">No map image.</div>`;
+  const img = noImages() ? `<div class="box small">Images are off (IMAGE_MAP=none): this posts as text only. The map point is still checked; see it under Fix location.</div>`
+    : p.image ? `<img class="mapimg" alt="Map image for this post" src="${imgSrc(p.image)}">` : `<div class="box small">No map image.</div>`;
   $("#main").innerHTML = `
     <div class="box small" id="newer" style="display:none;cursor:pointer;color:var(--fire)" onclick="state.post=null;route()"></div>
     ${img}
@@ -237,7 +252,7 @@ async function showPost(id, quiet) {
   if ($("#xshare")) $("#xshare").onclick = async () => {
     const text = xText(p.text);
     try {
-      if (p.image && navigator.canShare) {
+      if (p.image && !noImages() && navigator.canShare) {
         const blob = await (await fetch(imgSrc(p.image))).blob();
         const file = new File([blob], "map.png", { type: blob.type || "image/png" });
         if (navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], text }); return; }
@@ -260,11 +275,13 @@ async function showFix(id) {
     <img class="mapimg" id="prev" alt="Map preview" src="${p.image ? imgSrc(p.image) : ""}">
     ${p.state === "published" ? `<div class="box small">This post is live. Text changes go to Facebook when you save. Facebook can't swap the photo automatically: redraw it here, tap <b>Download image</b>, then on Facebook edit the post, remove the old photo and add the new one.</div>
     <a class="btn" id="dl" download="map.png" style="display:flex;align-items:center;justify-content:center;text-decoration:none" href="${p.image ? imgSrc(p.image) : "#"}">Download image</a>` : ""}
-    <h2>Post</h2>
+    <h2>Post header</h2>
+    <div class="small">The first line of the post text, not the image. Fix it here when the location is wrong; Look up coordinates uses it when the search box is empty.</div>
     <label>Label<input id="f_label" value="${esc(labelPart || "")}"></label>
     <label>Town, county and state<input id="f_place" value="${esc(placePart || "")}"></label>
     <label>Location line<input id="f_loc" value="${esc(locPart || "")}"></label>
     <h2>Map image</h2>
+    ${noImages() ? `<div class="box small">Images are off (IMAGE_MAP=none): posts go out as text only. The map point still has to be found before an auto-post publishes, so fix it here.</div>` : ""}
     <div class="seg" role="group" aria-label="How the location is marked">${MODES.map(([k, v]) => `<button data-m="${k}" class="${img.mode === k ? "on" : ""}">${v}</button>`).join("")}</div>
     <div class="small" id="modehelp"></div>
     <label>Find this place (address, cross streets or town)<input id="f_q" value="${esc(img.q)}"></label>
@@ -308,8 +325,12 @@ async function showFix(id) {
     toast("Latitude and longitude filled; tap Preview map");
   };
   ["#f_lat", "#f_lon", "#f_q"].forEach((id) => $(id).addEventListener("input", (e) => splitLatLon(e.target)));
+  // A new search text replaces the saved point: clear the coordinates so the map is looked up again.
+  $("#f_q").addEventListener("input", () => { if ($("#f_q").value.trim()) { $("#f_lat").value = ""; $("#f_lon").value = ""; } });
   $("#lookup").onclick = async () => {
-    const q = $("#f_q").value.trim();
+    // Empty search box: look up the post's own location line and town instead.
+    let q = $("#f_q").value.trim();
+    if (!q && $("#f_loc").value.trim()) { q = [$("#f_loc").value.trim(), $("#f_place").value.trim()].filter(Boolean).join(", "); $("#f_q").value = q; }
     if (!q) { toast("Type the address in \u201cFind this place\u201d first."); return; }
     const btn = $("#lookup"); btn.disabled = true; btn.textContent = "Looking up\u2026";
     try {
@@ -367,6 +388,131 @@ async function showFixes() {
   document.querySelectorAll("[data-del]").forEach((b) => (b.onclick = async () => { if (!confirm("Remove this fix?")) return; await api("corrections/delete", { id: Number(b.dataset.del) }); showFixes(); }));
 }
 
+// RADIOS: what the Worker learned about each 🆔 radio ID, and the network map. Your choices win and are never relearned.
+// One sortable table row per radio; filters and sorting run in the page. The network map uses dropdowns of the
+// systems and talkgroups ThinLine lists (daily talkgroup check) plus any the Worker has heard.
+function radioRole(x) {
+  if (x.owner_state === "ignored") return "ignored";
+  if (x.owner_state === "set") return x.owner_role || "unit";
+  return x.learned_role || "unsure";
+}
+function radioLabel(x, unitLabels) {
+  if (x.owner_state === "ignored") return { t: "(ignored)", cls: "small" };
+  if (x.owner_state === "set") return { t: "✔ " + (x.owner_label || (x.owner_role === "dispatch" ? "Dispatch" : "")), cls: "" };
+  if (x.learned_role === "dispatch") return { t: "~Dispatch", cls: "" };
+  if (x.learned_role === "unit") return { t: "~" + x.learned_label + (unitLabels ? "" : " (shadow)"), cls: unitLabels ? "" : "small" };
+  return { t: "", cls: "small" };
+}
+async function showRadios() {
+  setHeader("Radios", false, true);
+  const rf = (state.rf = state.rf || { q: "", net: "", sys: "", tg: "", role: "", sort: "heard", dir: -1 });
+  const [r, ch] = await Promise.all([api("radios"), state.rch ? Promise.resolve(state.rch) : api("radios/channels").catch(() => ({ systems: [], talkgroups: [] }))]);
+  state.rch = ch;
+  const t = r.totals || {}, all = r.radios || [];
+  const sysName = new Map((ch.systems || []).map((s) => [String(s.ref), s.label]));
+  const tgName = new Map((ch.talkgroups || []).map((g) => [g.key, g.label]));
+  const ruleText = (rule) => { const [s, g] = rule.split("/"); return `${esc(sysName.get(s) || "System " + s)} [${esc(s)}]` + (g ? ` / ${esc(tgName.get(rule) || "talkgroup " + g)} [${esc(g)}]` : " (whole system)"); };
+  const uniq = (xs) => [...new Set(xs.filter(Boolean))].sort((a, b) => String(a).localeCompare(String(b)));
+  const nets = uniq(all.map((x) => x.network)), systems = uniq(all.map((x) => x.system));
+  const tgOpts = new Map();
+  // With a System picked, the Talkgroup filter lists only that system's talkgroups (and drops a choice from another system).
+  const sysRefs = new Set(rf.sys ? all.filter((x) => x.system === rf.sys).flatMap((x) => x.talkgroups.map((g) => g.tg.split("/")[0])) : []);
+  for (const x of all) for (const g of x.talkgroups) if (!tgOpts.has(g.tg) && (!rf.sys || sysRefs.has(g.tg.split("/")[0]))) tgOpts.set(g.tg, g.label || tgName.get(g.tg) || g.tg);
+  if (rf.tg && !tgOpts.has(rf.tg)) rf.tg = "";
+  const opt = (v, l, cur) => `<option value="${esc(v)}" ${cur === v ? "selected" : ""}>${esc(l)}</option>`;
+  const sel = (id, label, cur, list) => `<select id="${id}" aria-label="${label}">${opt("", label + ": all", cur)}${list.map(([v, l]) => opt(v, l, cur)).join("")}</select>`;
+  const COLS = [["unit_ref", "ID"], ["label", "Label"], ["role", "Role"], ["network", "Network"], ["system", "System"], ["tg", "Top talkgroup"], ["heard", "Heard"], ["last", "Last heard"], ["", ""]];
+  const val = (x, c) => c === "label" ? radioLabel(x, r.unitLabels).t : c === "role" ? radioRole(x) : c === "tg" ? ((x.talkgroups[0] || {}).label || "") : c === "last" ? x.last_ms : c === "unit_ref" ? (Number(x.unit_ref) || x.unit_ref) : x[c];
+  let rows = all.filter((x) => (!rf.net || x.network === rf.net) && (!rf.sys || x.system === rf.sys) && (!rf.tg || x.talkgroups.some((g) => g.tg === rf.tg)) && (!rf.role || (rf.role === "owner" ? !!x.owner_state : radioRole(x) === rf.role)));
+  if (rf.q) { const q = rf.q.toLowerCase(); rows = rows.filter((x) => [x.unit_ref, x.network, x.system, x.learned_label, x.owner_label, ...x.talkgroups.map((g) => g.label)].some((v) => String(v || "").toLowerCase().includes(q))); }
+  rows.sort((a, b) => { const va = val(a, rf.sort), vb = val(b, rf.sort); return (typeof va === "number" && typeof vb === "number" ? va - vb : String(va ?? "").localeCompare(String(vb ?? ""))) * rf.dir; });
+  const shown = rows.slice(0, 500);
+  const act = (x, a, l, cls) => `<button class="rbtn ${cls || ""}" data-k="${esc(x.k)}" data-a="${a}">${l}</button>`;
+  const tr = (x) => {
+    const lb = radioLabel(x, r.unitLabels), g = x.talkgroups[0];
+    const learnedTgs = x.learned_role === "dispatch" && !x.owner_state ? " on " + x.learned_tgs.map((tg) => (x.talkgroups.find((y) => y.tg === tg) || {}).label || tg).join(", ") : "";
+    return `<tr title="${esc(x.talkgroups.map((y) => (y.label || y.tg) + " ×" + y.n).join(" · ") + (x.says.length ? " · says " + x.says.join(", ") : ""))}">
+      <td><button class="rbtn rid" data-lines="${esc(x.k)}" title="Show this radio's transcripts">${esc(x.unit_ref)} ▸</button></td><td class="${lb.cls}">${esc(lb.t)}<span class="small">${esc(learnedTgs)}</span></td><td>${esc(radioRole(x))}</td>
+      <td>${esc(x.network)}</td><td>${esc(x.system || "")}</td><td>${esc(g ? (g.label || g.tg) + " ×" + g.n : "")}</td><td style="text-align:right">${x.heard}</td><td class="small">${esc(x.last)}</td>
+      <td style="white-space:nowrap">${!x.owner_state && x.learned_role ? act(x, "confirm", "Confirm") : ""}${act(x, "rename", "Rename")}${x.owner_state !== "ignored" ? act(x, "ignore", "Ignore", "danger") : ""}${x.owner_state ? act(x, "reset", "Relearn") : ""}</td></tr>`;
+  };
+  const sugg = (r.suggestions || []).map((s, i) => `<div class="small" style="padding:8px 0;border-top:1px solid var(--line2)"><b>${esc(s.from)}</b> and <b>${esc(s.into)}</b> share ${s.shared} radios (${s.examples.map(esc).join(", ")}…). Heard on ${esc(s.from)}: ${s.talkgroups.map((g) => esc(g.label || g.tg)).join(", ") || "?"}; on ${esc(s.into)}: ${(s.intoTalkgroups || []).map((g) => esc(g.label || g.tg)).join(", ") || "?"}.
+      <button class="rbtn" data-sugg="${i}">Merge those talkgroups…</button></div>`).join("");
+  const sysList = ch.systems || [];
+  const tgsOf = (sr) => (ch.talkgroups || []).filter((g) => g.key.split("/")[0] === sr);
+  $("#main").innerHTML = `
+    <div class="box"><div class="small">${r.on ? "" : "<b>Learning is off (RADIO_LEARN=off).</b> "}${t.radios || 0} radios · ${t.dispatch || 0} learned dispatch · ${t.units || 0} learned units · ${t.owner || 0} set by you.
+      "~" labels are learned: dispatch ones go to the bot, unit ones ${r.unitLabels ? "too" : "stay here until RADIO_UNIT_LABELS=on"}. Labels never appear in posts.</div></div>
+    <details class="box" ${state.rmapOpen || !(r.networks || []).length ? "open" : ""} id="rmap"><summary style="cursor:pointer;font-weight:600">Network map (${(r.networks || []).length} rule${(r.networks || []).length === 1 ? "" : "s"})${(r.suggestions || []).length ? " · " + r.suggestions.length + " suggestion(s)" : ""}</summary>
+      <div class="small">Radio IDs belong to the radio network, not the ThinLine system. Pick a system (and optionally one talkgroup) and give its network a name. A talkgroup rule beats a system rule; anything unmapped is its own network. Map first: a change restarts learning for those channels.${ch.fromThinLine ? "" : " (Only systems the Worker has heard are listed until the daily talkgroup check runs.)"}</div>
+      ${(r.networks || []).map((n) => `<div class="row" style="gap:8px;align-items:center"><span style="flex:1">${ruleText(n.rule)} → <b>${esc(n.network)}</b></span><button class="rbtn danger" data-rmnet="${esc(n.rule)}">Remove</button></div>`).join("")}
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <select id="n_sys" style="flex:2;min-width:180px"><option value="">System…</option>${sysList.map((s) => `<option value="${esc(s.ref)}">${esc((s.label || "System") + " [" + s.ref + "]")}</option>`).join("")}</select>
+        <select id="n_tg" style="flex:2;min-width:180px" disabled><option value="">Whole system</option></select>
+        <input id="n_net" list="n_nets" placeholder="Network, e.g. WVSIRN" style="flex:1;min-width:140px"><datalist id="n_nets">${uniq((r.networks || []).map((n) => n.network)).map((n) => `<option value="${esc(n)}">`).join("")}</datalist>
+        <button class="btn" id="n_add">Add</button></div>
+      ${sugg}</details>
+    <div class="row" style="gap:8px;flex-wrap:wrap">
+      <input id="rq" placeholder="Search" value="${esc(rf.q)}" style="flex:1;min-width:140px">
+      ${sel("rnet", "Network", rf.net, nets.map((n) => [n, n]))}
+      ${sel("rsys", "System", rf.sys, systems.map((n) => [n, n]))}
+      ${sel("rtg", "Talkgroup", rf.tg, [...tgOpts].sort((a, b) => String(a[1]).localeCompare(String(b[1]))))}
+      ${sel("rrole", "Role", rf.role, [["dispatch", "Dispatch"], ["unit", "Unit"], ["unsure", "Not sure yet"], ["ignored", "Ignored"], ["owner", "Set by you"]])}
+    </div>
+    <div class="small">${rows.length} of ${all.length} radios${rows.length > shown.length ? " (first 500 shown)" : ""}. Tap a column to sort; tap an ID for what that radio said; hover a row for all its talkgroups and the numbers it says.
+      <button class="rbtn" id="rexp">Download labels (CSV)</button><button class="rbtn" id="rexpall">…with learned</button></div>
+    <div class="rtable"><table><thead><tr>${COLS.map(([c, l]) => c ? `<th data-sort="${c}">${l}${rf.sort === c ? (rf.dir > 0 ? " ▲" : " ▼") : ""}</th>` : "<th></th>").join("")}</tr></thead>
+      <tbody>${shown.map(tr).join("") || `<tr><td colspan="9" class="empty">${all.length ? "No radios match." : "No radios yet. They appear a few minutes after traffic with radio IDs comes in."}</td></tr>`}</tbody></table></div>`;
+  $("#rmap").ontoggle = () => { state.rmapOpen = $("#rmap").open; };
+  // Transcripts: tap a radio ID to open its recent lines under its row (from the Worker's own saved batches).
+  document.querySelectorAll("[data-lines]").forEach((b) => (b.onclick = async () => {
+    const trEl = b.closest("tr"), next = trEl.nextElementSibling;
+    if (next && next.classList.contains("rlines")) { next.remove(); b.textContent = b.textContent.replace("▾", "▸"); return; }
+    b.disabled = true;
+    try {
+      const d = await api("radios/lines?k=" + encodeURIComponent(b.dataset.lines));
+      const row = document.createElement("tr"); row.className = "rlines";
+      row.innerHTML = `<td colspan="9" style="white-space:normal;background:var(--card2)">${(d.lines || []).map((l) => `<div style="padding:4px 0"><span class="small">${esc(l.when)} · ${esc(l.channel)}${l.kind === "alert" ? " · alert" : ""}</span><br>${esc(l.text)}</div>`).join("") || `<div class="small">No saved lines from this radio in the last ${d.keep_days} days (only alerts and radio batches the Worker saved are kept; short lines are left out of batches).</div>`}</td>`;
+      trEl.after(row); b.textContent = b.textContent.replace("▸", "▾");
+    } catch (e) { toast(e.message, 6000); }
+    b.disabled = false;
+  }));
+  const dl = async (learned) => {
+    try {
+      const r2 = await fetch(API + "radios/export" + (learned ? "?learned=1" : ""), { headers: { "X-Scribe": "1" } });
+      if (!r2.ok) throw new Error("export failed (HTTP " + r2.status + ")");
+      const a = document.createElement("a"); a.href = URL.createObjectURL(await r2.blob()); a.download = learned ? "radio-labels-all.csv" : "radio-labels.csv"; a.click();
+    } catch (e) { toast(e.message, 6000); }
+  };
+  $("#rexp").onclick = () => dl(false); $("#rexpall").onclick = () => dl(true);
+  $("#rq").onchange = () => { rf.q = $("#rq").value.trim(); showRadios(); };
+  for (const [id, key] of [["rnet", "net"], ["rsys", "sys"], ["rtg", "tg"], ["rrole", "role"]]) $("#" + id).onchange = () => { rf[key] = $("#" + id).value; showRadios(); };
+  document.querySelectorAll("th[data-sort]").forEach((th) => (th.onclick = () => { const c = th.dataset.sort; rf.dir = rf.sort === c ? -rf.dir : (["heard", "last"].includes(c) ? -1 : 1); rf.sort = c; showRadios(); }));
+  $("#n_sys").onchange = () => {
+    const sr = $("#n_sys").value, list = sr ? tgsOf(sr) : [];
+    $("#n_tg").innerHTML = `<option value="">Whole system</option>` + list.map((g) => `<option value="${esc(g.key)}">${esc((g.label || "Talkgroup") + " [" + g.key.split("/")[1] + "]")}</option>`).join("");
+    $("#n_tg").disabled = !sr;
+  };
+  const net = async (body) => { try { await api("radios/network", body); toast("Saved"); showRadios(); } catch (e) { toast(e.message, 6000); } };
+  $("#n_add").onclick = () => { const rule = $("#n_tg").value || $("#n_sys").value; if (!rule) return toast("Pick a system first"); net({ rule, network: $("#n_net").value.trim() }); };
+  document.querySelectorAll("[data-rmnet]").forEach((b) => (b.onclick = () => { if (confirm("Remove this rule? Those channels go back to their own network and start learning again.")) net({ rule: b.dataset.rmnet, remove: true }); }));
+  document.querySelectorAll("[data-sugg]").forEach((b) => (b.onclick = async () => {
+    const s = r.suggestions[Number(b.dataset.sugg)];
+    const named = [s.into, s.from].find((n) => !n.startsWith("sys:")) || "";
+    const name = prompt("Network these talkgroups share (e.g. WVSIRN). Only the talkgroups listed are mapped; add a whole-system rule yourself if the whole system is on it:", named);
+    if (!name) return;
+    try {
+      for (const g of [...s.talkgroups, ...(s.intoTalkgroups || [])]) if (!(r.networks || []).some((n) => n.rule === g.tg && n.network === name)) await api("radios/network", { rule: g.tg, network: name });
+      toast("Mapped"); showRadios();
+    } catch (e) { toast(e.message, 6000); }
+  }));
+  document.querySelectorAll("[data-a]").forEach((b) => (b.onclick = async () => {
+    const body = { k: b.dataset.k, action: b.dataset.a };
+    if (body.action === "rename") { const l = prompt("Unit or role for this radio (e.g. Medic 5, Engine 8, Dispatch). Never a person's name:", ""); if (!l) return; body.label = l; }
+    try { await api("radios/set", body); toast("Saved"); showRadios(); } catch (e) { toast(e.message, 6000); }
+  }));
+}
+
 async function showPrayers(quiet, refresh, scan) {
   const r = await api("prayers" + (refresh ? "?refresh=1" : scan ? "?scan=" + scan : ""));
   const sig = JSON.stringify(r); if (quiet && sig === state.prSig) return; state.prSig = sig;
@@ -390,11 +536,43 @@ async function showPrayers(quiet, refresh, scan) {
   $("#prnow").onclick = async () => { $("#prnow").disabled = true; try { await showPrayers(false, true); toast("Counted"); } catch (e) { toast(e.message, 6000); $("#prnow").disabled = false; } };
 }
 
+// 📊 Post stats: averages per group (posts at least a day old) and each post's numbers. Read-only.
+async function showStats(quiet, refresh) {
+  state.stBy = state.stBy || "variant"; state.stDays = state.stDays || 14;
+  const r = await api(`stats?by=${state.stBy}&days=${state.stDays}${refresh ? "&refresh=1" : ""}`);
+  const sig = JSON.stringify(r); if (quiet && sig === state.stSig) return; state.stSig = sig;
+  setHeader("Post stats", false, true);
+  document.querySelector(".wrap").classList.add("wide");
+  const n = (x, d) => (x == null ? "–" : d ? Number(x).toFixed(d) : Math.round(x).toLocaleString());
+  const opt = (v, l, cur) => `<option value="${v}" ${String(cur) === String(v) ? "selected" : ""}>${l}</option>`;
+  const money = r.summary.some((g) => g.earnings_total != null);
+  $("#main").innerHTML = `
+    <div class="row" style="gap:8px;flex-wrap:wrap">
+      <select id="stby">${[["variant", "Image + link"], ["image", "Image"], ["link_comment", "Link placement"], ["type", "Call type"], ["hour", "Time of day"], ["day", "Day"]].map(([v, l]) => opt(v, l, state.stBy)).join("")}</select>
+      <select id="stdays">${[7, 14, 30, 90].map((d) => opt(d, d + " days", state.stDays)).join("")}</select>
+      <button class="btn" id="stnow" style="width:auto">Check now</button>
+    </div>
+    <h2>Average per post (posts at least ${r.min_age_hours} h old)</h2>
+    <div class="rtable"><table><thead><tr><th>Group</th><th>Posts</th><th>Reach</th><th>Median reach</th><th>Views</th><th>Reactions</th><th>Comments</th><th>Shares</th><th>Link clicks</th><th>Eng./100 reached</th>${money ? "<th>Earnings</th>" : ""}</tr></thead><tbody>
+      ${r.summary.map((g) => `<tr><td>${esc(g.group)}</td><td>${g.posts}</td><td>${n(g.avg.reach)}</td><td>${n(g.median_reach)}</td><td>${n(g.avg.views)}</td><td>${n(g.avg.reactions, 1)}</td><td>${n(g.avg.comments, 1)}</td><td>${n(g.avg.shares, 1)}</td><td>${n(g.avg.link_clicks, 1)}</td><td>${n(g.engagement_per_100_reached, 2)}</td>${money ? `<td>${n(g.earnings_total, 2)}</td>` : ""}</tr>`).join("") || `<tr><td colspan="11" class="empty">No posts old enough yet.</td></tr>`}
+    </tbody></table></div>
+    <h2>Posts</h2>
+    <div class="rtable"><table><thead><tr><th>Published</th><th>Post</th><th>Image</th><th>Link</th><th>Reach</th><th>Views</th><th>Reactions</th><th>Comments</th><th>Shares</th><th>Link clicks</th>${money ? "<th>Earnings</th>" : ""}</tr></thead><tbody>
+      ${r.posts.map((p) => `<tr title="${esc(p.error || "checked " + (p.checked || "never"))}"><td>${esc(p.published)}</td><td><a href="#post-${p.id}">${esc(p.title.slice(0, 60))}</a></td><td>${esc(p.image)}${p.variant === "inferred" ? "*" : ""}</td><td>${p.link_comment ? "comment" : "post"}</td><td>${n(p.reach)}</td><td>${n(p.views)}</td><td>${n(p.reactions)}</td><td>${n(p.comments)}</td><td>${n(p.shares)}</td><td>${n(p.link_clicks)}</td>${money ? `<td>${n(p.earnings, 2)}</td>` : ""}</tr>`).join("") || `<tr><td colspan="11" class="empty">No stats yet. Posts are read every 15 minutes.</td></tr>`}
+    </tbody></table></div>
+    <div class="small">Reach = unique viewers (post_total_media_view_unique), views = post_media_view. * = published before tracking, image read from the photo's shape. Earnings: ${esc(r.earnings)}.
+    Last check: ${r.last_check ? esc(r.last_check.at + " · " + r.last_check.read + " read" + (r.last_check.error ? " · " + r.last_check.error : "") + (r.last_check.skipped_metrics && r.last_check.skipped_metrics.length ? " · skipped: " + r.last_check.skipped_metrics.join(", ") : "")) : "none yet"}.
+    Call type moves reach far more than the image does: compare formats within a call type before deciding.</div>`;
+  $("#stby").onchange = (e) => { state.stBy = e.target.value; showStats(); };
+  $("#stdays").onchange = (e) => { state.stDays = Number(e.target.value); showStats(); };
+  $("#stnow").onclick = async () => { $("#stnow").disabled = true; try { await showStats(false, true); toast("Checked"); } catch (e) { toast(e.message, 6000); $("#stnow").disabled = false; } };
+}
+
 async function showLogs(quiet) {
   setHeader("Run logs", false, true);
   const r = await api("runlogs");
   const sig = JSON.stringify(r.runlogs || []); if (quiet && sig === state.logSig) return; state.logSig = sig;
-  $("#main").innerHTML = (r.runlogs || []).map((l) => `<div class="log">${esc(l.text)}</div>`).join("") || `<div class="empty">No run logs yet.</div>`;
+  $("#main").innerHTML = `<div class="log"><a href="/review/setup">⚙️ Setup check</a>: what's connected, what the ThinLine key can hear, and talkgroup changes.</div>` + ((r.runlogs || []).map((l) => `<div class="log">${esc(l.text)}</div>`).join("") || `<div class="empty">No run logs yet.</div>`);
 }
 route();
 </script>
