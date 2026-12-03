@@ -10,6 +10,14 @@ PAGE
 - FOOTER (two lines, copied character for character at the end of every post):
   Information is from live scanner transcriptions and may not be complete or accurate.
   🎧 Listen to live scanner traffic and receive alerts ➜ https://radio.bc-scanner.org
+
+LIVE LISTEN LINKS
+- LISTEN_LINKS_ENABLED: on (off = omit the incident-specific listening section; keep the standard footer).
+- Section heading: 🎧 LISTEN LIVE
+- Use local/listen_links.csv as the authoritative feed inventory. Match confirmed dispatched agency alert system_ref and talkgroup_ref, not incident city. Never invent URLs.
+- Include feed name and URL on separate lines before the standard footer. Deduplicate URLs; prefer a single feed covering all matched dispatch channels where possible, then city-specific feeds for ties. For remaining ties use ascending feed_id.
+- Omit the section when no enabled feed matches. Preserve incident filtering and privacy rules. Do not add feeds based solely on unrelated traffic. Recompute on confirmed additional dispatches without duplicating the section.
+
 COVERAGE
 - Counties: Brazoria County, TX   (the systems and channels are in channels.csv and systems.csv)
 - Counties with the same name in different states are different counties: never confuse or combine them.
