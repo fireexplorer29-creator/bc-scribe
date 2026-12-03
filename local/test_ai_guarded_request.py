@@ -23,6 +23,7 @@ class GuardTests(unittest.TestCase):
 
     def test_enabled(self):
         self.run_request()
+        self.api.input_tokens.count.assert_called_once_with(model="gpt-6-luna", input=[], tools=[], reasoning=None, parallel_tool_calls=False)
         self.budget.reserve.assert_called_once_with(17024)
         self.budget.settle.assert_called_once_with("reservation",30)
 
@@ -42,6 +43,13 @@ class GuardTests(unittest.TestCase):
         self.budget.status.return_value={"remaining_micros":1}
         with self.assertRaises(RuntimeError):
             self.run_request()
+        self.api.create.assert_not_called()
+
+    def test_budget_exhausted_before_counting(self):
+        self.budget.status.return_value={"remaining_micros":0}
+        with self.assertRaises(RuntimeError):
+            self.run_request()
+        self.api.input_tokens.count.assert_not_called()
         self.api.create.assert_not_called()
 
     def test_reservation_failure(self):
