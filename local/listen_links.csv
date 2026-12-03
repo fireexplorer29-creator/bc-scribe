@@ -45,6 +45,7 @@ feed_id,feed_name,url,system_ref,talkgroup_ref,enabled
 5,Angleton Public Safety,https://radio.bc-scanner.org/l/ifgdgdDyea,1,1609,true
 5,Angleton Public Safety,https://radio.bc-scanner.org/l/ifgdgdDyea,1,1512,true
 6,West End Fire/EMS,https://radio.bc-scanner.org/l/EMAvBuamm4,1,1603,true
+6,West End Fire/EMS,https://radio.bc-scanner.org/l/EMAvBuamm4,1,1599,true
 6,West End Fire/EMS,https://radio.bc-scanner.org/l/EMAvBuamm4,1,1498,true
 6,West End Fire/EMS,https://radio.bc-scanner.org/l/EMAvBuamm4,1,1522,true
 6,West End Fire/EMS,https://radio.bc-scanner.org/l/EMAvBuamm4,1,1532,true
@@ -58,11 +59,85 @@ feed_id,feed_name,url,system_ref,talkgroup_ref,enabled
 6,West End Fire/EMS,https://radio.bc-scanner.org/l/EMAvBuamm4,1,1554,true
 7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1500,true
 7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1516,true
+7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1689,true
+7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1691,true
+7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1695,true
+7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1697,true
+7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1693,true
+7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1526,true
+7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1510,true
 7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1556,true
+7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1661,true
+7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1663,true
+7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1665,true
+7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1667,true
 7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1532,true
 7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1504,true
 7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1534,true
+7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1683,true
+7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1671,true
+7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,3616,true
+7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1673,true
+7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1677,true
+7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1679,true
+7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1675,true
+7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1685,true
 7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1542,true
+7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1619,true
 7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1544,true
+7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1651,true
 7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1550,true
-7,South End Fire/EMS,https://radio.bc-scanner.org/l/N8EWE2S83E,1,1526,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,398,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,795,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,789,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,797,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,763,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,783,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,767,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,779,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,781,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,799,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,765,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,1514,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,1520,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,1595,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,1530,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,78,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,80,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,1536,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,38660,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,38661,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,38664,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,38666,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,38667,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,38668,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,38650,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,38706,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,38655,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,38651,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,38669,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,38654,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,38656,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,38653,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,38670,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,38705,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,38663,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,38665,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,38657,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,38662,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,38652,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,43303,true
+8,North End Public Safety,https://radio.bc-scanner.org/l/gVPSk6HnPV,1,43304,true
+9,Central Public Safety,https://radio.bc-scanner.org/l/JZAgm98QsX,1,1659,true
+9,Central Public Safety,https://radio.bc-scanner.org/l/JZAgm98QsX,1,1562,true
+9,Central Public Safety,https://radio.bc-scanner.org/l/JZAgm98QsX,1,1537,true
+9,Central Public Safety,https://radio.bc-scanner.org/l/JZAgm98QsX,1,1533,true
+9,Central Public Safety,https://radio.bc-scanner.org/l/JZAgm98QsX,1,1655,true
+9,Central Public Safety,https://radio.bc-scanner.org/l/JZAgm98QsX,1,1657,true
+9,Central Public Safety,https://radio.bc-scanner.org/l/JZAgm98QsX,1,1539,true
+9,Central Public Safety,https://radio.bc-scanner.org/l/JZAgm98QsX,1,1535,true
+9,Central Public Safety,https://radio.bc-scanner.org/l/JZAgm98QsX,1,1617,true
+9,Central Public Safety,https://radio.bc-scanner.org/l/JZAgm98QsX,1,1609,true
+9,Central Public Safety,https://radio.bc-scanner.org/l/JZAgm98QsX,1,1512,true
+9,Central Public Safety,https://radio.bc-scanner.org/l/JZAgm98QsX,1,1524,true
+9,Central Public Safety,https://radio.bc-scanner.org/l/JZAgm98QsX,1,1502,true
