@@ -1,0 +1,52 @@
+"""Select public listening feeds from confirmed incident dispatch references."""
+import csv
+from itertools import combinations
+from pathlib import Path
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parent
+HEADING = "🎧 LISTEN LIVE"
+FOOTER = ("Information is from live scanner transcriptions and may not be complete or accurate.\n"
+          "🎧 Listen to live scanner traffic and receive alerts ➜ https://radio.bc-scanner.org")
+
+
+def select_feeds(dispatch_refs, path=None):
+    refs = {(str(system), str(tg)) for system, tg in dispatch_refs}
+    feeds = {}
+    with open(path or ROOT / "listen_links.csv", encoding="utf-8-sig", newline="") as f:
+        for row in csv.DictReader(f):
+            if row["enabled"].lower() != "true":
+                continue
+            url = row["url"]
+            u = urlsplit(url)
+            if u.scheme != "https" or u.netloc != "radio.bc-scanner.org" or not u.path.startswith("/l/") or u.query or u.fragment:
+                raise ValueError("Invalid public feed URL")
+            key = int(row["feed_id"])
+            feed = feeds.setdefault(key, {"name": row["feed_name"], "url": url, "refs": set()})
+            if (feed["name"], feed["url"]) != (row["feed_name"], url):
+                raise ValueError("Inconsistent feed definition")
+            feed["refs"].add((row["system_ref"], row["talkgroup_ref"]))
+    candidates = sorted(k for k, f in feeds.items() if f["refs"] & refs)
+    target = refs & set().union(*(feeds[k]["refs"] for k in candidates))
+    if not target:
+        return []
+    for size in range(1, len(candidates) + 1):
+        valid = [ks for ks in combinations(candidates, size)
+                 if target <= set().union(*(feeds[k]["refs"] for k in ks))]
+        if valid:
+            chosen = min(valid, key=lambda ks: (sum("End Fire/EMS" in feeds[k]["name"] for k in ks), ks))
+            return list(dict.fromkeys((feeds[k]["name"], feeds[k]["url"]) for k in chosen))
+    return []
+
+
+def format_post(body, dispatch_refs, enabled=True, path=None):
+    """Replace the generated section immediately before the exact standard footer."""
+    if not body.endswith(FOOTER):
+        raise ValueError("Standard footer missing")
+    prefix = body[:-len(FOOTER)].rstrip()
+    marker = "\n\n" + HEADING + "\n"
+    if marker in prefix:
+        prefix = prefix.rsplit(marker, 1)[0].rstrip()
+    feeds = select_feeds(dispatch_refs, path) if enabled else []
+    section = "\n\n".join(name + "\n" + url for name, url in feeds)
+    return prefix + ("\n\n" + HEADING + "\n\n" + section if section else "") + "\n\n" + FOOTER
