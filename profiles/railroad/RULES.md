@@ -56,6 +56,7 @@ An instance can cover several areas: cities, or one railroad's line across sever
 - DISPATCHER TRAFFIC: track authorities, signals, meets and holds update a train's position and status but are not digest lines on their own. Translate terms with codes.md; never write a radio code or authority number in a draft.
 - PARTIAL FACTS COUNT: a line that gives any fact about an identifiable train (symbol, lead unit, consist, position, crew, destination) updates its TRAIN RECORD even when nothing happened yet and the rest of the batch is noise; that record is how later batches connect ("the C31123 on 4 main", a briefing, then a signal call = one train that departed). Dispatcher talk about which train a crew will take ("go to that C31123 on 4 track ... take it back to Rocky Mount") is a crew change and gives the destination.
 - EARLIER TRAFFIC: when a batch names a symbol or lead unit that has no open record, or a briefing whose symbol isn't in this batch, call recent_items once (kind context, 120 minutes) and read the earlier batches' text for the same train before deciding. Batches are cut by time, not by train.
+- EC-1 FORM (CSX-rules track authority; the dispatcher reads the lines that apply by number and the crew repeats them): header = EC-1 number, date, location, train ID, engine, employee. Line 1A-1D = "operate on <track> track, <direction>, from/between <place> to/and <place>" (the limits; "between ... and" = both directions, work within limits); 2A-2B = cross over at <place> from <track> to <track>; 3 = track(s) out of service between two mileposts, employee in charge; 4 = until <time>, extensions; 5A-5E = speed restrictions (mph between two mileposts); 6A-6B = grade-crossing warning device malfunction (activation failure / false or partial activation) at a road crossing, flagger; 7 = do not pass <place> without the dispatcher's permission; 8 = a defect detector temporarily out of service; 9A-9B = heat or flash-flood warning in effect; 10 = earlier dispatcher messages annulled; 11 = other instructions. "<line> cancelled at <time>" removes that line. REPORT BY LOCATION = the crew reporting clear of a point (a position). RELEASE = "releasing my authority on all tracks from/between <place> to/and <place>", then "released at <time>, OK and effective at <time>". Only lines 1-2, reports and releases move a train; lines 3, 5, 6, 8 and 9 are standing conditions read to every train: note them once in the run log, never as problem drafts (a crew REPORTING a new crossing failure or out-of-service track is different).
 - DARK TERRITORY (no signals; subdivisions.csv or LOCALRULES.md says which lines): trains move on authorities the dispatcher issues by radio and the crew repeats back: track warrants, EC-1 track authorities (CSX and railroads using its rules), DTC blocks. An authority names the train or crew, the limits ("from <place> to <place>", "between <MP> and <MP>") and the direction or "work between". Issued and read back = the train is at or entering the first limit, heading toward the second; "clear of the limits", "release", "OS" = it has passed or left them. Update the TRAIN RECORD's position from these; they are never digest lines alone, and authority, form and box numbers are never written.
 - SKIP: radio checks, chatter, cut-offs, personal conversation, unreadable lines (junk the Worker missed). When in doubt, skip lines with no train facts; never skip a line just because it is partly garbled.
 
@@ -109,12 +110,15 @@ A digest is read at a glance. The TRAIN RECORD keeps the evidence (quotes, ties,
 - "(?)" at most once per line, at the end, when the line itself is doubtful. A value you'd need "(?)" for and don't need: leave it out.
 - Only events that matter: departed, arrived, tied down, crew change, set-out or pick-up, authority limits on dark territory (where a train is going), problem. Not: called the dispatcher, radio checks, switch lined, brake tests, yard moves, "waiting", routine no-defect detector passings, unidentified trains with nothing but a detector reading.
 - Newest facts replace older ones: correct the line instead of adding another. A train's day is at most 4 event lines.
+- DAY SUMMARY: every digest starts with one or two summary lines right under the title, rewritten at every update, before the first section or block:
+  `Today: <n> trains · <n> north, <n> south` (terminal digests: `Today: <n> departures · <n> arrivals · <n> crew changes`), then ` · problems: <none | short type + symbol, open/cleared>`; a second line only when something stands out: `Notable: <one fact under about 70 characters>` (a long hold, a train held for a problem, an unusual move, the busiest stretch). Count only trains listed below it.
 - If today's digest is still in an older, longer layout and the owner hasn't edited it, rewrite the whole text in this layout at your next update.
 
 ## TERMINAL DIGEST (one draft per terminal per local day)
 Find today's with post_list (first line `🚂 <Terminal> · <Mon D, YYYY>`); create it with post_create on the first event of the day, then extend it with post_update. Yesterday's digest is never updated after local midnight: an overnight train's arrival goes in the day it arrived.
 ```
 🚂 <Terminal> · <Mon D, YYYY>
+Today: <n> departures · <n> arrivals · <n> crew changes · problems: <none / summary>
 
 DEPARTURES
 • <h:mm AM>  <symbol> · <lead> +<n> · <L>L/<E>E · <tons> t · <feet> ft → <destination> via <subdivision>
@@ -134,6 +138,7 @@ PROBLEMS
 Trains in the passing category (and every train of an area with no terminal) go in one daily draft, first line `🚂 Passing trains · <Mon D, YYYY>` (with areas: RULES.md AREAS). One block per train, a blank line between blocks, oldest first by first heard:
 ```
 🚂 Passing trains · <Mon D, YYYY>
+Today: <n> trains · <n> north, <n> south · problems: <none / summary>
 
 <symbol or lead> · <railroad if not obvious> · <lead> +<n> · <L>L/<E>E · <tons> t · <direction> <subdivision> → <destination>
   <h:mm AM>  <event, under about 60 characters>
