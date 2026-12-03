@@ -1,3 +1,4 @@
-area,system_refs,timezone,notes
-Example City,00000,,"first area; delete this file if the instance covers one area only"
-Other City,00001,America/Chicago,"second area: its own TLR system; rows in subdivisions/terminals/places with area Other City belong here"
+area,system_refs,railroads,timezone,passing_title,notes
+Example City,00000,,,,"first area; delete this file if the instance covers one area only"
+Other City,00001,,America/Chicago,,"second area with its own TLR system; rows in subdivisions/terminals/places with area Other City belong here"
+XRR,00001;00002;00003,XRR,,XRR trains,"a short line heard on three systems: its channels on those systems form one area with one daily digest; other railroads on 00001 stay in Other City"

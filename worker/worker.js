@@ -62,16 +62,22 @@
  *                       see URGENT_ALERT), strong radio lines (URGENT_CONTEXT: shots fired, working fire...) and
  *                       light-run escalations still wake within this long. Plain keyword traffic waits for the slot.
  *                       Default 3; 0 = they wait for the slot too.
+ *   WAKE_FIXED_CATCHUP_MINUTES  With WAKE_FIXED_MINUTES: when a run log arrives and the oldest waiting item
+ *                       has already waited this long, the next run starts at once instead of at the next slot
+ *                       (busy hours otherwise build a backlog that grows by the hour). Default: the slot length;
+ *                       0 = always wait for the slot.
  *   ALERT_URGENT_FIRE_MINUTES  Alerts with an urgent word (structure fire, entrapment, water rescue,
  *                       shooting... see URGENT_ALERT) wake Claude within this long instead. Default 3.
  *                       ALERT_URGENT=off disables; ALERT_URGENT_WORDS (regex) replaces the word list.
  *   MAX_RUN_MINUTES     A run counts as in progress until its run log arrives, or this long. Default 15.
- *   RUN_MAX_ITEMS       Most alerts plus radio batches one run takes (urgent first). Work still waiting
+ *   RUN_MAX_ITEMS       Most alerts plus radio batches one run takes (urgent first; tones-only alerts with no
+ *                       readable transcript ride along without counting). Work still waiting
  *                       when its run log arrives starts the next run at once. Default 15.
  *   --- Backup transcript poller (catches alerts the webhook missed) ---
  *   POLL                "on" to enable (runs with the cron trigger "* * * * *").
  *   TLR_HOST            Your ThinLine address, e.g. https://scanner.example.com
- *   POLL_TALKGROUPS     Talkgroup labels to watch, comma-separated. Default: every channel.
+ *   POLL_TALKGROUPS     Talkgroups to watch, comma-separated: labels, talkgroup refs, "<system ref>/<talkgroup ref>"
+ *                       pairs ("21111/41") or whole systems ("21111/*"). Default: every channel.
  *   POLL_KEYWORDS       Words/phrases that make a transcript an alert. Default: DEFAULT_POLL_KEYWORDS.
  *   POLL_LOOKBACK_MINUTES  How far back each check looks. Default 20.
  *   POLL_MAX_PAGES      Max 200-call pages per check. Default 8.
@@ -89,7 +95,8 @@
  *   --- Context (other radio traffic during active incidents; needs POLL) ---
  *   CONTEXT             "on" to save radio traffic batches while an incident is active (an alert within
  *                       CONTEXT_WINDOW_MINUTES); "always" to save all traffic, alert or not (railroad).
- *   CONTEXT_TALKGROUPS  Channels used for context, comma-separated. Default: every channel.
+ *   CONTEXT_TALKGROUPS  Channels used for context, comma-separated, same forms as POLL_TALKGROUPS. Default: every channel.
+ *                       A busy feed that brings more than CONTEXT_MAX_LINES new lines bundles again the next minute.
  *   CONTEXT_WINDOW_MINUTES (60), CONTEXT_MIN_WORDS (6), CONTEXT_MAX_LINES (60),
  *   CONTEXT_EVERY_MINUTES (5), CONTEXT_FIRE_EVERY_MINUTES (30)  Batching and wake timing.
  *   CONTEXT_URGENT_FIRE_MINUTES  Traffic with an incident keyword wakes Claude within this long. Default 2.
@@ -391,7 +398,7 @@ async function pollTranscripts(env, ctx) {
   const sentNow = [];
   for (const r of results) {
     const tgLabel = String(r.talkgroupLabel || r.talkgroupName || "");
-    if (talkgroups.length && !talkgroups.includes(tgLabel.toLowerCase()) && !talkgroups.includes(String(r.talkgroupRef))) continue;
+    if (!tgListHas(talkgroups, r)) continue;
     const seenAs = r.callId != null ? await env.SEEN.get(`call:${r.callId}`) : null;
     let pending = null;
     if (seenAs === "webhook-notext") {
@@ -554,6 +561,14 @@ function fixedGapMs(env, urgent, now = Date.now()) {
   return now - Math.floor(now / slot) * slot + 1;
 }
 
+// CATCH-UP: the minutes after which waiting work no longer waits for the next slot (see runlog_write).
+function fixedCatchupMs(env) {
+  const fixed = fixedEvery(env);
+  if (!fixed) return 0;
+  const n = env.WAKE_FIXED_CATCHUP_MINUTES == null || env.WAKE_FIXED_CATCHUP_MINUTES === "" ? fixed : Number(env.WAKE_FIXED_CATCHUP_MINUTES);
+  return n > 0 ? n * 60000 : 0;
+}
+
 async function requestWake(env, reason, minGapMinutes, light = false, urgent = false) {
   if (!env.CLAUDE_FIRE_URL || !env.CLAUDE_FIRE_TOKEN) return;
   if (!env.SEEN) {
@@ -586,7 +601,8 @@ async function flushPendingWake(env) {
   const reason = pending && typeof pending === "object" ? pending.reason : String(raw);
   const light = !!(pending && typeof pending === "object" && pending.light);
   if (await runInProgress(env)) return;
-  const gapMs = fixedEvery(env) ? fixedGapMs(env, !!(pending && typeof pending === "object" && pending.urgent)) : gapMin * 60000;
+  const catchup = !!(pending && typeof pending === "object" && pending.catchup);
+  const gapMs = fixedEvery(env) ? (catchup ? 1 : fixedGapMs(env, !!(pending && typeof pending === "object" && pending.urgent))) : gapMin * 60000;
   if (!(await tryAcquireWake(env, gapMs))) return;
   await kvDelete(env, "wake:pending");
   if (await wakeWithRetry(env, String(reason).startsWith("retry") ? reason.replace(/^retry \d+: /, "") : `batched: ${reason}`, light)) {
@@ -921,8 +937,7 @@ async function collectContext(env, results, keywords) {
   if (String(env.CONTEXT_URGENT || "on").toLowerCase() !== "off") {
     for (const r of results) {
       if (!isNewCall(r)) continue;
-      const tg = String(r.talkgroupLabel || r.talkgroupName || "").toLowerCase();
-      if (ctxTalkgroups.length && !ctxTalkgroups.includes(tg)) continue;
+      if (!tgListHas(ctxTalkgroups, r)) continue;
       if (junkReason(String(r.transcript || "").trim())) continue;
       const strong = urgentContextRe(env).test(String(r.transcript || ""));
       if (!(strong || findKeyword(String(r.transcript || "").toLowerCase(), keywords) || followUp(r))) continue;
@@ -931,7 +946,8 @@ async function collectContext(env, results, keywords) {
       if (strong) { lastBundleStrong = true; break; }
     }
   }
-  if (!urgentNow && Math.floor(Date.now() / 60000) % every !== 0) return 0;
+  const backlog = (await env.SEEN.get("ctx:backlog")) === "1";
+  if (!urgentNow && !backlog && Math.floor(Date.now() / 60000) % every !== 0) return 0;
   if (urgentNow) lastBundleUrgent = true;
 
   const picked = [];
@@ -939,14 +955,14 @@ async function collectContext(env, results, keywords) {
   for (const r of results) {
     if (!isNewCall(r)) continue;
     const tgLabel = String(r.talkgroupLabel || r.talkgroupName || "");
-    if (ctxTalkgroups.length && !ctxTalkgroups.includes(tgLabel.toLowerCase())) continue;
+    if (!tgListHas(ctxTalkgroups, r)) continue;
     const text = String(r.transcript || "").trim();
     if (text.split(/\s+/).length < minWords) continue;
     if (junkReason(text)) { junkDropped++; continue; } // Whisper hallucinations and acknowledgment-only lines
     const lower = text.toLowerCase();
     // Keyword hits on channels the poller watches become alerts there; on any other
     // channel (e.g. KFD3 FTAC) nothing else picks them up, so keep them as context.
-    if (findKeyword(lower, keywords) && pollTgs.includes(tgLabel.toLowerCase())) continue;
+    if (findKeyword(lower, keywords) && pollTgs.length && tgListHas(pollTgs, r)) continue;
     if (await alreadySeen(env, r.callId)) continue; // already sent by the webhook
     picked.push({ ...r, tgLabel, text });
   }
@@ -962,11 +978,20 @@ async function collectContext(env, results, keywords) {
       if (prev && now && prev[0] !== textHash(now)) corrections.push({ ...r, tgLabel: String(r.talkgroupLabel || r.talkgroupName || ""), text: now });
     }
   }
-  if (!picked.length && !corrections.length) return 0;
+  if (!picked.length && !corrections.length) {
+    if (backlog) await env.SEEN.delete("ctx:backlog");
+    return 0;
+  }
 
   // Oldest first; anything over the limit waits for the next bundle instead of being dropped.
   const maxLines = Number(env.CONTEXT_MAX_LINES || 60);
   const batch = picked.slice(0, maxLines);
+  // More waiting than one batch holds: bundle again next minute instead of next tick, so a busy
+  // feed can't build a backlog older than the poller's 60-minute reach (those lines would be lost).
+  if (picked.length > maxLines) {
+    console.warn(`context: ${picked.length} new lines, over CONTEXT_MAX_LINES (${maxLines}); the rest go in next minute's batch`);
+    await env.SEEN.put("ctx:backlog", "1");
+  } else if (backlog) await env.SEEN.delete("ctx:backlog");
   await radioLabelCalls(env, [...batch, ...corrections]);
   const fmtLine = (r) => {
     const t = r.text.length > 500 ? r.text.slice(0, 499) + "…" : r.text;
@@ -1012,6 +1037,15 @@ function formatWhen(ts, env) {
 
 // Channels polled for alerts and for context. Empty = every channel the TLR key can see. Set POLL_TALKGROUPS / CONTEXT_TALKGROUPS to a comma-separated list of labels to narrow it.
 const DEFAULT_CONTEXT_TALKGROUPS = "";
+// A talkgroup list entry is a label ("aar041 lirc road"), a talkgroup ref ("41"), a system/talkgroup
+// ref pair ("21111/41") or a whole system ("21111/*"). Pairs keep two systems' AAR channels apart.
+function tgListHas(listed, r) {
+  if (!listed.length) return true;
+  const label = String(r.talkgroupLabel || r.talkgroupName || "").toLowerCase();
+  const tg = String(r.talkgroupRef ?? "");
+  const sys = String(r.systemRef ?? "");
+  return listed.includes(label) || (tg && listed.includes(tg)) || (sys && (listed.includes(`${sys}/${tg}`) || listed.includes(`${sys}/*`)));
+}
 const DEFAULT_POLL_TALKGROUPS = "";
 
 // Whole-word keyword match, so short codes like "atl" don't match inside other words.
@@ -2171,9 +2205,20 @@ async function mcpTool(name, a, env) {
     // found/located) first, then oldest first. When more are waiting, the run finishes and its run log
     // starts the next run at once, so traffic that arrives during a busy run is never stuck behind it.
     const max = Math.min(Math.max(Number(a.max_items) || Number(env.RUN_MAX_ITEMS || 15), 1), 100);
-    const fresh = await db.prepare(`SELECT id, kind, created_at, urgent, body FROM items WHERE status = 'new' OR (status = 'claimed' AND claimed_at < ?1)
-      ORDER BY COALESCE(urgent, 0) DESC, id LIMIT ?2`).bind(now - STALE, max).all();
-    if (fresh.results) fresh.results.sort((x, y) => x.id - y.id); // hand them over in time order
+    // Tones-only alerts (no readable transcript) take seconds to handle, so they ride along without counting
+    // toward max (up to TONES_EXTRA more); on busy dispatch channels they were half of every run's budget.
+    const TONES_EXTRA = 30;
+    const pool = (await db.prepare(`SELECT id, kind, created_at, urgent, body FROM items WHERE status = 'new' OR (status = 'claimed' AND claimed_at < ?1)
+      ORDER BY COALESCE(urgent, 0) DESC, id LIMIT ?2`).bind(now - STALE, max + TONES_EXTRA + 1).all()).results || [];
+    const picked = [];
+    let counted = 0, tones = 0;
+    for (const r of pool) {
+      const tonesOnly = r.kind === "alert" && /\(tones were sent, but the transcript was unreadable/.test(String(r.body || ""));
+      if (tonesOnly ? tones >= TONES_EXTRA : counted >= max) { if (!tonesOnly && counted >= max) break; continue; }
+      picked.push(r);
+      if (tonesOnly) tones++; else counted++;
+    }
+    const fresh = { results: picked.sort((x, y) => x.id - y.id) }; // hand them over in time order
     const held = await db.prepare("SELECT id, kind, claimed_by, claimed_at FROM items WHERE status = 'claimed' AND claimed_at >= ?1 ORDER BY id").bind(now - STALE).all();
     const inc = await db.prepare("SELECT id, title, post_ref, track, created_at, updated_at FROM incidents WHERE status = 'open' ORDER BY id").all();
     const wx = await noteGet(env, "weather");
@@ -2190,7 +2235,7 @@ async function mcpTool(name, a, env) {
       now: localTime(now),
       new_alerts: rows.filter((r) => r.kind === "alert").map((r) => ({ id: r.id, saved: localTime(r.created_at), text: r.body })),
       new_context: rows.filter((r) => r.kind === "context").map((r) => ({ id: r.id, saved: localTime(r.created_at), urgent: !!r.urgent, text: r.body })),
-      more_waiting: rows.length >= max,
+      more_waiting: rows.length < pool.length,
       claimed_by_another_run: (held.results || []).map((r) => ({ id: r.id, kind: r.kind, run: r.claimed_by, since: localTime(r.claimed_at) })),
       open_incidents: (inc.results || []).map((r) => ({ id: r.id, title: r.title, post_ref: r.post_ref, track: r.track, started: localTime(r.created_at), updated: localTime(r.updated_at) })),
       weather: wx ? { text: wx.text, updated: localTime(wx.updated_at) } : null,
@@ -2267,10 +2312,14 @@ async function mcpTool(name, a, env) {
         // SHORT RUNS: work still waiting (the run hit RUN_MAX_ITEMS, or traffic came in while it ran)
         // starts the next full run right away instead of waiting for the usual wake gap.
         // FIXED-TIME RUNS: it waits for the next slot instead (an urgent item already woke Claude when it arrived).
-        const waiting = await db.prepare("SELECT COUNT(*) AS n FROM items WHERE status = 'new'").first();
+        // CATCH-UP: in fixed mode, work that has already waited WAKE_FIXED_CATCHUP_MINUTES (default one slot)
+        // starts the next run at once, so a busy hour can't push every draft further behind.
+        const waiting = await db.prepare("SELECT COUNT(*) AS n, MIN(created_at) AS oldest FROM items WHERE status = 'new'").first();
         if (waiting && Number(waiting.n) > 0 && !/ESCALATE:/.test(body)) {
           const fixed = fixedEvery(env);
-          await env.SEEN.put("wake:pending", JSON.stringify({ reason: `${waiting.n} item(s) waiting after the last run`, gapMin: fixed || 0, light: false }));
+          const lagMs = waiting.oldest ? now - Number(waiting.oldest) : 0;
+          const catchup = !!(fixed && fixedCatchupMs(env) && lagMs >= fixedCatchupMs(env));
+          await env.SEEN.put("wake:pending", JSON.stringify({ reason: `${waiting.n} item(s) waiting after the last run${catchup ? `, oldest ${Math.round(lagMs / 60000)} min (catch-up)` : ""}`, gapMin: catchup ? 0 : fixed || 0, light: false, catchup }));
           await flushPendingWake(env).catch((e) => console.log("wake: next run not started yet", String(e)));
         }
       }
