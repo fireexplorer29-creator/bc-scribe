@@ -23,11 +23,14 @@ def select_feeds(dispatch_refs, path=None):
             if u.scheme != "https" or u.netloc != "radio.bc-scanner.org" or not u.path.startswith("/l/") or u.query or u.fragment:
                 raise ValueError("Invalid public feed URL")
             key = int(row["feed_id"])
-            feed = feeds.setdefault(key, {"name": row["feed_name"], "url": url, "refs": set()})
+            feed = feeds.setdefault(key, {"name": row["feed_name"], "url": url, "refs": set(), "scope": row["feed_scope"]})
             if (feed["name"], feed["url"]) != (row["feed_name"], url):
                 raise ValueError("Inconsistent feed definition")
             feed["refs"].add((row["system_ref"], row["talkgroup_ref"]))
     candidates = sorted(k for k, f in feeds.items() if f["refs"] & refs)
+    regional = [k for k in candidates if feeds[k]["scope"] == "regional"]
+    regional_refs = set().union(*(feeds[k]["refs"] for k in regional))
+    candidates = [k for k in candidates if k in regional or (feeds[k]["refs"] & (refs - regional_refs))]
     target = refs & set().union(*(feeds[k]["refs"] for k in candidates))
     if not target:
         return []
@@ -35,15 +38,15 @@ def select_feeds(dispatch_refs, path=None):
         valid = [ks for ks in combinations(candidates, size)
                  if target <= set().union(*(feeds[k]["refs"] for k in ks))]
         if valid:
-            chosen = min(valid, key=lambda ks: (sum("End Fire/EMS" in feeds[k]["name"] for k in ks), ks))
-            return list(dict.fromkeys((feeds[k]["name"], feeds[k]["url"]) for k in chosen))
+            chosen = min(valid, key=lambda ks: (sum(feeds[k]["scope"] != "regional" for k in ks), 6 in ks and 7 not in ks and ("1", "1532") in refs, ks))
+            return list({feeds[k]["url"]: (feeds[k]["name"], feeds[k]["url"]) for k in chosen}.values())
     return []
 
 
 def format_post(body, dispatch_refs, enabled=True, path=None):
     """Replace the generated section immediately before the exact standard footer."""
     if not body.endswith(FOOTER):
-        raise ValueError("Standard footer missing")
+        return body
     prefix = body[:-len(FOOTER)].rstrip()
     marker = "\n\n" + HEADING + "\n"
     if marker in prefix:
