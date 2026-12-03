@@ -97,24 +97,56 @@ Digest: <terminal digest post ids it appears in>
 ```
 END a train record (incident_end) when it arrives and yards or ties down at a terminal, its crew goes off duty with the train tied down, it leaves the area (the far end of the last subdivision in subdivisions.csv), or nothing is heard for LOCALRULES.md TRAIN_TIMEOUT_HOURS (default 8). Before creating one, search open_incidents for the same symbol, the same lead locomotive, or (no symbol) the same subdivision and direction within 30 minutes; add to it instead.
 
+## DIGESTS ARE SUMMARIES, NOT LOGS
+A digest is read at a glance. The TRAIN RECORD keeps the evidence (quotes, ties, channels, "(?)" reasoning); the digest keeps only the result.
+- One short line per event, at most about 90 characters. No quotes of radio, no channel or feed names, no "tie by ...", no "heard as", no explanations, no play-by-play of signals passed.
+- "(?)" at most once per line, at the end, when the line itself is doubtful. A value you'd need "(?)" for and don't need: leave it out.
+- Only events that matter: departed, arrived, tied down, crew change, set-out or pick-up, authority limits on dark territory (where a train is going), problem. Not: called the dispatcher, radio checks, switch lined, brake tests, yard moves, "waiting", routine no-defect detector passings, unidentified trains with nothing but a detector reading.
+- Newest facts replace older ones: correct the line instead of adding another. A train's day is at most 4 event lines.
+- If today's digest is still in an older, longer layout and the owner hasn't edited it, rewrite the whole text in this layout at your next update.
+
 ## TERMINAL DIGEST (one draft per terminal per local day)
 Find today's with post_list (first line `🚂 <Terminal> · <Mon D, YYYY>`); create it with post_create on the first event of the day, then extend it with post_update. Yesterday's digest is never updated after local midnight: an overnight train's arrival goes in the day it arrived.
 ```
 🚂 <Terminal> · <Mon D, YYYY>
 
 DEPARTURES
-• <h:mm AM> · <symbol> · <lead> + <n> (DPU <unit>) · <L>L/<E>E · <tons> t · <feet> ft · to <destination> via <subdivision> · work: <set-outs/pick-ups>
+• <h:mm AM>  <symbol> · <lead> +<n> · <L>L/<E>E · <tons> t · <feet> ft → <destination> via <subdivision>
 ARRIVALS
-• <h:mm AM> · <symbol> · <lead> + <n> · <L>L/<E>E · from <origin> via <subdivision> · <tied down / yarded track n>
+• <h:mm AM>  <symbol> · <lead> +<n> · <L>L/<E>E ← <origin> via <subdivision> · <tied down / yarded>
 CREW CHANGES
-• <h:mm AM> · <symbol> · <what>
+• <h:mm AM>  <symbol> · <recrew / crew change / outlawed>
+WORK
+• <h:mm AM>  <symbol> · <set out N / picked up N> at <place>
 PROBLEMS
-• <h:mm AM> · <symbol> · <type> at <prefix MP> (<place>) · <open / cleared h:mm> · draft <id>
+• <h:mm AM>  <symbol> · <type> at <place> · <open / cleared h:mm> · draft <id>
 ```
-- One line per train per event, oldest first in each section. A train already listed gets its line corrected, not repeated, when later traffic fills a value.
-- Leave out any value not heard (no "unknown", no empty " · · "). Leave out a section with no lines.
-- LOCALRULES.md DETECTOR_LINES "all" adds a DETECTORS section (`• <time> · <prefix MP> · <train or unidentified> · <mph> mph · <axles> axles · <result>`); otherwise detectors appear only as problems.
-- PASSING digest (LOCALRULES.md PASSING_DIGEST on): trains in the passing category go in one more daily draft, first line `🚂 Passing trains · <Mon D, YYYY>`, with one line per train per subdivision: `• <first time>–<last time> · <railroad> <symbol or lead> · <subdivision> <direction> · <details heard>`.
+- One line per train per event, oldest first in each section. Leave out any value not heard (no "unknown", no empty " · · "), and any section with no lines. "+<n>" = trailing units; DPU only as "+<n> DPU" when heard.
+- LOCALRULES.md DETECTOR_LINES "all" adds a DETECTORS section (`• <time>  <prefix MP> · <train or unidentified> · <axles> axles · <result>`); otherwise detectors appear only as problems.
+
+## PASSING DIGEST (LOCALRULES.md PASSING_DIGEST on)
+Trains in the passing category (and every train of an area with no terminal) go in one daily draft, first line `🚂 Passing trains · <Mon D, YYYY>` (with areas: RULES.md AREAS). One block per train, a blank line between blocks, oldest first by first heard:
+```
+🚂 Passing trains · <Mon D, YYYY>
+
+<symbol or lead> · <railroad if not obvious> · <lead> +<n> · <L>L/<E>E · <tons> t · <direction> <subdivision> → <destination>
+  <h:mm AM>  <event, under about 60 characters>
+  <h:mm AM>  <event>
+
+<next train>
+```
+- The header line holds what is known about the train; the indented lines are its events (at most 4: first heard, authority/limits, set-out or pick-up, last heard / left the area). A train heard once gets the header line plus one event.
+- On dark territory an authority line is the limits and direction only: "authority QSL 98 → South Louisville", "works QSL 104–106", "released, in the clear".
+- Example:
+```
+J12A · LIRC 2004
+  1:50 AM  works QSL 107–108
+  1:58 AM  back in Jeffersonville Yard
+
+M204 (3rd) · CSX 3220 · northbound → Seymour
+  1:00 AM  authority South Louisville → Seymour Connection
+  3:00 AM  past Seymour, left the LIRC
+```
 
 ## PROBLEM DRAFTS (one per event)
 ```
