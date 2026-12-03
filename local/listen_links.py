@@ -1,5 +1,6 @@
 """Select public listening feeds from confirmed incident dispatch references."""
 import csv
+import re
 from itertools import combinations
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -50,3 +51,12 @@ def format_post(body, dispatch_refs, enabled=True, path=None):
     feeds = select_feeds(dispatch_refs, path) if enabled else []
     section = "\n\n".join(name + "\n" + url for name, url in feeds)
     return prefix + ("\n\n" + HEADING + "\n\n" + section if section else "") + "\n\n" + FOOTER
+
+
+def alert_dispatch_ref(alert):
+    """Read the Worker-generated reference at the end of the alert headline."""
+    if not isinstance(alert, dict) or not isinstance(alert.get("text"), str):
+        return None
+    headline = alert["text"].split("\n", 1)[0].rstrip()
+    match = re.search(r"\[([1-9][0-9]*)/([1-9][0-9]*)\]$", headline)
+    return tuple(map(int, match.groups())) if match else None
