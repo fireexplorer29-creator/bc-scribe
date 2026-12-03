@@ -1,8 +1,13 @@
 import unittest
-from listen_links import select_feeds, format_post, FOOTER, HEADING
+from listen_links import select_feeds, format_post, FOOTER, HEADING, alert_dispatch_ref
 
 
 class ListenLinksTests(unittest.TestCase):
+    def test_alert_reference(self):
+        self.assertEqual(alert_dispatch_ref({"text": "🚨 Angleton Fire [1/1512]\n📻 transcript [1/789]"}), (1,1512))
+        for text in ["Alert [?/1512]", "Alert [1/?]", "Alert\n📻 [1/1512]", "Alert [1/0]"]:
+            self.assertIsNone(alert_dispatch_ref({"text": text}))
+
     def test_single_dispatch(self):
         for tg, expected in [(1516,"Clute Public Safety"),(1534,"Lake Jackson Public Safety"),(1556,"Freeport Public Safety"),(789,"Alvin Public Safety"),(1512,"Angleton Public Safety"),(1545,"West End Fire/EMS"),(1526,"South End Fire/EMS"),(1532,"West End Fire/EMS")]:
             with self.subTest(tg=tg):
