@@ -34,6 +34,7 @@ jobs:
           TLR_MCP_SECRET: ${{ secrets.TLR_MCP_SECRET }}
           AI_BUDGET_ENABLED: ${{ vars.AI_BUDGET_ENABLED }}
           AI_PROCESSING_ENABLED: ${{ vars.AI_PROCESSING_ENABLED }}
+          AI_MAINTENANCE_OPTIMIZATION: ${{ vars.AI_MAINTENANCE_OPTIMIZATION }}
           AI_BUDGET_SECRET: ${{ secrets.AI_BUDGET_SECRET }}
           TLR_MCP_URL: ${{ vars.TLR_MCP_URL }}
           AI_PRICED_MODEL: ${{ vars.AI_PRICED_MODEL }}

@@ -4,13 +4,18 @@ from urllib.request import Request, urlopen
 from urllib.parse import urlsplit
 
 def get_work(endpoint, secret):
+    return _read_tool(endpoint, secret, 'get_work')
+
+def _read_tool(endpoint, secret, name):
+    if name not in ('get_work', 'post_list'):
+        raise ValueError('Unexpected preflight tool')
     url = urlsplit(endpoint)
     if url.scheme != "https" or not url.hostname or url.username or url.password or url.query or url.fragment or url.path != "/mcp":
         raise ValueError("Expected HTTPS MCP endpoint ending in /mcp")
     if not secret:
         raise ValueError("Missing MCP secret")
     payload = {"jsonrpc":"2.0","id":1,"method":"tools/call",
-               "params":{"name":"get_work","arguments":{}}}
+               "params":{"name":name,"arguments":{}}}
     # Reject redirects so authorization cannot be forwarded to another host.
     from urllib.request import build_opener, HTTPRedirectHandler
     class NoRedirect(HTTPRedirectHandler):
@@ -45,3 +50,17 @@ def needs_ai(work):
                 work["open_incidents"] or work["corrections"] or
                 work["more_waiting"] or work["weather"] is not None or
                 work["storm_tracker"] is not None)
+
+
+def maintenance_needed(endpoint, secret, work, *, optimize=False):
+    baseline = needs_ai(work)
+    if not optimize:
+        return baseline
+    # Corrections are reference material, not independent work.
+    if needs_ai(dict(work, corrections=[])):
+        return True
+    # Preserve upstream timeout and legacy cleanup checks for all visible posts.
+    result = _read_tool(endpoint, secret, 'post_list')
+    if not isinstance(result, dict) or not isinstance(result.get('posts'), list):
+        raise ValueError('Invalid maintenance post list')
+    return bool(result['posts'])
