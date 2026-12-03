@@ -3,8 +3,11 @@
 Turns railroad radio channels into a private log for the owner: one tracking record per train (symbol, locomotives, loads/empties, tonnage, length, work enroute, destination, detector passings), a living **terminal digest** draft per yard per day (departures, arrivals, crew changes, problems), and a separate **problem draft** for each enroute problem (emergency brake applications, detector defects, crossing incidents, trespassers, track problems, derailments). Nothing is published.
 
 - `RULES.md`: what the agent does.
-- `templates/`: copy to `local/` when you set up: `LOCALRULES.md`, `channels.csv`, `subdivisions.csv`, `terminals.csv`, `places.csv`, `symbols.md`, `codes.md`.
+- `templates/`: copy to `local/` when you set up: `LOCALRULES.md`, `channels.csv`, `areas.csv` (only for more than one area), `subdivisions.csv`, `terminals.csv`, `places.csv`, `symbols.md`, `codes.md`.
 - Symbol lists: save a railfan wiki's symbol page (for example RailroadfanWiki "CSX Train Symbols" or "NS Train Symbols") from your browser, then `py tools\import_symbols.py --railroad CSX --page <saved .htm>` writes `local/symbols/csx.csv`. The bot uses it to confirm garbled symbols and for usual origins and destinations. Keep these lists in your private instance repo: the wiki's content belongs to its authors. Re-run it when the wiki updates.
+
+## More than one area
+One instance can cover several areas (cities or regions), each with its own TLR system in the same ThinLine user: copy `templates/areas.csv` to `local/areas.csv`, give each area a row with its system refs, and fill the `area` column in `subdivisions.csv`, `terminals.csv` and `places.csv` for rows that belong to one area. Train records, passing digests and problem drafts then carry the area name (RULES.md AREAS). Add the new system's channels to `channels.csv` as usual; the refs keep two areas' AAR channels apart. Nothing in the Worker changes. (Planned, not built: area filters on the review page; the area in titles is what they will key on.)
 
 ## Worker settings for a railroad instance
 The Worker is the same for every profile; these settings make it fit railroad traffic:

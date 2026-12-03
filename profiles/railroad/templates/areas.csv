@@ -1,0 +1,3 @@
+area,system_refs,timezone,notes
+Example City,00000,,"first area; delete this file if the instance covers one area only"
+Other City,00001,America/Chicago,"second area: its own TLR system; rows in subdivisions/terminals/places with area Other City belong here"
