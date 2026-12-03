@@ -147,7 +147,7 @@ Today: <n> trains · <n> north, <n> south · problems: <none / summary>
 <next train>
 ```
 - The header line holds what is known about the train; the indented lines are its events (at most 4: first heard, authority/limits, set-out or pick-up, last heard / left the area). A train heard once gets the header line plus one event.
-- On dark territory an authority line is the limits and direction only: "authority QSL 98 → South Louisville", "works QSL 104–106", "released, in the clear".
+- On dark territory an authority line is the limits, with the end of a siding or switch and the track when heard (they show meets): "authority QSL 98 → South Louisville", "authority → switch South Underwood, siding track", "authority → SAS North Franklin, main track", "works QSL 104–106, main", "released, in the clear". "North/South <place>" names the end; write the track as heard (main, siding, 2 track). Left out when not heard.
 - Example:
 ```
 J12A-02 · LIRC 2004
