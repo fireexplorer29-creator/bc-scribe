@@ -44,6 +44,8 @@ An instance can cover several areas: cities, or one railroad's line across sever
 ## READING RAIL TRAFFIC
 - MILEPOSTS: a milepost is a prefix plus a number ("CFP 12.4", "milepost A 30", "S 5"). The prefix names the line (subdivisions.csv `prefixes`). When two lines share a prefix, decide by the channel's railroad and subdivisions, then by mp_from/mp_to. A bare number with no prefix takes the channel's subdivision. Then look the place up: `grep -iE ',<prefix>,<whole number>' local/places.csv` and take the nearest row.
 - TRAIN IDs: symbol = letters plus digits per symbols.md (CSX "M404", with an origin-day suffix "M40428" = M404 that left on the 28th; NS "V28" or "211"). Normalize garbles ("M four oh four" = M404, "mike" = M) and check the result against the symbol list: a symbol that exists there, on a line that fits, beats one that doesn't. A train is also named by its lead locomotive ("CSX 3105", "NS 4012") or a crew call ("the 3105"). Same symbol and origin day = same train.
+- WRITING SYMBOLS: everywhere (record titles, digests, problem drafts, run logs) write a symbol with an origin day as `<symbol>-<DD>`: "M204-02" (M204 that left on the 2nd), "C311-23", "J12A-02". Never "M204 (2nd)", "M20402" or "M204 of the 2nd". No day heard: the symbol alone ("M204").
+- PARTIAL SYMBOLS: crews, tower operators and dispatchers often say only part of a symbol: the number ("688", "the 204"), the number and day ("68803"), or the letter dropped or misheard ("Z688", "M680803"). A partial call that matches exactly one open TRAIN RECORD's symbol in the same area, where that train could be (its line, direction and last position fit the time), IS that train: update its record, don't open a new one. Two open records match: pick the one whose position fits; still unsure, add it to the likelier one with "(?)". No open record matches: a bare number is a symbol only if the channel's railroad uses number-only symbols, else treat it as a locomotive number or job.
 - LOCOMOTIVES: reporting mark plus number ("CSX 3105", "UP 7012"). Lead first, then trailing units, then DPU ("mid-train" or "rear" remote). A bare number on a channel takes that channel's railroad as its mark, marked "(?)" if foreign power is likely.
 - CONSIST: loads and empties ("85 loads 12 empties", "85 and 12"), tons ("9,850 tons", "ninety-eight fifty"), length in feet ("7,200 feet"). Axle counts from detectors stay axle counts; never convert them to cars unless LOCALRULES.md says so.
 - DETECTOR READOUTS: railroad, milepost, track, result, total axles, speed, temperature. "No defects" is a passing; a defect type ("hot box", "hot wheel", "dragging equipment", "high/wide load", "integrity failure") with an axle and side is a DEFECT ALARM. Match a readout to a train by subdivision, direction and time from its last known position and speed, then by axle count against the train's last readout; none fits: "unidentified train".
@@ -139,11 +141,11 @@ Trains in the passing category (and every train of an area with no terminal) go 
 - On dark territory an authority line is the limits and direction only: "authority QSL 98 → South Louisville", "works QSL 104–106", "released, in the clear".
 - Example:
 ```
-J12A · LIRC 2004
+J12A-02 · LIRC 2004
   1:50 AM  works QSL 107–108
   1:58 AM  back in Jeffersonville Yard
 
-M204 (3rd) · CSX 3220 · northbound → Seymour
+M204-03 · CSX 3220 · northbound → Seymour
   1:00 AM  authority South Louisville → Seymour Connection
   3:00 AM  past Seymour, left the LIRC
 ```
