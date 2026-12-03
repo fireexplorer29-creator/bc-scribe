@@ -14,10 +14,15 @@ def guarded_request(client, budget, pricing, *, input_bound, output_limit, **kwa
         raise ValueError("Input ceiling exceeds policy")
     if set(kwargs) - {"model", "input", "tools", "reasoning", "parallel_tool_calls", "store"}:
         raise ValueError("Unexpected generation options")
+    if budget is not None:
+        reserved = pricing.cost(input_bound, output_limit)
+        if reserved <= 0 or reserved > budget.status()["remaining_micros"]:
+            raise RuntimeError("Insufficient daily budget")
     counter = client.with_options(max_retries=0, timeout=30)
     count = counter.responses.input_tokens.count(
         model=kwargs["model"], input=kwargs["input"],
-        tools=kwargs.get("tools", []), reasoning=kwargs.get("reasoning"))
+        tools=kwargs.get("tools", []), reasoning=kwargs.get("reasoning"),
+        parallel_tool_calls=kwargs.get("parallel_tool_calls", False))
     if type(count.input_tokens) is not int or not 0 < count.input_tokens <= input_bound:
         raise ValueError("Input token ceiling exceeded or count unavailable")
     if budget is None:
