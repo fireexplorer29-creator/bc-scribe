@@ -28,7 +28,7 @@ class MCPClient:
             raise ValueError("MCP request exceeds size limit")
         req = Request(self.endpoint, data=payload,
                       headers={"Authorization":"Bearer "+self.secret,
-                               "Content-Type":"application/json"}, method="POST")
+                               "Content-Type":"application/json", "User-Agent": "BC-Scribe/1.0"}, method="POST")
         with build_opener(NoRedirect()).open(req, timeout=30) as response:
             raw = response.read(524289)
         if len(raw) > 524288:

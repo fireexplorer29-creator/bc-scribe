@@ -18,7 +18,7 @@ def get_work(endpoint, secret):
             return None
     req = Request(endpoint, data=json.dumps(payload).encode(),
                   headers={"Authorization":"Bearer "+secret,
-                           "Content-Type":"application/json"}, method="POST")
+                           "Content-Type":"application/json", "User-Agent": "BC-Scribe/1.0"}, method="POST")
     with build_opener(NoRedirect()).open(req, timeout=20) as response:
         raw = response.read(2_000_001)
     if len(raw) > 2_000_000:

@@ -22,7 +22,7 @@ class BudgetClient:
     def _call(self, op, payload):
         req = Request(self.base + op, data=json.dumps(payload).encode(),
                       headers={"Authorization": "Bearer " + self.secret,
-                               "Content-Type": "application/json"}, method="POST")
+                               "Content-Type": "application/json", "User-Agent": "BC-Scribe/1.0"}, method="POST")
         with build_opener(NoRedirect()).open(req, timeout=20) as response:
             raw = response.read(16385)
         if len(raw) > 16384:
