@@ -24,7 +24,7 @@ from ai_budget_client import BudgetClient
 from ai_cost import Pricing
 from ai_guarded_request import guarded_request
 from listen_evidence import DispatchEvidence
-from listen_links import format_post, preserve_existing_section
+from listen_post import prepare_post
 from listen_evidence_client import EvidenceClient
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -550,25 +550,7 @@ Repository instructions and local references for this run:
 
                 if name.startswith("mcp_"):
                     mcp_name = name[4:]
-                    if mcp_name in {"post_create", "post_update"}:
-                        ids = parsed.pop("dispatch_alert_ids", [])
-                        incident = parsed.get("incident_id") if mcp_name == "post_create" else None
-                        if mcp_name == "post_update":
-                            old = known_posts.get(parsed.get("id"), {})
-                            if old.get("version") == parsed.get("version") and not old.get("owner_edited"):
-                                incident = old.get("incident_id")
-                        if listen_enabled and type(incident) is int and incident > 0 and isinstance(parsed.get("text"), str):
-                            try:
-                                verified_ids = [i for i in ids if type(i) is int and evidence.resolve([i])] if isinstance(ids, list) and len(ids) <= 100 else []
-                                refs = evidence_client.refs(incident, verified_ids)
-                                parsed["text"] = format_post(parsed["text"], refs)
-                            except Exception as exc:
-                                print(f"Listening link lookup skipped: {type(exc).__name__}")
-                                if mcp_name == "post_update":
-                                    try:
-                                        parsed["text"] = preserve_existing_section(parsed["text"], old.get("text"))
-                                    except Exception:
-                                        pass
+                    prepare_post(mcp_name, parsed, listen_enabled, evidence, evidence_client, known_posts)
                     result = mcp.call(mcp_name, parsed)
                     if listen_enabled:
                         evidence.observe(mcp_name, result)
