@@ -62,11 +62,16 @@
  *                       see URGENT_ALERT), strong radio lines (URGENT_CONTEXT: shots fired, working fire...) and
  *                       light-run escalations still wake within this long. Plain keyword traffic waits for the slot.
  *                       Default 3; 0 = they wait for the slot too.
+ *   WAKE_FIXED_CATCHUP_MINUTES  With WAKE_FIXED_MINUTES: when a run log arrives and the oldest waiting item
+ *                       has already waited this long, the next run starts at once instead of at the next slot
+ *                       (busy hours otherwise build a backlog that grows by the hour). Default: the slot length;
+ *                       0 = always wait for the slot.
  *   ALERT_URGENT_FIRE_MINUTES  Alerts with an urgent word (structure fire, entrapment, water rescue,
  *                       shooting... see URGENT_ALERT) wake Claude within this long instead. Default 3.
  *                       ALERT_URGENT=off disables; ALERT_URGENT_WORDS (regex) replaces the word list.
  *   MAX_RUN_MINUTES     A run counts as in progress until its run log arrives, or this long. Default 15.
- *   RUN_MAX_ITEMS       Most alerts plus radio batches one run takes (urgent first). Work still waiting
+ *   RUN_MAX_ITEMS       Most alerts plus radio batches one run takes (urgent first; tones-only alerts with no
+ *                       readable transcript ride along without counting). Work still waiting
  *                       when its run log arrives starts the next run at once. Default 15.
  *   --- Backup transcript poller (catches alerts the webhook missed) ---
  *   POLL                "on" to enable (runs with the cron trigger "* * * * *").
@@ -556,6 +561,14 @@ function fixedGapMs(env, urgent, now = Date.now()) {
   return now - Math.floor(now / slot) * slot + 1;
 }
 
+// CATCH-UP: the minutes after which waiting work no longer waits for the next slot (see runlog_write).
+function fixedCatchupMs(env) {
+  const fixed = fixedEvery(env);
+  if (!fixed) return 0;
+  const n = env.WAKE_FIXED_CATCHUP_MINUTES == null || env.WAKE_FIXED_CATCHUP_MINUTES === "" ? fixed : Number(env.WAKE_FIXED_CATCHUP_MINUTES);
+  return n > 0 ? n * 60000 : 0;
+}
+
 async function requestWake(env, reason, minGapMinutes, light = false, urgent = false) {
   if (!env.CLAUDE_FIRE_URL || !env.CLAUDE_FIRE_TOKEN) return;
   if (!env.SEEN) {
@@ -588,7 +601,8 @@ async function flushPendingWake(env) {
   const reason = pending && typeof pending === "object" ? pending.reason : String(raw);
   const light = !!(pending && typeof pending === "object" && pending.light);
   if (await runInProgress(env)) return;
-  const gapMs = fixedEvery(env) ? fixedGapMs(env, !!(pending && typeof pending === "object" && pending.urgent)) : gapMin * 60000;
+  const catchup = !!(pending && typeof pending === "object" && pending.catchup);
+  const gapMs = fixedEvery(env) ? (catchup ? 1 : fixedGapMs(env, !!(pending && typeof pending === "object" && pending.urgent))) : gapMin * 60000;
   if (!(await tryAcquireWake(env, gapMs))) return;
   await kvDelete(env, "wake:pending");
   if (await wakeWithRetry(env, String(reason).startsWith("retry") ? reason.replace(/^retry \d+: /, "") : `batched: ${reason}`, light)) {
@@ -719,7 +733,7 @@ async function weatherCheck(env) {
   }
   const lines = [...per.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([name, list]) => {
     const level = Math.max(...list.map((x) => x.level));
-    const ev = list.sort((a, b) => b.level - a.level).map((x) => `${x.event}${x.ends ? ` (until ${formatLocalTime(env, x.ends)})` : ""}`).join(", ");
+    const ev = list.sort((a, b) => b.level - a.level).map((x) => `${x.event}${x.ends ? ` (until ${formatLocalTime(x.ends)})` : ""}`).join(", ");
     return `${name}: level ${level}, ${ev}`;
   });
   // Signature ignores end times so extensions don't spam; only the set of county/event pairs.
@@ -728,7 +742,7 @@ async function weatherCheck(env) {
   await env.SEEN.put("wx:latest", lines.length ? lines.join("\n") : "none");
   if (sig === prevSig) return;
 
-  const now = new Date().toLocaleTimeString("en-US", { timeZone: env.TIMEZONE || "America/New_York", hour: "numeric", minute: "2-digit" });
+  const now = new Date().toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
   const body = lines.length
     ? `Active NWS watches and warnings in covered counties (level 1 = watch, level 2 = warning):\n${lines.join("\n")}\nAll other covered counties: none.`
     : "No NWS watches or warnings are active in any covered county (weather level 0 everywhere).";
@@ -767,11 +781,11 @@ async function sendDiscord(env, title, text, color, hookUrl, link) {
   }
 }
 
-function formatLocalTime(env, iso) {
+function formatLocalTime(iso) {
   if (!iso) return "";
   const d = new Date(iso);
   if (isNaN(d)) return "";
-  return d.toLocaleTimeString("en-US", { timeZone: env.TIMEZONE || "America/New_York", hour: "numeric", minute: "2-digit" });
+  return d.toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
 }
 
 async function sendPushover(env, title, message, priority, link) {
@@ -1078,7 +1092,7 @@ async function handleStatus(request, url, env, ctx) {
     DISCORD_POSTS: env.DISCORD_WEBHOOK_POSTS ? "set" : "default",
     DISCORD_LOG: env.DISCORD_WEBHOOK_LOG ? "set" : "default",
     WAKES: fixedEvery(env) ? `fixed every ${fixedEvery(env)} min, urgent within ${Number(env.WAKE_FIXED_URGENT_MINUTES ?? 3) || "the slot"}` : `event-driven (every ${env.WAKE_EVERY_MINUTES ?? 3} min at most)`,
-    recent_wakes: env.SEEN ? (safeParse((await env.SEEN.get("wake:log")) || "[]") || []).map((w) => `${localTime(env, w.at)} ${w.ok ? "" : "FAILED "}${w.light ? "(light) " : ""}${w.reason}`) : [],
+    recent_wakes: env.SEEN ? (safeParse((await env.SEEN.get("wake:log")) || "[]") || []).map((w) => `${localTime(w.at)} ${w.ok ? "" : "FAILED "}${w.light ? "(light) " : ""}${w.reason}`) : [],
     ACTIVE_INCIDENT: env.SEEN ? (Date.now() - Number((await env.SEEN.get("ctx:active")) || 0) < 300000 ? "yes (wakes every " + (env.ACTIVE_FIRE_EVERY_MINUTES ?? 2) + " min or faster)" : "no") : "n/a",
   };
 
@@ -1087,7 +1101,7 @@ async function handleStatus(request, url, env, ctx) {
     try { const me = await fbCall(env, String(env.FB_PAGE_ID), { fields: "name" }, "GET"); out.facebook = `ok (${me.name || env.FB_PAGE_ID})`; }
     catch (e) { out.facebook = `ERROR: ${String(e.message || e).slice(0, 150)}`; }
   } else out.facebook = usePubler(env) ? "not used (PUBLISHER=publer)" : "not connected (set FB_PAGE_ID and FB_PAGE_TOKEN)";
-  if (insightsOn(env)) { const st = safeParse((await env.SEEN.get("ins:status")) || "null"); out.post_stats = st ? { last: localTime(env, st.at), read: st.read, errors: st.errors, error: st.error, skipped_metrics: st.skipped_metrics } : "on, no check yet"; }
+  if (insightsOn(env)) { const st = safeParse((await env.SEEN.get("ins:status")) || "null"); out.post_stats = st ? { last: localTime(st.at), read: st.read, errors: st.errors, error: st.error, skipped_metrics: st.skipped_metrics } : "on, no check yet"; }
   if (usePubler(env)) {
     if (!publerReady(env)) out.publer = "not connected (set PUBLER_KEY, PUBLER_WORKSPACE and PUBLER_ACCOUNTS)";
     else {
@@ -1502,7 +1516,7 @@ async function radioReviewApi(route, request, url, body, env) {
         const st = safeParse(r.stats) || {};
         const tgs = Object.entries(st.tg || {}).sort((a, b) => b[1].n - a[1].n).slice(0, 4).map(([tg, v]) => ({ tg, label: v.l || "", n: Math.round(v.n) }));
         const top = Object.entries(st.nums || {}).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => `${k} ×${Math.round(v)}`);
-        return { k: r.k, network: r.network, unit_ref: r.unit_ref, system: r.system_label, heard: Math.round(r.n), last: r.last_seen ? localTime(env, r.last_seen) : "", last_ms: r.last_seen || 0,
+        return { k: r.k, network: r.network, unit_ref: r.unit_ref, system: r.system_label, heard: Math.round(r.n), last: r.last_seen ? localTime(r.last_seen) : "", last_ms: r.last_seen || 0,
           learned_role: r.learned_role, learned_label: r.learned_label, learned_tgs: safeParse(r.learned_tgs || "[]") || [],
           owner_state: r.owner_state, owner_role: r.owner_role, owner_label: r.owner_label, talkgroups: tgs, says: top };
       }),
@@ -2092,7 +2106,7 @@ async function talkgroupCheckInfo(env) {
   if (!env.SEEN) return null;
   const st = safeParse((await env.SEEN.get("tg:status")) || "null");
   const changes = safeParse((await env.SEEN.get("tg:changes")) || "[]") || [];
-  return { status: st ? { ...st, at: localTime(env, st.at) } : "not checked yet", recent_changes: changes.slice(0, 5).map((c) => ({ at: new Date(c.at).toISOString(), lines: c.lines.slice(0, 60) })) };
+  return { status: st ? { ...st, at: localTime(st.at) } : "not checked yet", recent_changes: changes.slice(0, 5).map((c) => ({ at: new Date(c.at).toISOString(), lines: c.lines.slice(0, 60) })) };
 }
 
 // SETUP PAGE (/review/setup, behind the review page's sign-in): checks every piece of an instance in one
@@ -2175,8 +2189,8 @@ button{font:inherit;padding:8px 14px;border-radius:8px;border:1px solid var(--li
   return new Response(html, { headers });
 }
 
-function localTime(env, ms) {
-  return new Date(ms).toLocaleTimeString("en-US", { timeZone: env.TIMEZONE || "America/New_York", hour: "numeric", minute: "2-digit" });
+function localTime(ms) {
+  return new Date(ms).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
 }
 const ids90 = (ids) => [...new Set((ids || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 90);
 const ph = (n, from = 1) => Array.from({ length: n }, (_, i) => "?" + (i + from)).join(",");
@@ -2191,9 +2205,20 @@ async function mcpTool(name, a, env) {
     // found/located) first, then oldest first. When more are waiting, the run finishes and its run log
     // starts the next run at once, so traffic that arrives during a busy run is never stuck behind it.
     const max = Math.min(Math.max(Number(a.max_items) || Number(env.RUN_MAX_ITEMS || 15), 1), 100);
-    const fresh = await db.prepare(`SELECT id, kind, created_at, urgent, body FROM items WHERE status = 'new' OR (status = 'claimed' AND claimed_at < ?1)
-      ORDER BY COALESCE(urgent, 0) DESC, id LIMIT ?2`).bind(now - STALE, max).all();
-    if (fresh.results) fresh.results.sort((x, y) => x.id - y.id); // hand them over in time order
+    // Tones-only alerts (no readable transcript) take seconds to handle, so they ride along without counting
+    // toward max (up to TONES_EXTRA more); on busy dispatch channels they were half of every run's budget.
+    const TONES_EXTRA = 30;
+    const pool = (await db.prepare(`SELECT id, kind, created_at, urgent, body FROM items WHERE status = 'new' OR (status = 'claimed' AND claimed_at < ?1)
+      ORDER BY COALESCE(urgent, 0) DESC, id LIMIT ?2`).bind(now - STALE, max + TONES_EXTRA + 1).all()).results || [];
+    const picked = [];
+    let counted = 0, tones = 0;
+    for (const r of pool) {
+      const tonesOnly = r.kind === "alert" && /\(tones were sent, but the transcript was unreadable/.test(String(r.body || ""));
+      if (tonesOnly ? tones >= TONES_EXTRA : counted >= max) { if (!tonesOnly && counted >= max) break; continue; }
+      picked.push(r);
+      if (tonesOnly) tones++; else counted++;
+    }
+    const fresh = { results: picked.sort((x, y) => x.id - y.id) }; // hand them over in time order
     const held = await db.prepare("SELECT id, kind, claimed_by, claimed_at FROM items WHERE status = 'claimed' AND claimed_at >= ?1 ORDER BY id").bind(now - STALE).all();
     const inc = await db.prepare("SELECT id, title, post_ref, track, created_at, updated_at FROM incidents WHERE status = 'open' ORDER BY id").all();
     const wx = await noteGet(env, "weather");
@@ -2207,15 +2232,15 @@ async function mcpTool(name, a, env) {
     }
     const rows = fresh.results || [];
     return {
-      now: localTime(env, now),
-      new_alerts: rows.filter((r) => r.kind === "alert").map((r) => ({ id: r.id, saved: localTime(env, r.created_at), text: r.body })),
-      new_context: rows.filter((r) => r.kind === "context").map((r) => ({ id: r.id, saved: localTime(env, r.created_at), urgent: !!r.urgent, text: r.body })),
-      more_waiting: rows.length >= max,
-      claimed_by_another_run: (held.results || []).map((r) => ({ id: r.id, kind: r.kind, run: r.claimed_by, since: localTime(env, r.claimed_at) })),
-      open_incidents: (inc.results || []).map((r) => ({ id: r.id, title: r.title, post_ref: r.post_ref, track: r.track, started: localTime(env, r.created_at), updated: localTime(env, r.updated_at) })),
-      weather: wx ? { text: wx.text, updated: localTime(env, wx.updated_at) } : null,
-      storm_tracker: storm && storm.text ? { text: storm.text, updated: localTime(env, storm.updated_at) } : null,
-      last_runlog: last ? { run: last.run, at: localTime(env, last.created_at), text: last.text.slice(0, 1500) } : null,
+      now: localTime(now),
+      new_alerts: rows.filter((r) => r.kind === "alert").map((r) => ({ id: r.id, saved: localTime(r.created_at), text: r.body })),
+      new_context: rows.filter((r) => r.kind === "context").map((r) => ({ id: r.id, saved: localTime(r.created_at), urgent: !!r.urgent, text: r.body })),
+      more_waiting: rows.length < pool.length,
+      claimed_by_another_run: (held.results || []).map((r) => ({ id: r.id, kind: r.kind, run: r.claimed_by, since: localTime(r.claimed_at) })),
+      open_incidents: (inc.results || []).map((r) => ({ id: r.id, title: r.title, post_ref: r.post_ref, track: r.track, started: localTime(r.created_at), updated: localTime(r.updated_at) })),
+      weather: wx ? { text: wx.text, updated: localTime(wx.updated_at) } : null,
+      storm_tracker: storm && storm.text ? { text: storm.text, updated: localTime(storm.updated_at) } : null,
+      last_runlog: last ? { run: last.run, at: localTime(last.created_at), text: last.text.slice(0, 1500) } : null,
       corrections,
     };
   }
@@ -2251,7 +2276,7 @@ async function mcpTool(name, a, env) {
     if (kind) { where.push("kind = ?"); args.push(kind); }
     if (contains) { where.push("instr(lower(body), lower(?)) > 0"); args.push(contains); }
     const rows = await db.prepare(`SELECT id, kind, created_at, done_at, outcome, body FROM items WHERE ${where.join(" AND ")} ORDER BY id DESC LIMIT 60`).bind(...args).all();
-    return { items: (rows.results || []).map((r) => ({ id: r.id, kind: r.kind, saved: localTime(env, r.created_at), outcome: r.outcome, text: r.kind === "alert" ? r.body : r.body.slice(0, 3000) })) };
+    return { items: (rows.results || []).map((r) => ({ id: r.id, kind: r.kind, saved: localTime(r.created_at), outcome: r.outcome, text: r.kind === "alert" ? r.body : r.body.slice(0, 3000) })) };
   }
   if (name === "incident_save") {
     const title = String(a.title || "").trim().slice(0, 300);
@@ -2277,7 +2302,7 @@ async function mcpTool(name, a, env) {
     const run = a.run === "light" ? "light" : "main";
     let body = String(a.text || "").trim().slice(0, 12000) || "No new alerts.";
     body = body.replace(/^📋\s*RUNLOG[^\n]*\n+/u, "");
-    const textOut = `📋 RUNLOG${run === "light" ? " LIGHT" : ""} ${localTime(env, now)}\n\n${body}`;
+    const textOut = `📋 RUNLOG${run === "light" ? " LIGHT" : ""} ${localTime(now)}\n\n${body}`;
     const r = await db.prepare("INSERT INTO runlogs (created_at, run, text) VALUES (?1, ?2, ?3) RETURNING id").bind(now, run, textOut).first();
     // SINGLE FLIGHT: the woken task's own run log ends its run.
     if (env.SEEN) {
@@ -2287,10 +2312,14 @@ async function mcpTool(name, a, env) {
         // SHORT RUNS: work still waiting (the run hit RUN_MAX_ITEMS, or traffic came in while it ran)
         // starts the next full run right away instead of waiting for the usual wake gap.
         // FIXED-TIME RUNS: it waits for the next slot instead (an urgent item already woke Claude when it arrived).
-        const waiting = await db.prepare("SELECT COUNT(*) AS n FROM items WHERE status = 'new'").first();
+        // CATCH-UP: in fixed mode, work that has already waited WAKE_FIXED_CATCHUP_MINUTES (default one slot)
+        // starts the next run at once, so a busy hour can't push every draft further behind.
+        const waiting = await db.prepare("SELECT COUNT(*) AS n, MIN(created_at) AS oldest FROM items WHERE status = 'new'").first();
         if (waiting && Number(waiting.n) > 0 && !/ESCALATE:/.test(body)) {
           const fixed = fixedEvery(env);
-          await env.SEEN.put("wake:pending", JSON.stringify({ reason: `${waiting.n} item(s) waiting after the last run`, gapMin: fixed || 0, light: false }));
+          const lagMs = waiting.oldest ? now - Number(waiting.oldest) : 0;
+          const catchup = !!(fixed && fixedCatchupMs(env) && lagMs >= fixedCatchupMs(env));
+          await env.SEEN.put("wake:pending", JSON.stringify({ reason: `${waiting.n} item(s) waiting after the last run${catchup ? `, oldest ${Math.round(lagMs / 60000)} min (catch-up)` : ""}`, gapMin: catchup ? 0 : fixed || 0, light: false, catchup }));
           await flushPendingWake(env).catch((e) => console.log("wake: next run not started yet", String(e)));
         }
       }
@@ -2384,13 +2413,13 @@ async function postsDb(env) {
   return db;
 }
 
-function postOut(r, env) {
+function postOut(r) {
   if (!r) return null;
   return {
     id: r.id, state: r.state, version: r.version, text: r.text, image: safeParse(r.image || "null"),
-    incident_id: r.incident_id, auto_post_at: r.auto_post_at ? localTime(env, r.auto_post_at) : null,
-    created: localTime(env, r.created_at), updated: localTime(env, r.updated_at), last_by: r.last_by,
-    owner_edited: !!r.owner_edited, published: r.published_at ? localTime(env, r.published_at) : null,
+    incident_id: r.incident_id, auto_post_at: r.auto_post_at ? localTime(r.auto_post_at) : null,
+    created: localTime(r.created_at), updated: localTime(r.updated_at), last_by: r.last_by,
+    owner_edited: !!r.owner_edited, published: r.published_at ? localTime(r.published_at) : null,
     published_by: r.published_by || null, // owner = the page owner pressed Publish; worker = auto-post
     fb_url: r.fb_url || null, error: r.error || null,
   };
@@ -2863,7 +2892,7 @@ async function notifyPost(env, row, event, note) {
       const hook = env.DISCORD_WEBHOOK_DRAFTS || env.DISCORD_WEBHOOK_URL;
       // DRY RUN drafts (a category set to "dry") say so, so the owner can compare them with what they would approve.
       const dry = row.state !== "scheduled" && /^dry run/i.test(String(note || ""));
-      const title = row.state === "scheduled" ? `⏱️ Auto-post at ${localTime(env, row.auto_post_at)}: ${header}` : dry ? `🧪 Would auto-post (dry run): ${header}` : `📝 New draft: ${header}`;
+      const title = row.state === "scheduled" ? `⏱️ Auto-post at ${localTime(row.auto_post_at)}: ${header}` : dry ? `🧪 Would auto-post (dry run): ${header}` : `📝 New draft: ${header}`;
       if (hook) await sendDiscord(env, title, body, urgent ? 0xe74c3c : 0x3498db, hook, postLink(env, row.id));
       // An auto-post's push is never a critical alert by default (PUSHOVER_AUTO_PRIORITY, 0): it links to the post so the owner can hold it.
       const prio = row.state === "scheduled" ? Number(env.PUSHOVER_AUTO_PRIORITY ?? 0) : urgent ? Number(env.PUSHOVER_URGENT_PRIORITY ?? 1) : null;
@@ -3008,7 +3037,7 @@ async function prayerDiscord(env) {
   const sig = lines.join("\n");
   if (sig === (await env.SEEN.get("prayer:discord_sig"))) return;
   const payload = { embeds: [{ title: "🙏 Prayers Count", description: sig.slice(0, 4000), color: 0xf5a623,
-    footer: { text: "Updated " + localTime(env, Date.now()) } }], allowed_mentions: { parse: [] } };
+    footer: { text: "Updated " + localTime(Date.now()) } }], allowed_mentions: { parse: [] } };
   const base = String(hook).split("?")[0];
   const msgId = await env.SEEN.get("prayer:discord_msg");
   let res = msgId ? await fetch(`${base}/messages/${msgId}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }) : null;
@@ -3230,12 +3259,12 @@ async function postStats(env, a = {}) {
   const limit = Math.min(Math.max(Number(a.limit) || 60, 0), 300);
   return {
     group_by: by, days, min_age_hours: minAge, summary,
-    posts: rows.slice(0, limit).map((r) => ({ id: r.post_id, published: localTime(env, r.published_at), age_hours: Math.round((now - r.published_at) / 3600000),
+    posts: rows.slice(0, limit).map((r) => ({ id: r.post_id, published: localTime(r.published_at), age_hours: Math.round((now - r.published_at) / 3600000),
       title: String(r.text || "").split("\n")[0].slice(0, 110), image: r.image || "unknown", link_comment: !!r.link_comment, variant: r.variant_src || null,
       views: r.views, reach: r.reach, reactions: r.reactions, comments: r.comments, shares: r.shares, clicks: r.clicks, link_clicks: r.link_clicks,
-      earnings: r.earnings, checked: r.checked_at ? localTime(env, r.checked_at) : null, error: r.error || undefined })),
+      earnings: r.earnings, checked: r.checked_at ? localTime(r.checked_at) : null, error: r.error || undefined })),
     earnings: rows.some((r) => r.earnings != null) ? "content_monetization_earnings (Meta's estimate, page currency)" : "none returned yet: Facebook gives post earnings only to pages in Content Monetization, and only once a post has earned",
-    last_check: st ? { at: localTime(env, st.at), read: st.read, errors: st.errors, error: st.error, skipped_metrics: st.skipped_metrics } : null,
+    last_check: st ? { at: localTime(st.at), read: st.read, errors: st.errors, error: st.error, skipped_metrics: st.skipped_metrics } : null,
     notes: "views = post_media_view; reach = post_total_media_view_unique (unique viewers); comments exclude the Page's own link comment; variant 'inferred' = published before tracking (image read from the photo's shape). Incident type drives reach far more than the image: compare variants within a type (group_by type) before drawing conclusions, and only on posts at least 24-48 h old.",
   };
 }
@@ -3331,7 +3360,7 @@ async function postTool(name, a, env) {
   if (name === "post_list") {
     const hours = Math.min(Math.max(Number(a.hours) || 24, 1), 72);
     const rows = await db.prepare(`SELECT * FROM posts WHERE state IN ('draft', 'scheduled', 'publishing', 'failed') OR (state = 'published' AND published_at > ?1) ORDER BY id`).bind(now - hours * 3600000).all();
-    return { posts: (rows.results || []).map((r) => postOut(r, env)), facebook: publisherReady(env) ? "connected" : "not connected", publisher: publisherName(env) };
+    return { posts: (rows.results || []).map(postOut), facebook: publisherReady(env) ? "connected" : "not connected", publisher: publisherName(env) };
   }
   if (name === "post_create") {
     const text = tidyPostText(String(a.text || "").trim());
@@ -3362,8 +3391,8 @@ async function postTool(name, a, env) {
     await savePostVersion(db, r.id, 1, "bot", text, (scheduled ? `auto-post in ${mins} min` : held ? `draft (auto-post held by Worker: ${held})` : "draft") + (note ? ` · ${note}` : ""));
     await notifyPost(env, r, "created", note);
     const noMap = scheduled ? mapHold(env, img) : null;
-    return { id: r.id, version: 1, state: r.state, auto_post_at: scheduled ? localTime(env, r.auto_post_at) : null, ...(held ? { held: `auto-post held by Worker: ${held}; it is a private draft` } : {}), ...(mapNote ? { image: mapNote } : {}),
-      ...(noMap ? { map_warning: `${noMap}: fix the image with post_update (lat/lon from the road file, or a q the map finds) before ${localTime(env, r.auto_post_at)}, or the Worker turns this auto-post into a draft` } : {}) };
+    return { id: r.id, version: 1, state: r.state, auto_post_at: scheduled ? localTime(r.auto_post_at) : null, ...(held ? { held: `auto-post held by Worker: ${held}; it is a private draft` } : {}), ...(mapNote ? { image: mapNote } : {}),
+      ...(noMap ? { map_warning: `${noMap}: fix the image with post_update (lat/lon from the road file, or a q the map finds) before ${localTime(r.auto_post_at)}, or the Worker turns this auto-post into a draft` } : {}) };
   }
   if (name === "post_update") {
     const cur = await db.prepare("SELECT * FROM posts WHERE id = ?1").bind(Number(a.id)).first();
@@ -3549,7 +3578,7 @@ async function handleReview(request, url, env, ctx) {
     if (route === "talkgroups-check" && request.method === "POST") return ok((await talkgroupCheck(env, true)) || { error: "Needs TLR_HOST, TLR_API_KEY and the SEEN binding." });
     if (route === "list") {
       const rows = await db.prepare(`SELECT * FROM posts WHERE state IN ('draft', 'scheduled', 'failed', 'publishing') OR (state = 'published' AND published_at > ?1) ORDER BY id DESC`).bind(Date.now() - 48 * 3600000).all();
-      const all = (rows.results || []).map((r) => postOut(r, env));
+      const all = (rows.results || []).map(postOut);
       if (prayersOn(env)) try {
         const pdb = await prayerDb(env);
         const pr = await pdb.prepare("SELECT fb_id, prayers, comments FROM prayers WHERE created_at > ?1").bind(Date.now() - 4 * 86400000).all();
@@ -3580,7 +3609,7 @@ async function handleReview(request, url, env, ctx) {
       if (!r) return json({ error: "not found" }, 404);
       const v = await db.prepare("SELECT version, at, by, note FROM post_versions WHERE post_id = ?1 ORDER BY version DESC LIMIT 25").bind(id).all();
       const inc = r.incident_id ? await db.prepare("SELECT title, track FROM incidents WHERE id = ?1").bind(r.incident_id).first() : null;
-      return ok({ ...postOut(r, env), versions: (v.results || []).map((x) => ({ ...x, at: localTime(env, x.at) })), track: inc ? inc.track : null, images: imagesAttached(env) ? "on" : "none" });
+      return ok({ ...postOut(r), versions: (v.results || []).map((x) => ({ ...x, at: localTime(x.at) })), track: inc ? inc.track : null, images: imagesAttached(env) ? "on" : "none" });
     }
     if (route === "save" && request.method === "POST") {
       const cur = await db.prepare("SELECT * FROM posts WHERE id = ?1").bind(Number(body.id)).first();
@@ -3673,8 +3702,8 @@ async function handleReview(request, url, env, ctx) {
       const last = Number((await env.SEEN.get("prayer:last")) || 0);
       const bf = safeParse((await env.SEEN.get("prayer:bf")) || "null");
       const scan = bf ? { running: !bf.done, posts: bf.posts || 0, oldest: bf.oldest ? new Date(bf.oldest).toLocaleDateString("en-US", { timeZone: env.TIMEZONE || "America/New_York", month: "short", day: "numeric", year: "numeric" }) : null } : null;
-      return ok({ scan, today: st.today, week: st.week, all: st.all, last: last ? localTime(env, last) : null,
-        top: st.top.map((x) => ({ ...x, when: localTime(env, x.created_at) })), types: st.types });
+      return ok({ scan, today: st.today, week: st.week, all: st.all, last: last ? localTime(last) : null,
+        top: st.top.map((x) => ({ ...x, when: localTime(x.created_at) })), types: st.types });
     }
     if (route === "stats") {
       if (url.searchParams.get("refresh")) await insightsCheck(env, true);

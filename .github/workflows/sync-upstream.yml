@@ -57,12 +57,36 @@ jobs:
       - name: AI guardrail regression tests
         if: steps.merge.outputs.changed == 'true'
         run: python3 -m unittest discover -s local -p 'test_ai*.py' -v
+      - name: Generate customized Worker
+        if: steps.merge.outputs.changed == 'true'
+        run: node local/build-worker.mjs
+
+      - name: Build safeguard tests
+        if: steps.merge.outputs.changed == 'true'
+        run: node local/test-build-safeguards.mjs
+
+      - name: Check generated Worker syntax
+        if: steps.merge.outputs.changed == 'true'
+        run: node --check local/generated/worker.mjs
+
+      - name: Worker timezone regression tests
+        if: steps.merge.outputs.changed == 'true'
+        run: node --no-warnings local/test-worker-timezone.mjs
+
+      - name: Verify generated Worker is ignored
+        if: steps.merge.outputs.changed == 'true'
+        run: git check-ignore -q local/generated/worker.mjs
+
       - name: Budget endpoint regression tests
         if: steps.merge.outputs.changed == 'true'
         run: node --test local/test-ai-budget.mjs
       - name: Run Worker smoke tests
         if: steps.merge.outputs.changed == 'true'
         run: node tests/run-all.mjs
+
+      - name: Customized Worker smoke tests
+        if: steps.merge.outputs.changed == 'true'
+        run: node local/test-generated-worker.mjs
 
       - name: Run image rendering tests
         if: steps.merge.outputs.changed == 'true'

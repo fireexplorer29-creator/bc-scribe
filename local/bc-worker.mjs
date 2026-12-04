@@ -1,4 +1,4 @@
-import upstream from "../worker/worker.js";
+import upstream from "./generated/worker.mjs";
 import { budgetOperation } from "./ai-budget.mjs";
 
 async function matches(request, secret) {
