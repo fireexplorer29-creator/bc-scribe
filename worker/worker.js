@@ -474,7 +474,7 @@ let lastBundleStrong = false; // the bundle has an URGENT_CONTEXT line (shots fi
 // URGENT ALERTS: alerts with one of these words wake Claude within ALERT_URGENT_FIRE_MINUTES (default 3)
 // instead of waiting for WAKE_EVERY_MINUTES, so a structure fire or entrapment is never held back by a
 // slow routine schedule. ALERT_URGENT=off disables; ALERT_URGENT_WORDS (regex) replaces the list.
-const URGENT_ALERT = /\b(STRUCTURE FIRE|HOUSE FIRE|RESIDENTIAL FIRE|COMMERCIAL FIRE|BUILDING FIRE|MOBILE HOME FIRE|TRAILER FIRE|APARTMENT FIRE|WORKING FIRE|FULLY INVOLVED|FIRE SHOWING|FLAMES SHOWING|SMOKE SHOWING|HEAVY SMOKE|MULTIPLE CALLERS|ENTRAP(PED|MENT)|PINNED|EJECTED|WATER RESCUE|SWIFT WATER|IN THE WATER|SHOTS? FIRED|SHOOTING|BEEN SHOT|STABB(ED|ING)|EXPLOSION|PLANE (DOWN|CRASH)|AIRCRAFT (DOWN|CRASH)|OFFICER DOWN|PURSUIT)\b/i;
+const URGENT_ALERT = /\b(STRUCTURE FIRE|HOUSE FIRE|RESIDENTIAL FIRE|COMMERCIAL FIRE|BUILDING FIRE|MOBILE HOME FIRE|TRAILER FIRE|APARTMENT FIRE|WORKING FIRE|FULLY INVOLVED|FIRE SHOWING|FLAMES SHOWING|SMOKE SHOWING|HEAVY SMOKE|MULTIPLE CALLERS|ENTRAP(PED|MENT)|PINNED|EJECTED|WATER RESCUE|SWIFT WATER|IN THE WATER|SHOTS? FIRED|SHOOTING|BEEN SHOT|STABB(ED|ING)|EXPLOSION|PLANE (DOWN|CRASH)|AIRCRAFT (DOWN|CRASH)|OFFICER DOWN|PURSUIT|(?:STRUCK|HIT|RUN OVER) BY (?:A |THE )?(?:TRAIN|LOCOMOTIVE)|TRAIN (?:VS\.?|VERSUS) (?:A |THE )?(?:PEDESTRIAN|PERSON|SUBJECT|VEHICLE|CAR|TRUCK|AUTO|SEMI|TRACTOR)|(?:PEDESTRIAN|PERSON|SUBJECT|VEHICLE|CAR|TRUCK|AUTO|SEMI) (?:VS\.?|VERSUS) (?:A |THE )?TRAIN|TRAIN (?:STRUCK|HIT|COLLISION|CRASH|ACCIDENT)|DERAIL(?:ED|MENT))\b/i;
 function alertUrgent(env, alert) {
   if (String(env.ALERT_URGENT || "on").toLowerCase() === "off") return false;
   let re = URGENT_ALERT;
@@ -486,7 +486,7 @@ function alertUrgentGap(env) {
   return Math.min(Number(env.ALERT_URGENT_FIRE_MINUTES ?? 3), Number(env.WAKE_EVERY_MINUTES ?? 3));
 }
 
-const URGENT_CONTEXT = /\b(SHOTS? FIRED|SHOOTING|SHOT AT|BEEN SHOT|STABB(ED|ING)|WORKING FIRE|FULLY INVOLVED|FIRE SHOWING|FLAMES SHOWING|ENTRAP(PED|MENT)|PINNED|EJECTED|ROLLOVER|ROLLED OVER|HEAD ON|PURSUIT|IN THE WATER|OFFICER DOWN|(?:HAVE|HAS BEEN|BEEN|WE|THEY|THEYVE|WEVE) (?:LOCATED|FOUND) (?:HIM|HER|THE (?:MISSING|SUBJECT|JUVENILE|CHILD|MALE|FEMALE|GENTLEMAN|LADY|MAN|WOMAN|HUNTER))|MISSING (?:PERSON|SUBJECT|JUVENILE|CHILD|MALE|FEMALE) (?:HAS BEEN |WAS |IS )?(?:LOCATED|FOUND))\b/i;
+const URGENT_CONTEXT = /\b(SHOTS? FIRED|SHOOTING|SHOT AT|BEEN SHOT|STABB(ED|ING)|WORKING FIRE|FULLY INVOLVED|FIRE SHOWING|FLAMES SHOWING|ENTRAP(PED|MENT)|PINNED|EJECTED|ROLLOVER|ROLLED OVER|HEAD ON|PURSUIT|IN THE WATER|OFFICER DOWN|(?:STRUCK|HIT|RUN OVER) BY (?:A |THE )?(?:TRAIN|LOCOMOTIVE)|TRAIN (?:VS\.?|VERSUS) (?:A |THE )?(?:PEDESTRIAN|PERSON|SUBJECT|VEHICLE|CAR|TRUCK|AUTO|SEMI|TRACTOR)|(?:PEDESTRIAN|PERSON|SUBJECT|VEHICLE|CAR|TRUCK|AUTO|SEMI) (?:VS\.?|VERSUS) (?:A |THE )?TRAIN|TRAIN (?:STRUCK|HIT|COLLISION|CRASH|ACCIDENT)|DERAIL(?:ED|MENT)|(?:HAVE|HAS BEEN|BEEN|WE|THEY|THEYVE|WEVE) (?:LOCATED|FOUND) (?:HIM|HER|THE (?:MISSING|SUBJECT|JUVENILE|CHILD|MALE|FEMALE|GENTLEMAN|LADY|MAN|WOMAN|HUNTER))|MISSING (?:PERSON|SUBJECT|JUVENILE|CHILD|MALE|FEMALE) (?:HAS BEEN |WAS |IS )?(?:LOCATED|FOUND))\b/i;
 
 // CONTEXT_URGENT_WORDS (regex) replaces URGENT_CONTEXT, e.g. for a railroad profile.
 function urgentContextRe(env) {
@@ -671,6 +671,19 @@ async function notifyRunlogs(env) {
       const postHook = env.DISCORD_WEBHOOK_POSTS || logHook;
       if (postHook) await sendDiscord(env, "‼️ SERIOUS incident", what, 0x8e44ad, postHook);
     }
+    // "LOCKED NEW: <post first line>": an incident turned out to be LOCKED (self-harm...) after it was drafted
+    // or posted. Urgent do-not-publish notice, once per post line.
+    for (const m of String(r.text).matchAll(/LOCKED NEW:\s*([^\n]+)/g)) {
+      const what = m[1].trim().slice(0, 200);
+      if (/^(none|n\/a)\b/i.test(what)) continue;
+      const lk = `locked:${textHash(what.toLowerCase())}`;
+      if (await env.SEEN.get(lk)) continue;
+      await env.SEEN.put(lk, "1", { expirationTtl: 7 * 86400 });
+      const msg = `${what}\nLOCKED topic: do not publish this draft (a published post gets no more updates).`;
+      if (env.PUSHOVER_TOKEN && env.PUSHOVER_USER) await sendPushover(env, "⛔ LOCKED: do not publish", msg, Number(env.PUSHOVER_URGENT_PRIORITY ?? 1));
+      const postHook = env.DISCORD_WEBHOOK_POSTS || logHook;
+      if (postHook) await sendDiscord(env, "⛔ LOCKED: do not publish", msg, 0xc0392b, postHook);
+    }
     if (logHook) {
       const firstLine = String(r.text).split("\n")[0].replace(/^📋\s*RUNLOG\s*/u, "").trim();
       const ok = await sendDiscord(env, `Run log${firstLine ? ` · ${firstLine}` : ""}`, body || "(empty)", 0x7f8c8d, logHook);
@@ -680,7 +693,7 @@ async function notifyRunlogs(env) {
   }
 }
 
-const URGENT_TYPE = /(^|\s)(Structure Fire|Entrapment|Ejection|Water Rescue|Vehicle in (the )?Water|Pedestrian Struck|Shots Fired|Shooting|Stabbing|Armed Robbery|Robbery|Pursuit|Aircraft|Airport Alert|Explosion)\b/i;
+const URGENT_TYPE = /(^|\s)(Structure Fire|Entrapment|Ejection|Water Rescue|Vehicle in (the )?Water|Pedestrian Struck|Struck by (a )?Train|Train vs\.? Vehicle|Train Collision|Shots Fired|Shooting|Stabbing|Armed Robbery|Robbery|Pursuit|Aircraft|Airport Alert|Explosion)\b/i;
 const URGENT_UPDATE = /\b(working (structure )?fire|fire showing|flames showing|fully involved|entrap|ejected|ejection|air medical|aeromedical|helicopter|air evac|healthnet|medflight|med flight|life flight|in pursuit|pursuing|pursuit|fighting with|fight with (an )?officer|at gunpoint|shots fired|has been shot|officer down)/i;
 function isUrgent(env, header, updates, text) {
   const typeLine = String(header).split("·")[0];
@@ -1062,7 +1075,7 @@ function findKeyword(text, keywords) {
 // From the ThinLine keyword lists "Traffic and Fire Incidents" and "Critical",
 // minus private medical/mental-health calls. Override with POLL_KEYWORDS (comma-separated).
 const DEFAULT_POLL_KEYWORDS =
-  "traffic accident,traffic accidents,traffic collision,vehicle collision,crash unknown injuries,crash with reported injuries,crash with entrapment,crash with fatality,hit and run,pedestrian struck,motor vehicle accident,mva,rollover,vehicle rollover,head-on collision,motorcycle accident,bicycle struck,vehicle into structure,vehicle into building,vehicle in water,multi-vehicle,semi rollover,jaws of life,entrapment,ejection,freeway closed,lanes blocked,structure fire,residential structure fire,commercial structure fire,apartment fire,house fire,vehicle fire,brush/grass fire,brush fire,grass fire,wildfire,wildland fire,appliance fire,chimney fire,dumpster fire,electrical fire,transformer fire,explosion,smoke investigation,working fire,fully involved,flames showing,smoke showing,heavy smoke,second alarm,third alarm,defensive operations,offensive attack,fire attack,primary search,knockdown,fire under control,mayday,mutual aid fire,pursuit,subject pursuit,vehicle pursuit,foot pursuit,in pursuit,fleeing vehicle,fleeing suspect,evading,refused to stop,failed to stop,spike strips,stop sticks,pit maneuver,terminate pursuit,pursuit terminated,wrong way driver,reckless driver,stolen vehicle,attempt to locate,atl,active shooter,active shooter incident,officer down,assist officer,shots fired,shooting,stabbing,homicide,homicide or possible homicide,hostage situation,barricaded subject,bomb threat,abduction or kidnapping,amber alert,home invasion,person with gun,person with knife,swat,mass casualties incident,drowning,water rescue,building collapse,aircraft crash,train derailment,hazmat,electrocution,shots being heard,officer needs assistance,officer injured,suspicious package,prisoner escape,civil disturbance/riot,missing juvenile,endangered missing adult,firefighter down,emergency traffic,trapped,gas leak,confined space rescue,trench rescue,high angle rescue";
+  "traffic accident,traffic accidents,traffic collision,vehicle collision,crash unknown injuries,crash with reported injuries,crash with entrapment,crash with fatality,hit and run,pedestrian struck,motor vehicle accident,mva,rollover,vehicle rollover,head-on collision,motorcycle accident,bicycle struck,vehicle into structure,vehicle into building,vehicle in water,multi-vehicle,semi rollover,jaws of life,entrapment,ejection,freeway closed,lanes blocked,structure fire,residential structure fire,commercial structure fire,apartment fire,house fire,vehicle fire,brush/grass fire,brush fire,grass fire,wildfire,wildland fire,appliance fire,chimney fire,dumpster fire,electrical fire,transformer fire,explosion,smoke investigation,working fire,fully involved,flames showing,smoke showing,heavy smoke,second alarm,third alarm,defensive operations,offensive attack,fire attack,primary search,knockdown,fire under control,mayday,mutual aid fire,pursuit,subject pursuit,vehicle pursuit,foot pursuit,in pursuit,fleeing vehicle,fleeing suspect,evading,refused to stop,failed to stop,spike strips,stop sticks,pit maneuver,terminate pursuit,pursuit terminated,wrong way driver,reckless driver,stolen vehicle,attempt to locate,atl,active shooter,active shooter incident,officer down,assist officer,shots fired,shooting,stabbing,homicide,homicide or possible homicide,hostage situation,barricaded subject,bomb threat,abduction or kidnapping,amber alert,home invasion,person with gun,person with knife,swat,mass casualties incident,drowning,water rescue,building collapse,aircraft crash,train derailment,hazmat,electrocution,shots being heard,officer needs assistance,officer injured,suspicious package,prisoner escape,civil disturbance/riot,missing juvenile,endangered missing adult,firefighter down,emergency traffic,trapped,gas leak,confined space rescue,trench rescue,high angle rescue,struck by a train,struck by train,hit by a train,hit by train,train vs pedestrian,train vs person,train vs vehicle,train vs car,train versus,pedestrian vs train,person vs train,vehicle vs train,car vs train,vehicle struck by train,train collision";
 
 // ---------------------------------------------------------------------------
 // GET /status?secret=...  — health check for every piece
@@ -2863,11 +2876,14 @@ async function updateLivePost(env, cur, by, newText, note) {
 // AUTO_POST_DRAFT_ONLY_COUNTIES, keeps it a private draft for the owner. Returns the reason, or null.
 const AUTO_HOLD_DEATH = /\b(deceased|fatal(ity|ities)?|died|dies|killed|DOA|dead on arrival|coroner|medical examiner|cardiac arrest|CPR|pulseless|code 900|black tag)\b/i;
 const AUTO_HOLD_LOCKED = /\b(suicid\w*|self[- ]harm|overdos\w*|sexual(ly)? (assault|abuse|offen\w+)|rape[ds]?|molest\w*|child abuse|juvenile)\b/i;
+// A person struck by a train is always a draft (most are fatal or LOCKED; RULES.md Train collisions).
+const AUTO_HOLD_TRAIN_PERSON = /\b(?:Person|Pedestrian) Struck by (?:a )?Train\b|\b(?:person|pedestrian|subject|someone|individual|trespasser|man|woman|male|female|juvenile|child) (?:was |has been |had been |reportedly )?(?:struck|hit|run over) by (?:a |the )?(?:train|locomotive)\b/i;
 const AUTO_HOLD_PHONE = /(?<![\d.])\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}(?!\d)/;
 function autoPostHold(env, text) {
   const t = String(text || "").split(/\nInformation is from live scanner/)[0];
   if (AUTO_HOLD_DEATH.test(t)) return "death or patient-condition wording";
   if (AUTO_HOLD_LOCKED.test(t)) return "LOCKED-topic wording";
+  if (AUTO_HOLD_TRAIN_PERSON.test(t)) return "person struck by a train (always a draft)";
   if (AUTO_HOLD_PHONE.test(t)) return "phone number";
   const header = t.split("\n")[0].toLowerCase();
   for (const c of String(env.AUTO_POST_DRAFT_ONLY_COUNTIES || "").split(";").map((x) => x.trim().toLowerCase()).filter(Boolean)) {

@@ -60,6 +60,7 @@ post = a private draft for review · auto = a draft that may auto-post when AUTO
 - crash_injury: post        (try dry before auto: crashes auto-post only when dispatched with a location reference)
 - crash_fire_ems: post      (non-injury crashes that fire or EMS are sent to)
 - crash_law_only: skip      (unless the road is blocked or closed for a while)
+- train_collision: post     (person struck by a train: always a draft; train vs. vehicle may auto-post under AUTO-POST C when set to auto)
 - rescue: post
 - missing_search: post
 - landing_zone: post        (a fire department paged for a helicopter landing zone with no matching incident)
