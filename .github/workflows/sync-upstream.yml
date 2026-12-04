@@ -80,6 +80,10 @@ jobs:
       - name: Budget endpoint regression tests
         if: steps.merge.outputs.changed == 'true'
         run: node --test local/test-ai-budget.mjs
+
+      - name: Persistent evidence SQL integration tests
+        if: steps.merge.outputs.changed == 'true'
+        run: node local/test-listen-evidence.mjs
       - name: Run Worker smoke tests
         if: steps.merge.outputs.changed == 'true'
         run: node tests/run-all.mjs
