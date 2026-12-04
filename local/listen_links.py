@@ -63,3 +63,26 @@ def alert_dispatch_ref(alert):
     headline = alert["text"].split("\n", 1)[0].rstrip()
     match = re.search(r"\[([1-9][0-9]*)/([1-9][0-9]*)\]$", headline)
     return tuple(map(int, match.groups())) if match else None
+
+
+def preserve_existing_section(body, previous):
+    """Keep an existing section on lookup failure, without guessing new links."""
+    if not isinstance(previous, str) or not previous.endswith(FOOTER) or not body.endswith(FOOTER):
+        return body
+    marker = "\n\n" + HEADING + "\n"
+    old_prefix = previous[:-len(FOOTER)].rstrip()
+    if marker not in old_prefix:
+        return body
+    section = old_prefix.rsplit(marker, 1)[1].strip()
+    if not section:
+        return body
+    # Only preserve well-formed public listening URLs and their labels.
+    for entry in section.split("\n\n"):
+        lines = entry.splitlines()
+        if len(lines) != 2 or not lines[0]:
+            return body
+        u = urlsplit(lines[1])
+        if u.scheme != "https" or u.netloc != "radio.bc-scanner.org" or not u.path.startswith("/l/") or u.query or u.fragment:
+            return body
+    prefix = body[:-len(FOOTER)].rstrip().rsplit(marker, 1)[0].rstrip()
+    return prefix + marker + "\n" + section + "\n\n" + FOOTER
