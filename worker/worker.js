@@ -49,7 +49,8 @@
  * Variables (type "Text")
  *   --- Alerts ---
  *   SEVERITIES          Only keep these alert severities, e.g. "critical,warning". Empty = all.
- *   TALKGROUPS          Only keep alerts on these talkgroups (label or ref). Empty = all.
+ *   TALKGROUPS          Only keep webhook alerts on these talkgroups (same forms as POLL_TALKGROUPS). Empty = use
+ *                       POLL_TALKGROUPS, so one list (e.g. whole systems "21019/*") narrows webhook and poller alike.
  *   PREFIX, MAX_CHARS, INCLUDE_TRANSCRIPT  How the alert text stored for the task is built.
  *                       Defaults "🚨", 280, true.
  *   TIMEZONE            Time zone of the times in posts and notices. Default "America/New_York".
@@ -258,13 +259,12 @@ async function handleAlert(request, url, env, ctx) {
   if (severities.length && !severities.includes(String(alert.severity || "").toLowerCase())) {
     return json({ ok: true, skipped: `severity "${alert.severity}" not in SEVERITIES` });
   }
-  const talkgroups = list(env.TALKGROUPS);
-  if (talkgroups.length) {
-    const label = String(meta.talkgroupLabel || "").toLowerCase();
-    const ref = String(meta.talkgroupRef ?? "").toLowerCase();
-    if (!talkgroups.includes(label) && !talkgroups.includes(ref)) {
-      return json({ ok: true, skipped: `talkgroup "${meta.talkgroupLabel}" not in TALKGROUPS` });
-    }
+  // TALKGROUPS, or else POLL_TALKGROUPS, so one list narrows webhook and poller alike (same forms:
+  // labels, talkgroup refs, "system/talkgroup" pairs, whole systems "system/*").
+  const ownTgs = list(env.TALKGROUPS);
+  const talkgroups = ownTgs.length ? ownTgs : list(env.POLL_TALKGROUPS ?? DEFAULT_POLL_TALKGROUPS);
+  if (talkgroups.length && !tgListHas(talkgroups, { talkgroupLabel: meta.talkgroupLabel, talkgroupName: meta.talkgroupName, talkgroupRef: meta.talkgroupRef, systemRef: meta.systemRef })) {
+    return json({ ok: true, skipped: `talkgroup "${meta.talkgroupLabel || meta.talkgroupRef}" not in ${ownTgs.length ? "TALKGROUPS" : "POLL_TALKGROUPS"}` });
   }
 
   const callId = meta.callId;
