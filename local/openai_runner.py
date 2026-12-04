@@ -25,6 +25,7 @@ from ai_cost import Pricing
 from ai_guarded_request import guarded_request
 from listen_evidence import DispatchEvidence
 from listen_links import format_post
+from listen_evidence_client import EvidenceClient
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = os.getenv("OPENAI_MODEL", "gpt-6-luna")
@@ -448,13 +449,15 @@ Repository instructions and local references for this run:
     tools = [*mcp.discover(), *FUNCTIONS]
     listen_enabled = os.getenv("LISTEN_LINKS_ENABLED", "").strip().lower() == "true"
     evidence = DispatchEvidence()
+    evidence_client = EvidenceClient(MCP_URL, os.environ["TLR_MCP_SECRET"]) if listen_enabled else None
+    known_posts = {}
     if listen_enabled:
         for tool in tools:
-            if tool["name"] == "mcp_post_create":
+            if tool["name"] in {"mcp_post_create", "mcp_post_update"}:
                 tool["parameters"]["properties"]["dispatch_alert_ids"] = {
                     "type": "array", "items": {"type": "integer"},
                     "description": "IDs of observed initiating and confirmed mutual-aid dispatch alerts for this incident only. Omit when uncertain."}
-        developer_prompt += "\nListening links are inserted by the runner. Do not write feed URLs yourself. For new incident posts provide confirmed dispatch_alert_ids only; never include unrelated alerts."
+        developer_prompt += "\nListening links are inserted by the runner. Do not write feed URLs yourself. For new and updated incident posts provide confirmed dispatch_alert_ids only; never include unrelated alerts."
 
     history: list[Any] = [
         {"role": "developer", "content": developer_prompt},
@@ -547,16 +550,27 @@ Repository instructions and local references for this run:
 
                 if name.startswith("mcp_"):
                     mcp_name = name[4:]
-                    if mcp_name == "post_create":
+                    if mcp_name in {"post_create", "post_update"}:
                         ids = parsed.pop("dispatch_alert_ids", [])
-                        if listen_enabled and parsed.get("incident_id") is not None and isinstance(parsed.get("text"), str):
+                        incident = parsed.get("incident_id") if mcp_name == "post_create" else None
+                        if mcp_name == "post_update":
+                            old = known_posts.get(parsed.get("id"), {})
+                            if old.get("version") == parsed.get("version") and not old.get("owner_edited"):
+                                incident = old.get("incident_id")
+                        if listen_enabled and type(incident) is int and incident > 0 and isinstance(parsed.get("text"), str):
                             try:
-                                parsed["text"] = format_post(parsed["text"], evidence.resolve(ids))
+                                verified_ids = [i for i in ids if type(i) is int and evidence.resolve([i])] if isinstance(ids, list) and len(ids) <= 100 else []
+                                refs = evidence_client.refs(incident, verified_ids)
+                                parsed["text"] = format_post(parsed["text"], refs)
                             except Exception as exc:
                                 print(f"Listening link lookup skipped: {type(exc).__name__}")
                     result = mcp.call(mcp_name, parsed)
                     if listen_enabled:
                         evidence.observe(mcp_name, result)
+                        if mcp_name == "post_list":
+                            known_posts = {p["id"]: p for p in result.get("posts", []) if isinstance(p, dict) and "id" in p}
+                        elif mcp_name == "post_update":
+                            known_posts.pop(parsed.get("id"), None)
                 else:
                     result = call_local_function(name, arguments, local_tool_cache)
 
