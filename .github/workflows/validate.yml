@@ -26,6 +26,9 @@ jobs:
       - name: Check generated Worker syntax
         run: node --check local/generated/worker.mjs
 
+      - name: Transcript recovery regression tests
+        run: node local/test-transcript-recovery.mjs
+
       - name: Worker timezone regression tests
         run: node --no-warnings local/test-worker-timezone.mjs
 
