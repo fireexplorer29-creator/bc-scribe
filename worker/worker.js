@@ -3146,7 +3146,8 @@ async function insightsBad(env) {
 async function readInsights(env, fbId, bad) {
   const want = INSIGHT_METRICS.filter((m) => !bad[m]);
   const out = {};
-  const take = (d) => { for (const x of d.data || []) { const v = (x.values || []).slice(-1)[0]; if (v) out[x.name] = v.value; } };
+  // The first raw answer is kept (not enumerable) so an empty answer can be shown instead of silently blank numbers.
+  const take = (d) => { if (!out.__raw) Object.defineProperty(out, "__raw", { value: JSON.stringify(d).slice(0, 300) }); for (const x of d.data || []) { const v = (x.values || []).slice(-1)[0]; if (v) out[x.name] = v.value; } };
   if (!want.length) return out;
   const isBad = (e) => /metric/i.test(String(e.message || e)) && /#100|invalid|valid/i.test(String(e.message || e));
   try { take(await fbCall(env, `${fbId}/insights`, { metric: want.join(","), period: "lifetime" }, "GET")); return out; }
@@ -3169,6 +3170,7 @@ async function statsFetchPost(env, db, row, bad) {
     const post = await fbCall(env, row.fb_id, { fields: "message,shares,comments.limit(0).summary(true),reactions.limit(0).summary(true),attachments{media,media_type,type}" }, "GET");
     let ins = {}, insErr = null;
     try { ins = await readInsights(env, row.fb_id, bad); } catch (e) { insErr = String(e.message || e).slice(0, 200); }
+    if (!insErr && ins.post_media_view == null && ins.post_total_media_view_unique == null) insErr = `insights gave no views/reach: ${ins.__raw || "nothing asked (all metrics skipped)"}`.slice(0, 300);
     const byType = ins.post_clicks_by_type && typeof ins.post_clicks_by_type === "object" ? ins.post_clicks_by_type : {};
     const linkClicks = byType["link clicks"] != null ? Number(byType["link clicks"]) : null;
     const clicks = ins.post_clicks != null ? Number(ins.post_clicks) : Object.keys(byType).length ? Object.values(byType).reduce((s, x) => s + Number(x || 0), 0) : null;

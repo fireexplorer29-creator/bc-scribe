@@ -72,3 +72,11 @@ const out = JSON.parse(mcp.result.content[0].text);
 assert.deepEqual(out.summary.map((g) => g.group).sort(), ["banner", "map tall"]);
 assert.equal(out.summary.find((g) => g.group === "banner").link_clicks_per_100_reached, 2);
 console.log("insights ok", JSON.stringify(out.summary));
+// An empty insights answer is reported on the post, not left as silent blanks.
+sq.prepare("UPDATE post_stats SET checked_at = 1 WHERE post_id = 9").run(); kv.delete("ins:last"); kv.delete("ins:bad");
+const of2 = globalThis.fetch;
+globalThis.fetch = async (u, init) => String(u).includes("/insights") ? new Response(JSON.stringify({ data: [] })) : of2(u, init);
+await W.scheduled({}, env, { waitUntil: (p) => p }); await new Promise((r) => setTimeout(r, 300));
+const e9 = sq.prepare("SELECT error, reactions FROM post_stats WHERE post_id = 9").get();
+assert.match(e9.error, /no views\/reach: \{"data":\[\]\}/); assert.equal(e9.reactions, 50);
+console.log("empty insights reported");
