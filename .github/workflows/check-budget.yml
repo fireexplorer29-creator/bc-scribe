@@ -1,0 +1,51 @@
+name: Check AI budget
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verify production budget status
+        env:
+          BUDGET_SECRET: ${{ secrets.AI_BUDGET_SECRET }}
+        run: |
+          python3 - <<'PY'
+          import os, json, urllib.request
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          secret = os.environ.get("BUDGET_SECRET", "")
+          if not secret:
+              raise SystemExit("Missing AI_BUDGET_SECRET")
+          req = urllib.request.Request(
+              "https://bc-scribe.fireexplorer29.workers.dev/budget/status",
+              data=b"{}", method="POST",
+              headers={"Authorization": "Bearer " + secret,
+                       "Content-Type": "application/json",
+                       "User-Agent": "BC-Scribe/1.0"})
+          try:
+              with urllib.request.build_opener(NoRedirect()).open(req, timeout=15) as response:
+                  result = json.loads(response.read(65536))
+              used = result["used_micros"]
+              assert type(used) is int and used >= 0
+              assert result["limit_micros"] == 250000
+              assert result["remaining_micros"] == max(0, 250000-used)
+              assert result["warning"] is (used >= 200000)
+              assert result["day"] == datetime.now(ZoneInfo("America/Chicago")).date().isoformat()
+          except Exception as exc:
+              raise SystemExit("Budget verification failed: " + type(exc).__name__)
+          summary = (f"Budget day (Central): {result['day']}\n"
+                     f"Daily limit: $0.25\n"
+                     f"Used or reserved: ${used/1000000:.6f}\n"
+                     f"Remaining: ${result['remaining_micros']/1000000:.6f}\n"
+                     f"Warning active: {result['warning']}\n"
+                     "No AI requests made.")
+          print(summary)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              out.write(summary.replace("\n", "  \n") + "\n")
+          PY
