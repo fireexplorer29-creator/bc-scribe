@@ -39,4 +39,16 @@ await tool("mark", { items: w.new_context.map((c) => ({ id: c.id, outcome: "cont
 kv.set("run:kind", "main"); kv.set("run:started", String(Date.now() - 60000));
 await tool("runlog_write", { run: "main", text: "Did things." });
 assert.ok(fired.length >= 1, "next run started right away because work is waiting");
+// Tones-only alerts (unreadable transcript) ride along without counting toward RUN_MAX_ITEMS.
+sq.prepare("UPDATE items SET status = 'done' WHERE status = 'new'").run();
+const t0 = Date.now() + 100;
+for (let i = 0; i < 4; i++) sq.prepare("INSERT INTO items (kind, call_id, created_at, status, body) VALUES ('alert', ?1, ?2, 'new', ?3)").run("t" + i, t0 + i, "🚨 Cabell / EMS\n📻 \"(tones were sent, but the transcript was unreadable: empty)\"");
+for (let i = 0; i < 4; i++) sq.prepare("INSERT INTO items (kind, call_id, created_at, status, body) VALUES ('alert', ?1, ?2, 'new', ?3)").run("a" + i, t0 + 10 + i, "🚨 Cabell / Fire\n📻 \"MVA WITH INJURY " + i + "\"");
+const w2 = await tool("get_work", {});
+assert.equal(w2.new_alerts.length, 7, "4 tones-only + 3 counted alerts");
+assert.equal(w2.new_alerts.filter((x) => /MVA/.test(x.text)).length, 3);
+assert.equal(w2.more_waiting, true, "the fourth real alert still waits");
+const w3 = await tool("get_work", { max_items: 10 });
+assert.equal(w3.new_alerts.length, 8);
+assert.equal(w3.more_waiting, false);
 console.log("shortruns ok");

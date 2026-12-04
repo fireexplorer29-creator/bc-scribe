@@ -43,7 +43,7 @@ jobs:
             exit 0
           fi
           git merge upstream/main --no-edit --no-ff
-          git diff --exit-code "$before" HEAD -- local/ imageworker/logo.png imageworker/test/render-brazoria.mjs imageworker/.gitignore imageworker/package.json imageworker/package-lock.json .github/workflows/validate.yml .github/workflows/tlr-scribe.yml .github/workflows/sync-upstream.yml
+          git diff --exit-code "$before" HEAD -- .gitattributes local/ imageworker/logo.png imageworker/test/render-brazoria.mjs imageworker/.gitignore imageworker/package.json imageworker/package-lock.json .github/workflows/validate.yml .github/workflows/tlr-scribe.yml .github/workflows/sync-upstream.yml
           git check-ignore -q --no-index local/wrangler.toml
           echo "changed=true" >> "$GITHUB_OUTPUT"
 
@@ -57,12 +57,36 @@ jobs:
       - name: AI guardrail regression tests
         if: steps.merge.outputs.changed == 'true'
         run: python3 -m unittest discover -s local -p 'test_*.py' -v
+      - name: Generate customized Worker
+        if: steps.merge.outputs.changed == 'true'
+        run: node local/build-worker.mjs
+
+      - name: Build safeguard tests
+        if: steps.merge.outputs.changed == 'true'
+        run: node local/test-build-safeguards.mjs
+
+      - name: Check generated Worker syntax
+        if: steps.merge.outputs.changed == 'true'
+        run: node --check local/generated/worker.mjs
+
+      - name: Worker timezone regression tests
+        if: steps.merge.outputs.changed == 'true'
+        run: node --no-warnings local/test-worker-timezone.mjs
+
+      - name: Verify generated Worker is ignored
+        if: steps.merge.outputs.changed == 'true'
+        run: git check-ignore -q local/generated/worker.mjs
+
       - name: Budget endpoint regression tests
         if: steps.merge.outputs.changed == 'true'
         run: node --test local/test-ai-budget.mjs
       - name: Run Worker smoke tests
         if: steps.merge.outputs.changed == 'true'
         run: node tests/run-all.mjs
+
+      - name: Customized Worker smoke tests
+        if: steps.merge.outputs.changed == 'true'
+        run: node local/test-generated-worker.mjs
 
       - name: Run image rendering tests
         if: steps.merge.outputs.changed == 'true'
@@ -83,10 +107,14 @@ jobs:
 
       - name: Report sync failure without duplicate issues
         if: failure()
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
+          echo "::warning::Upstream synchronization failed. Review $RUN_URL"
+          echo "## Upstream synchronization failed" >> "$GITHUB_STEP_SUMMARY"
+          echo "Review the [workflow logs]($RUN_URL)." >> "$GITHUB_STEP_SUMMARY"
           title="Upstream sync needs attention"
           existing=$(gh issue list --state open --search "in:title $title" --limit 100 --json number,title --jq '.[] | select(.title == "Upstream sync needs attention") | .number' | head -n 1)
           if [ -n "$existing" ]; then
