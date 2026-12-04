@@ -23,6 +23,8 @@ from ai_mcp_client import MCPClient
 from ai_budget_client import BudgetClient
 from ai_cost import Pricing
 from ai_guarded_request import guarded_request
+from listen_evidence import DispatchEvidence
+from listen_links import format_post
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = os.getenv("OPENAI_MODEL", "gpt-6-luna")
@@ -444,6 +446,15 @@ Repository instructions and local references for this run:
     budget = BudgetClient(MCP_URL, os.environ["AI_BUDGET_SECRET"]) if budget_enabled else None
     pricing = Pricing(MODEL) if budget_enabled else None
     tools = [*mcp.discover(), *FUNCTIONS]
+    listen_enabled = os.getenv("LISTEN_LINKS_ENABLED", "").strip().lower() == "true"
+    evidence = DispatchEvidence()
+    if listen_enabled:
+        for tool in tools:
+            if tool["name"] == "mcp_post_create":
+                tool["parameters"]["properties"]["dispatch_alert_ids"] = {
+                    "type": "array", "items": {"type": "integer"},
+                    "description": "IDs of observed initiating and confirmed mutual-aid dispatch alerts for this incident only. Omit when uncertain."}
+        developer_prompt += "\nListening links are inserted by the runner. Do not write feed URLs yourself. For new incident posts provide confirmed dispatch_alert_ids only; never include unrelated alerts."
 
     history: list[Any] = [
         {"role": "developer", "content": developer_prompt},
@@ -535,7 +546,17 @@ Repository instructions and local references for this run:
                 seen_calls.add(signature)
 
                 if name.startswith("mcp_"):
-                    result = mcp.call(name[4:], json.loads(arguments))
+                    mcp_name = name[4:]
+                    if mcp_name == "post_create":
+                        ids = parsed.pop("dispatch_alert_ids", [])
+                        if listen_enabled and parsed.get("incident_id") is not None and isinstance(parsed.get("text"), str):
+                            try:
+                                parsed["text"] = format_post(parsed["text"], evidence.resolve(ids))
+                            except Exception as exc:
+                                print(f"Listening link lookup skipped: {type(exc).__name__}")
+                    result = mcp.call(mcp_name, parsed)
+                    if listen_enabled:
+                        evidence.observe(mcp_name, result)
                 else:
                     result = call_local_function(name, arguments, local_tool_cache)
 
