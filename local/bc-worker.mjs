@@ -1,5 +1,6 @@
 import upstream from "./generated/worker.mjs";
 import { budgetOperation } from "./ai-budget.mjs";
+import { evidenceOperation } from "./listen-evidence.mjs";
 
 async function matches(request, secret) {
   if (typeof secret !== "string" || secret.length < 32) return false;
@@ -18,6 +19,21 @@ export default {
   ...upstream,
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
+    if (path.startsWith("/listen-evidence/")) {
+      if (!(await matches(request, env.MCP_SECRET))) return reply({error: "not found"}, 404);
+      if (request.method !== "POST") return reply({error: "method not allowed"}, 405);
+      const op = path.slice("/listen-evidence/".length);
+      if (!["read", "save"].includes(op)) return reply({error: "not found"}, 404);
+      try {
+        const body = await request.text();
+        if (body.length > 4096) return reply({error: "request too large"}, 413);
+        const args = JSON.parse(body);
+        if (!args || typeof args !== "object" || Array.isArray(args)) return reply({error: "invalid arguments"}, 400);
+        return reply(await evidenceOperation(env.DB, op, args));
+      } catch {
+        return reply({error: "evidence operation failed"}, 400);
+      }
+    }
     if (path !== "/budget" && !path.startsWith("/budget/")) return upstream.fetch(request, env, ctx);
     if (!(await matches(request, env.AI_BUDGET_SECRET))) return reply({error: "not found"}, 404);
     if (request.method !== "POST") return reply({error: "method not allowed"}, 405);
