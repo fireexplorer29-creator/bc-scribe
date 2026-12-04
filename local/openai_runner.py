@@ -24,7 +24,7 @@ from ai_budget_client import BudgetClient
 from ai_cost import Pricing
 from ai_guarded_request import guarded_request
 from listen_evidence import DispatchEvidence
-from listen_links import format_post
+from listen_links import format_post, preserve_existing_section
 from listen_evidence_client import EvidenceClient
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -564,6 +564,11 @@ Repository instructions and local references for this run:
                                 parsed["text"] = format_post(parsed["text"], refs)
                             except Exception as exc:
                                 print(f"Listening link lookup skipped: {type(exc).__name__}")
+                                if mcp_name == "post_update":
+                                    try:
+                                        parsed["text"] = preserve_existing_section(parsed["text"], old.get("text"))
+                                    except Exception:
+                                        pass
                     result = mcp.call(mcp_name, parsed)
                     if listen_enabled:
                         evidence.observe(mcp_name, result)
