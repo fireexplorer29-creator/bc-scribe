@@ -1,0 +1,31 @@
+name: BC Scribe AI Diagnostic
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tlr-scribe-radio-bc-scanner
+  cancel-in-progress: false
+jobs:
+  diagnostic:
+    if: ${{ vars.AI_DIAGNOSTIC_ENABLED == 'true' && vars.AI_PROCESSING_ENABLED != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install "openai==3.60.0"
+      - run: python local/ai_diagnostic.py
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          TLR_MCP_SECRET: ${{ secrets.TLR_MCP_SECRET }}
+          AI_BUDGET_SECRET: ${{ secrets.AI_BUDGET_SECRET }}
+          TLR_MCP_URL: ${{ vars.TLR_MCP_URL }}
+          AI_DIAGNOSTIC_ENABLED: ${{ vars.AI_DIAGNOSTIC_ENABLED }}
+          AI_PROCESSING_ENABLED: ${{ vars.AI_PROCESSING_ENABLED }}
+          AI_PRICED_MODEL: ${{ vars.AI_PRICED_MODEL }}
+          AI_INPUT_USD_PER_MILLION: ${{ vars.AI_INPUT_USD_PER_MILLION }}
+          AI_MAX_INPUT_USD_PER_MILLION: ${{ vars.AI_MAX_INPUT_USD_PER_MILLION }}
+          AI_OUTPUT_USD_PER_MILLION: ${{ vars.AI_OUTPUT_USD_PER_MILLION }}
