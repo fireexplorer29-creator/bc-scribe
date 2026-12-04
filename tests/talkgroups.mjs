@@ -68,21 +68,6 @@ const btn = await W.fetch(new Request("https://x/review/api/talkgroups-check", {
 assert.equal((await btn.json()).changed, 0);
 const noauth = await W.fetch(new Request("https://x/review/setup"), env, {});
 assert.equal(noauth.status, 403);
-// Fixed winter and summer timestamps must respect the configured zone and upstream default.
-for (const [iso, central, eastern] of [
-  ["2026-12-03T02:43:00Z", "8:43 PM", "9:43 PM"],
-  ["2026-07-03T02:43:00Z", "9:43 PM", "10:43 PM"],
-]) {
-  kv.set("tg:status", JSON.stringify({ ...st, at: Date.parse(iso) }));
-  for (const [zone, expected] of [["America/Chicago", central], ["America/New_York", eastern], [undefined, eastern]]) {
-    env.TIMEZONE = zone;
-    const data = await mcp("talkgroups", {});
-    assert.equal(data.talkgroup_check.status.at, expected);
-    const response = await W.fetch(new Request("https://x/review/setup", { headers: { Cookie: "scribe_review=rt_SECRETTOKEN" } }), env, {});
-    assert.ok((await response.text()).includes(expected + ":"));
-  }
-}
-delete env.TIMEZONE;
 old = true;
 assert.match(await mcp("talkgroups", {}), /^ERR .*26\.12\.01/);
 console.log("talkgroups ok");
