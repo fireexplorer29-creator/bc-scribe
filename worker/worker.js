@@ -150,7 +150,9 @@
  *   AUTO_POST_MAX_PER_HOUR (6), AUTO_POST_MAX_PER_DAY (30)  Over the cap, a due auto-post becomes a draft.
  *   AUTO_POST_MAX_AGE_MINUTES (60)  An incident first seen longer ago than this never auto-posts (stays a draft).
  *   AUTO_POST_DRAFT_ONLY_COUNTIES  Counties never auto-posted, separated by ";" ("Raleigh County, WV; Adams County, OH"),
- *                       matched against the post's first line. Default none. Every auto-post is also checked, when
+ *                       matched against the post's first line. Default none.
+ *   AUTO_POST_COUNTIES  The opposite: when set (same form), ONLY these counties may auto-post; every other county stays a
+ *                       draft. Default empty = no limit. Every auto-post is also checked, when
  *                       it is scheduled and again when it is due, for death, LOCKED-topic and phone-number wording
  *                       (autoPostHold); a match keeps it a draft for the owner.
  *   LIVE_EDIT_MAX_ADD (700), LIVE_EDIT_MAX_REMOVE (400, or 20% of the post)  How much one agent edit may
@@ -2873,7 +2875,7 @@ async function updateLivePost(env, cur, by, newText, note) {
 // --- Auto-post content gate ---------------------------------------------------
 // SAFETY (not left to the prompt): a scheduled auto-post is checked when it is created and again when it
 // is due. Wording about a death, a LOCKED topic or a phone number, or a county in
-// AUTO_POST_DRAFT_ONLY_COUNTIES, keeps it a private draft for the owner. Returns the reason, or null.
+// AUTO_POST_DRAFT_ONLY_COUNTIES (or one missing from AUTO_POST_COUNTIES), keeps it a private draft for the owner. Returns the reason, or null.
 const AUTO_HOLD_DEATH = /\b(deceased|fatal(ity|ities)?|died|dies|killed|DOA|dead on arrival|coroner|medical examiner|cardiac arrest|CPR|pulseless|code 900|black tag)\b/i;
 const AUTO_HOLD_LOCKED = /\b(suicid\w*|self[- ]harm|overdos\w*|sexual(ly)? (assault|abuse|offen\w+)|rape[ds]?|molest\w*|child abuse|juvenile)\b/i;
 // A person struck by a train is always a draft (most are fatal or LOCKED; RULES.md Train collisions).
@@ -2889,6 +2891,8 @@ function autoPostHold(env, text) {
   for (const c of String(env.AUTO_POST_DRAFT_ONLY_COUNTIES || "").split(";").map((x) => x.trim().toLowerCase()).filter(Boolean)) {
     if (header.includes(c)) return "draft-only county";
   }
+  const allowed = String(env.AUTO_POST_COUNTIES || "").split(";").map((x) => x.trim().toLowerCase()).filter(Boolean);
+  if (allowed.length && !allowed.some((c) => header.includes(c))) return "county not in AUTO_POST_COUNTIES";
   return null;
 }
 

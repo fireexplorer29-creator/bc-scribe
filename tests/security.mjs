@@ -90,6 +90,10 @@ assert.equal(ok.state, "scheduled");
 sq.prepare("UPDATE posts SET text = ?, auto_post_at = 0 WHERE id = ?").run(C("Ashland, Boyd County, KY", "UPDATE 7:04 AM: One person is deceased."), ok.id);
 await cron();
 assert.equal(sq.prepare("SELECT state FROM posts WHERE id = ?").get(ok.id).state, "draft");
+// 9a. AUTO_POST_COUNTIES: only listed counties may auto-post
+env = { ...base, AUTO_POST: "on", AUTO_POST_COUNTIES: "Boyd County, KY; Scioto County, OH" };
+assert.equal((await mcp("post_create", { text: C("Beaver, Raleigh County, WV", "Crews responded to a crash."), auto_post_minutes: 5 })).state, "draft");
+assert.equal((await mcp("post_create", { text: C("Ashland, Boyd County, KY", "Crews responded to a crash on Winchester Avenue."), auto_post_minutes: 5 })).state, "scheduled");
 // 9b. an old incident never auto-posts: a draft from 2 hours ago touched by new traffic stays a draft
 env = { ...base, AUTO_POST: "on" };
 const old = await mcp("post_create", { text: C("Ashland, Boyd County, KY", "Crews responded."), incident_id: 777 });

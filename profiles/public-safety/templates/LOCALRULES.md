@@ -41,6 +41,7 @@ SETTINGS
 - INJURY_DETAIL: condition   (condition = patients get only a plain condition: "minor injuries", "one patient transported"; basic = a simple reported injury may be named too, "a possible broken arm", "bleeding", never graphic detail, illness symptoms or anything SERIOUS)
 - LZ_REASON: none   (none = a Landing Zone draft never says why the helicopter is needed; basic = the reason from related EMS/police traffic in plain words, "for a stroke patient", within RULES.md landing_zone limits)
 - DRAFT_ONLY_COUNTIES: none   (incidents in these counties are never auto-posted)
+- AUTO_POST_COUNTIES: all   (or a list: ONLY these counties may auto-post, every other county stays a draft. Must match the Worker variable AUTO_POST_COUNTIES)
 - IMAGES: on   (off = no map images; on = a map image on every new incident post, drafts and auto-posts; older "drafts"/"all" also mean on)
 - STORM_MODE: on   (off = storm calls are always handled one by one)
 - STORM_ROUNDUP: region   (region = one storm roundup post for every affected county; county = a separate roundup per county)

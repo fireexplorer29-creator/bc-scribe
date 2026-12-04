@@ -414,7 +414,7 @@ ALSO REQUIRED:
 - It passes the FILTER, its category is "auto", and it is not SENSITIVE or LOCKED.
 - A location that meets AUTO-POST LOCATION.
 - Not SERIOUS (a crash, D fire or E road block follows SERIOUS AUTO-POSTS instead).
-- The incident is NOT in a DRAFT_ONLY_COUNTIES county (SETTINGS): those always stay drafts, whatever the traffic says ("auto-post held: draft-only county" in step 7).
+- The incident is NOT in a DRAFT_ONLY_COUNTIES county, and when SETTINGS lists AUTO_POST_COUNTIES, it IS in one of them: other counties always stay drafts, whatever the traffic says ("auto-post held: draft-only county" in step 7).
 - Not a person struck by a train, public alert, missing person, ATL, airport alert, weapons complaint, state police-only incident, or a call type supplied by another channel (FILTER). Those stay drafts.
 - Nothing unclear (garbled location, two possible incidents, a confirmation you had to infer). When in doubt, draft.
 How:
