@@ -101,6 +101,13 @@ if (/\bformatLocalTime\((?!env, )/.test(code)) {
   throw new Error("Unrecognized formatLocalTime call detected.");
 }
 
+// Evaluate the original transcript before replacing it with a diagnostic string.
+replaceChecked(
+  '  const webhookJunk = junkReason(alert.transcription);\n  if (webhookJunk) alert.transcription = `(tones were sent, but the transcript was unreadable: ${webhookJunk})`;\n  const hasText = String(alert.transcription || "").trim().length > 0;',
+  '  const hasText = String(alert.transcription || "").trim().length > 0;\n  const webhookJunk = junkReason(alert.transcription);\n  if (webhookJunk) alert.transcription = `(tones were sent, but the transcript was unreadable: ${webhookJunk})`;',
+  1
+);
+
 writeFileSync(output, code, "utf8");
 
 console.log("BC Scribe Worker generated successfully.");
