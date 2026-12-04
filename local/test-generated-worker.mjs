@@ -1,0 +1,78 @@
+import {
+  cpSync,
+  copyFileSync,
+  mkdtempSync,
+  mkdirSync,
+  rmSync
+} from "node:fs";
+
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const temporary = mkdtempSync(join(tmpdir(), "bc-scribe-test-"));
+
+let exitCode = 1;
+
+try {
+  cpSync(
+    join(root, "tests"),
+    join(temporary, "tests"),
+    { recursive: true }
+  );
+
+  mkdirSync(join(temporary, "worker"));
+
+  copyFileSync(
+    join(root, "local/generated/worker.mjs"),
+    join(temporary, "worker/worker.js")
+  );
+
+  copyFileSync(
+    join(root, "worker/review.html"),
+    join(temporary, "worker/review.html")
+  );
+  cpSync(
+    join(root, "imageworker/src"),
+    join(temporary, "imageworker/src"),
+    { recursive: true }
+  );
+
+  copyFileSync(
+    join(root, "worker/wrangler.toml"),
+    join(temporary, "worker/wrangler.toml")
+  );
+
+  copyFileSync(
+    join(root, "imageworker/wrangler.toml"),
+    join(temporary, "imageworker/wrangler.toml")
+  );
+
+  cpSync(
+    join(root, "tools"),
+    join(temporary, "tools"),
+    { recursive: true }
+  );
+  console.log("Testing customized BC Scribe Worker...");
+
+  const result = spawnSync(
+    process.execPath,
+    [join(temporary, "tests/run-all.mjs")],
+    {
+      cwd: temporary,
+      stdio: "inherit"
+    }
+  );
+
+  exitCode = result.status ?? 1;
+
+} finally {
+  rmSync(temporary, {
+    recursive: true,
+    force: true
+  });
+}
+
+process.exitCode = exitCode;

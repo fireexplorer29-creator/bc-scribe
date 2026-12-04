@@ -1,7 +1,7 @@
 // The talkgroups connector tool: ThinLine's /systems and /talkgroups, faked here.
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-const W = (await import("./worker.mjs")).default;
+const W = (await import("./generated/worker.mjs")).default;
 const sq = new DatabaseSync(":memory:");
 function stmt(sql, args = []) { return { bind: (...a) => stmt(sql, a), _sql: sql, _args: args,
   async first() { const s = sq.prepare(sql); return (/RETURNING|^\s*SELECT/i.test(sql) ? s.get(...args) : (s.run(...args), null)) ?? null; },
