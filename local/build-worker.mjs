@@ -108,6 +108,32 @@ replaceChecked(
   1
 );
 
+// Recover only untouched alerts, retaining their original metadata and size limit.
+replaceChecked(
+  '    const junk = junkReason(r.transcript);\n    if (junk && !pending) continue;',
+  `    const junk = junkReason(r.transcript);
+    if (!junk && r.callId != null && String(env.BC_RECOVER_TRANSCRIPTS || "").toLowerCase() === "on") {
+      const db = await store(env);
+      const marker = '📻 "(tones were sent, but the transcript was unreadable: empty)"';
+      const row = await db.prepare("SELECT id, body FROM items WHERE kind='alert' AND status='new' AND call_id=?1").bind(String(r.callId)).first();
+      if (row && row.body.split("\\n")[1] === marker) {
+        const lines = row.body.split("\\n");
+        const ref = refsText(r.systemRef, r.talkgroupRef);
+        if (ref && lines[0].endsWith(" " + ref)) {
+          const raw = String(r.transcript).trim().replace(/\\s+/g, " ");
+          const room = (parseInt(env.MAX_CHARS || "280", 10) || 280) - lines.filter((_, i) => i !== 1).join("\\n").length - 6;
+          if (room >= 20) {
+            lines[1] = '📻 "' + (raw.length > room ? raw.slice(0, room - 1).trimEnd() + "…" : raw) + '"';
+            await db.prepare("UPDATE items SET body=?1 WHERE id=?2 AND status='new' AND body=?3").bind(lines.join("\\n"), row.id, row.body).run();
+          }
+        }
+        continue;
+      }
+    }
+    if (junk && !pending) continue;`,
+  1
+);
+
 writeFileSync(output, code, "utf8");
 
 console.log("BC Scribe Worker generated successfully.");
