@@ -34,8 +34,11 @@ jobs:
 
       - name: Budget endpoint regression tests
         run: node --test local/test-ai-budget.mjs
+
+      - name: Persistent evidence SQL integration tests
+        run: node local/test-listen-evidence.mjs
       - name: AI guardrail regression tests
-        run: python3 -m unittest discover -s local -p 'test_ai*.py' -v
+        run: python3 -m unittest discover -s local -p 'test_*.py' -v
       - name: Worker smoke tests
         run: node tests/run-all.mjs
 

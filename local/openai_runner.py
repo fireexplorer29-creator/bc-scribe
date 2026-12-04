@@ -23,6 +23,9 @@ from ai_mcp_client import MCPClient
 from ai_budget_client import BudgetClient
 from ai_cost import Pricing
 from ai_guarded_request import guarded_request
+from listen_evidence import DispatchEvidence
+from listen_post import prepare_post
+from listen_evidence_client import EvidenceClient
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = os.getenv("OPENAI_MODEL", "gpt-6-luna")
@@ -444,6 +447,17 @@ Repository instructions and local references for this run:
     budget = BudgetClient(MCP_URL, os.environ["AI_BUDGET_SECRET"]) if budget_enabled else None
     pricing = Pricing(MODEL) if budget_enabled else None
     tools = [*mcp.discover(), *FUNCTIONS]
+    listen_enabled = os.getenv("LISTEN_LINKS_ENABLED", "").strip().lower() == "true"
+    evidence = DispatchEvidence()
+    evidence_client = EvidenceClient(MCP_URL, os.environ["TLR_MCP_SECRET"]) if listen_enabled else None
+    known_posts = {}
+    if listen_enabled:
+        for tool in tools:
+            if tool["name"] in {"mcp_post_create", "mcp_post_update"}:
+                tool["parameters"]["properties"]["dispatch_alert_ids"] = {
+                    "type": "array", "items": {"type": "integer"},
+                    "description": "IDs of observed initiating and confirmed mutual-aid dispatch alerts for this incident only. Omit when uncertain."}
+        developer_prompt += "\nListening links are inserted by the runner. Do not write feed URLs yourself. For new and updated incident posts provide confirmed dispatch_alert_ids only; never include unrelated alerts."
 
     history: list[Any] = [
         {"role": "developer", "content": developer_prompt},
@@ -535,7 +549,15 @@ Repository instructions and local references for this run:
                 seen_calls.add(signature)
 
                 if name.startswith("mcp_"):
-                    result = mcp.call(name[4:], json.loads(arguments))
+                    mcp_name = name[4:]
+                    prepare_post(mcp_name, parsed, listen_enabled, evidence, evidence_client, known_posts)
+                    result = mcp.call(mcp_name, parsed)
+                    if listen_enabled:
+                        evidence.observe(mcp_name, result)
+                        if mcp_name == "post_list":
+                            known_posts = {p["id"]: p for p in result.get("posts", []) if isinstance(p, dict) and "id" in p}
+                        elif mcp_name == "post_update":
+                            known_posts.pop(parsed.get("id"), None)
                 else:
                     result = call_local_function(name, arguments, local_tool_cache)
 
