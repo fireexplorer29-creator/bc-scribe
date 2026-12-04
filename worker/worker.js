@@ -62,11 +62,16 @@
  *                       see URGENT_ALERT), strong radio lines (URGENT_CONTEXT: shots fired, working fire...) and
  *                       light-run escalations still wake within this long. Plain keyword traffic waits for the slot.
  *                       Default 3; 0 = they wait for the slot too.
+ *   WAKE_FIXED_CATCHUP_MINUTES  With WAKE_FIXED_MINUTES: when a run log arrives and the oldest waiting item
+ *                       has already waited this long, the next run starts at once instead of at the next slot
+ *                       (busy hours otherwise build a backlog that grows by the hour). Default: the slot length;
+ *                       0 = always wait for the slot.
  *   ALERT_URGENT_FIRE_MINUTES  Alerts with an urgent word (structure fire, entrapment, water rescue,
  *                       shooting... see URGENT_ALERT) wake Claude within this long instead. Default 3.
  *                       ALERT_URGENT=off disables; ALERT_URGENT_WORDS (regex) replaces the word list.
  *   MAX_RUN_MINUTES     A run counts as in progress until its run log arrives, or this long. Default 15.
- *   RUN_MAX_ITEMS       Most alerts plus radio batches one run takes (urgent first). Work still waiting
+ *   RUN_MAX_ITEMS       Most alerts plus radio batches one run takes (urgent first; tones-only alerts with no
+ *                       readable transcript ride along without counting). Work still waiting
  *                       when its run log arrives starts the next run at once. Default 15.
  *   --- Backup transcript poller (catches alerts the webhook missed) ---
  *   POLL                "on" to enable (runs with the cron trigger "* * * * *").
@@ -556,6 +561,14 @@ function fixedGapMs(env, urgent, now = Date.now()) {
   return now - Math.floor(now / slot) * slot + 1;
 }
 
+// CATCH-UP: the minutes after which waiting work no longer waits for the next slot (see runlog_write).
+function fixedCatchupMs(env) {
+  const fixed = fixedEvery(env);
+  if (!fixed) return 0;
+  const n = env.WAKE_FIXED_CATCHUP_MINUTES == null || env.WAKE_FIXED_CATCHUP_MINUTES === "" ? fixed : Number(env.WAKE_FIXED_CATCHUP_MINUTES);
+  return n > 0 ? n * 60000 : 0;
+}
+
 async function requestWake(env, reason, minGapMinutes, light = false, urgent = false) {
   if (!env.CLAUDE_FIRE_URL || !env.CLAUDE_FIRE_TOKEN) return;
   if (!env.SEEN) {
@@ -588,7 +601,8 @@ async function flushPendingWake(env) {
   const reason = pending && typeof pending === "object" ? pending.reason : String(raw);
   const light = !!(pending && typeof pending === "object" && pending.light);
   if (await runInProgress(env)) return;
-  const gapMs = fixedEvery(env) ? fixedGapMs(env, !!(pending && typeof pending === "object" && pending.urgent)) : gapMin * 60000;
+  const catchup = !!(pending && typeof pending === "object" && pending.catchup);
+  const gapMs = fixedEvery(env) ? (catchup ? 1 : fixedGapMs(env, !!(pending && typeof pending === "object" && pending.urgent))) : gapMin * 60000;
   if (!(await tryAcquireWake(env, gapMs))) return;
   await kvDelete(env, "wake:pending");
   if (await wakeWithRetry(env, String(reason).startsWith("retry") ? reason.replace(/^retry \d+: /, "") : `batched: ${reason}`, light)) {
@@ -2191,9 +2205,20 @@ async function mcpTool(name, a, env) {
     // found/located) first, then oldest first. When more are waiting, the run finishes and its run log
     // starts the next run at once, so traffic that arrives during a busy run is never stuck behind it.
     const max = Math.min(Math.max(Number(a.max_items) || Number(env.RUN_MAX_ITEMS || 15), 1), 100);
-    const fresh = await db.prepare(`SELECT id, kind, created_at, urgent, body FROM items WHERE status = 'new' OR (status = 'claimed' AND claimed_at < ?1)
-      ORDER BY COALESCE(urgent, 0) DESC, id LIMIT ?2`).bind(now - STALE, max).all();
-    if (fresh.results) fresh.results.sort((x, y) => x.id - y.id); // hand them over in time order
+    // Tones-only alerts (no readable transcript) take seconds to handle, so they ride along without counting
+    // toward max (up to TONES_EXTRA more); on busy dispatch channels they were half of every run's budget.
+    const TONES_EXTRA = 30;
+    const pool = (await db.prepare(`SELECT id, kind, created_at, urgent, body FROM items WHERE status = 'new' OR (status = 'claimed' AND claimed_at < ?1)
+      ORDER BY COALESCE(urgent, 0) DESC, id LIMIT ?2`).bind(now - STALE, max + TONES_EXTRA + 1).all()).results || [];
+    const picked = [];
+    let counted = 0, tones = 0;
+    for (const r of pool) {
+      const tonesOnly = r.kind === "alert" && /\(tones were sent, but the transcript was unreadable/.test(String(r.body || ""));
+      if (tonesOnly ? tones >= TONES_EXTRA : counted >= max) { if (!tonesOnly && counted >= max) break; continue; }
+      picked.push(r);
+      if (tonesOnly) tones++; else counted++;
+    }
+    const fresh = { results: picked.sort((x, y) => x.id - y.id) }; // hand them over in time order
     const held = await db.prepare("SELECT id, kind, claimed_by, claimed_at FROM items WHERE status = 'claimed' AND claimed_at >= ?1 ORDER BY id").bind(now - STALE).all();
     const inc = await db.prepare("SELECT id, title, post_ref, track, created_at, updated_at FROM incidents WHERE status = 'open' ORDER BY id").all();
     const wx = await noteGet(env, "weather");
@@ -2210,7 +2235,7 @@ async function mcpTool(name, a, env) {
       now: localTime(now),
       new_alerts: rows.filter((r) => r.kind === "alert").map((r) => ({ id: r.id, saved: localTime(r.created_at), text: r.body })),
       new_context: rows.filter((r) => r.kind === "context").map((r) => ({ id: r.id, saved: localTime(r.created_at), urgent: !!r.urgent, text: r.body })),
-      more_waiting: rows.length >= max,
+      more_waiting: rows.length < pool.length,
       claimed_by_another_run: (held.results || []).map((r) => ({ id: r.id, kind: r.kind, run: r.claimed_by, since: localTime(r.claimed_at) })),
       open_incidents: (inc.results || []).map((r) => ({ id: r.id, title: r.title, post_ref: r.post_ref, track: r.track, started: localTime(r.created_at), updated: localTime(r.updated_at) })),
       weather: wx ? { text: wx.text, updated: localTime(wx.updated_at) } : null,
@@ -2287,10 +2312,14 @@ async function mcpTool(name, a, env) {
         // SHORT RUNS: work still waiting (the run hit RUN_MAX_ITEMS, or traffic came in while it ran)
         // starts the next full run right away instead of waiting for the usual wake gap.
         // FIXED-TIME RUNS: it waits for the next slot instead (an urgent item already woke Claude when it arrived).
-        const waiting = await db.prepare("SELECT COUNT(*) AS n FROM items WHERE status = 'new'").first();
+        // CATCH-UP: in fixed mode, work that has already waited WAKE_FIXED_CATCHUP_MINUTES (default one slot)
+        // starts the next run at once, so a busy hour can't push every draft further behind.
+        const waiting = await db.prepare("SELECT COUNT(*) AS n, MIN(created_at) AS oldest FROM items WHERE status = 'new'").first();
         if (waiting && Number(waiting.n) > 0 && !/ESCALATE:/.test(body)) {
           const fixed = fixedEvery(env);
-          await env.SEEN.put("wake:pending", JSON.stringify({ reason: `${waiting.n} item(s) waiting after the last run`, gapMin: fixed || 0, light: false }));
+          const lagMs = waiting.oldest ? now - Number(waiting.oldest) : 0;
+          const catchup = !!(fixed && fixedCatchupMs(env) && lagMs >= fixedCatchupMs(env));
+          await env.SEEN.put("wake:pending", JSON.stringify({ reason: `${waiting.n} item(s) waiting after the last run${catchup ? `, oldest ${Math.round(lagMs / 60000)} min (catch-up)` : ""}`, gapMin: catchup ? 0 : fixed || 0, light: false, catchup }));
           await flushPendingWake(env).catch((e) => console.log("wake: next run not started yet", String(e)));
         }
       }

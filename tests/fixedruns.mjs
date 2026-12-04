@@ -41,13 +41,30 @@ done();
 const call = async (method, params, id = 1) => { const res = await W.fetch(new Request("https://x/mcp/s3cret", { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id, method, params }) }), env, {}); return res.status === 202 ? null : await res.json(); };
 await call("initialize", { protocolVersion: "2025-06-18" });
 await call("tools/call", { name: "get_work", arguments: {} });
-sq.prepare("UPDATE items SET status = 'new'").run();
+sq.prepare("UPDATE items SET status = 'new', created_at = ?").run(now - 60000); // waiting 1 minute
 kv.set("run:kind", "main"); kv.set("run:started", String(now - 30000));
 await call("tools/call", { name: "runlog_write", arguments: { run: "main", text: "Did things." } });
 now += 6 * 60000; await flush(); // past the urgent gap, still mid-slot
 assert.equal(fires, 2, "chain does not start a run mid-slot, even with an urgent item waiting");
 now = Math.floor(now / slot) * slot + slot + 10000; await flush();
 assert.ok(fires >= 3, "leftover work runs at the next slot");
+
+// CATCH-UP: work that has already waited a whole slot starts the next run at once (busy hour, 2026-12-03).
+done(); now = Math.floor(now / slot) * slot + 4 * 60000; kv.set("wake:last", String(now - 3 * 60000));
+sq.prepare("UPDATE items SET status = 'new', created_at = ?").run(now - 20 * 60000);
+kv.set("run:kind", "main"); kv.set("run:started", String(now - 30000));
+let f0 = fires;
+await call("tools/call", { name: "runlog_write", arguments: { run: "main", text: "Kept short." } });
+await new Promise((r) => setTimeout(r, 50));
+assert.equal(fires, f0 + 1, "a backlog older than a slot starts the next run at once");
+assert.match(JSON.parse(kv.get("wake:log"))[0].reason, /catch-up/);
+// ...unless WAKE_FIXED_CATCHUP_MINUTES=0.
+done(); now += 2 * 60000;
+kv.set("run:kind", "main"); kv.set("run:started", String(now - 30000));
+f0 = fires;
+await W.fetch(new Request("https://x/mcp/s3cret", { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "runlog_write", arguments: { run: "main", text: "Kept short." } } }) }), { ...env, WAKE_FIXED_CATCHUP_MINUTES: "0" }, {});
+await new Promise((r) => setTimeout(r, 50));
+assert.equal(fires, f0, "catch-up off waits for the slot");
 
 
 // A failed fire retries after WAKE_FIXED_URGENT_MINUTES, not the next minute (a failed fire can still start a run).
