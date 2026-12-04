@@ -1,0 +1,38 @@
+name: Check MCP connectivity
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verify authenticated evidence endpoint
+        env:
+          MCP_SECRET: ${{ secrets.TLR_MCP_SECRET }}
+        run: |
+          python3 - <<'PY'
+          import os, json, urllib.request
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          secret = os.environ.get("MCP_SECRET", "")
+          if not secret:
+              raise SystemExit("Missing TLR_MCP_SECRET")
+          req = urllib.request.Request(
+              "https://bc-scribe.fireexplorer29.workers.dev/listen-evidence/read",
+              data=b'{"incident_id":2147483647}',
+              headers={"Authorization": "Bearer " + secret,
+                       "Content-Type": "application/json",
+                       "User-Agent": "BC-Scribe/1.0"},
+              method="POST")
+          try:
+              with urllib.request.build_opener(NoRedirect()).open(req, timeout=15) as response:
+                  result = json.loads(response.read(65536))
+              if result != {"refs": []}:
+                  raise ValueError("Unexpected response")
+          except Exception as exc:
+              raise SystemExit("Connectivity check failed: " + type(exc).__name__)
+          print("Authenticated evidence endpoint verified. No AI requests made.")
+          PY
