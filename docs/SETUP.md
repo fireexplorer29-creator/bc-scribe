@@ -85,7 +85,7 @@ Invoke-RestMethod -Headers @{ "X-Status-Secret" = (Read-Host "STATUS_SECRET") } 
 ```
 Look for `thinline: ok` with only your channels under `channelsSeen`, the D1 counts, `SEEN_kv_binding: connected` and `connector: on`. Set `STATUS_SECRET`: without it `/status` falls back to `TLR_SECRET`, the webhook secret.
 
-**ThinLine webhook (optional; the poller catches alerts without it).** In ThinLine Radio, add a custom alert webhook to `https://<your-worker>.<account>.workers.dev/` with `TLR_SECRET` as its secret. If the webhook can carry alerts from talkgroups this instance doesn't cover (another instance on the same server), set `TALKGROUPS` on the Worker to this instance's channel labels.
+**ThinLine webhook (optional; the poller catches alerts without it).** In ThinLine Radio, add a custom alert webhook to `https://<your-worker>.<account>.workers.dev/` with `TLR_SECRET` as its secret. If the webhook can carry alerts from talkgroups this instance doesn't cover (another instance on the same server), set `TALKGROUPS` on the Worker to this instance's channel labels or whole systems ("21019/*"). Without `TALKGROUPS`, the webhook follows `POLL_TALKGROUPS`, so one list narrows both.
 
 ## 3. Review page
 The review page (`/review`) is where you read, edit and publish drafts. It must sit behind Cloudflare Access, so only you can open it. You need a domain on Cloudflare (any domain you own, added to your Cloudflare account). Cloudflare's menu names change now and then; the steps below are the current ones.

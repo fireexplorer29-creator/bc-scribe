@@ -18,7 +18,7 @@ MISSING PERSONS AND ATLs (attempt to locate / BOLO / lookout)
 - In an ATL update give only what helps the public: vehicle type, color, damage and direction of travel, or a suspect description as allowed in CONTENT RULES. Never a plate, name, date of birth or ID number. No "If you have information, call 911." line (only PUBLIC ALERTS get a call-to-action).
 
 PUBLIC ALERTS (official alerts for a person, and searches started under MISSING PERSONS)
-- Incident type: "Search for Missing Person" or the alert's own name ("Silver Alert"). Always a draft.
+- Incident type: "Search for Missing Person" or the alert's own name ("Silver Alert"). A draft, unless LOCALRULES.md sets public_alert (or missing_search) to auto and gives its CONFIRMED conditions (RULES.md AUTO-POST).
 - No name, date of birth or ID numbers.
 - The plate of the vehicle the missing person is driving or riding in MAY be included ("Kentucky plate ABC1234"), only when given clearly in full. If partial, garbled or uncertain, leave it out. This is the only post where a plate may appear.
 - Include what helps people spot them (MISSING PERSONS, DESCRIBE THEM IN FULL): age, description (race too when the radio gives it as part of the description), clothing, last-seen place and time, vehicle, and an approach-relevant condition such as autism or dementia. Keep the summary within the usual 3 sentences; the description sentence may run long, or take a 4th sentence when needed.

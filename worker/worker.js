@@ -49,7 +49,8 @@
  * Variables (type "Text")
  *   --- Alerts ---
  *   SEVERITIES          Only keep these alert severities, e.g. "critical,warning". Empty = all.
- *   TALKGROUPS          Only keep alerts on these talkgroups (label or ref). Empty = all.
+ *   TALKGROUPS          Only keep webhook alerts on these talkgroups (same forms as POLL_TALKGROUPS). Empty = use
+ *                       POLL_TALKGROUPS, so one list (e.g. whole systems "21019/*") narrows webhook and poller alike.
  *   PREFIX, MAX_CHARS, INCLUDE_TRANSCRIPT  How the alert text stored for the task is built.
  *                       Defaults "🚨", 280, true.
  *   TIMEZONE            Time zone of the times in posts and notices. Default "America/New_York".
@@ -149,7 +150,9 @@
  *   AUTO_POST_MAX_PER_HOUR (6), AUTO_POST_MAX_PER_DAY (30)  Over the cap, a due auto-post becomes a draft.
  *   AUTO_POST_MAX_AGE_MINUTES (60)  An incident first seen longer ago than this never auto-posts (stays a draft).
  *   AUTO_POST_DRAFT_ONLY_COUNTIES  Counties never auto-posted, separated by ";" ("Raleigh County, WV; Adams County, OH"),
- *                       matched against the post's first line. Default none. Every auto-post is also checked, when
+ *                       matched against the post's first line. Default none.
+ *   AUTO_POST_COUNTIES  The opposite: when set (same form), ONLY these counties may auto-post; every other county stays a
+ *                       draft. Default empty = no limit. Every auto-post is also checked, when
  *                       it is scheduled and again when it is due, for death, LOCKED-topic and phone-number wording
  *                       (autoPostHold); a match keeps it a draft for the owner.
  *   LIVE_EDIT_MAX_ADD (700), LIVE_EDIT_MAX_REMOVE (400, or 20% of the post)  How much one agent edit may
@@ -258,13 +261,12 @@ async function handleAlert(request, url, env, ctx) {
   if (severities.length && !severities.includes(String(alert.severity || "").toLowerCase())) {
     return json({ ok: true, skipped: `severity "${alert.severity}" not in SEVERITIES` });
   }
-  const talkgroups = list(env.TALKGROUPS);
-  if (talkgroups.length) {
-    const label = String(meta.talkgroupLabel || "").toLowerCase();
-    const ref = String(meta.talkgroupRef ?? "").toLowerCase();
-    if (!talkgroups.includes(label) && !talkgroups.includes(ref)) {
-      return json({ ok: true, skipped: `talkgroup "${meta.talkgroupLabel}" not in TALKGROUPS` });
-    }
+  // TALKGROUPS, or else POLL_TALKGROUPS, so one list narrows webhook and poller alike (same forms:
+  // labels, talkgroup refs, "system/talkgroup" pairs, whole systems "system/*").
+  const ownTgs = list(env.TALKGROUPS);
+  const talkgroups = ownTgs.length ? ownTgs : list(env.POLL_TALKGROUPS ?? DEFAULT_POLL_TALKGROUPS);
+  if (talkgroups.length && !tgListHas(talkgroups, { talkgroupLabel: meta.talkgroupLabel, talkgroupName: meta.talkgroupName, talkgroupRef: meta.talkgroupRef, systemRef: meta.systemRef })) {
+    return json({ ok: true, skipped: `talkgroup "${meta.talkgroupLabel || meta.talkgroupRef}" not in ${ownTgs.length ? "TALKGROUPS" : "POLL_TALKGROUPS"}` });
   }
 
   const callId = meta.callId;
@@ -2873,7 +2875,7 @@ async function updateLivePost(env, cur, by, newText, note) {
 // --- Auto-post content gate ---------------------------------------------------
 // SAFETY (not left to the prompt): a scheduled auto-post is checked when it is created and again when it
 // is due. Wording about a death, a LOCKED topic or a phone number, or a county in
-// AUTO_POST_DRAFT_ONLY_COUNTIES, keeps it a private draft for the owner. Returns the reason, or null.
+// AUTO_POST_DRAFT_ONLY_COUNTIES (or one missing from AUTO_POST_COUNTIES), keeps it a private draft for the owner. Returns the reason, or null.
 const AUTO_HOLD_DEATH = /\b(deceased|fatal(ity|ities)?|died|dies|killed|DOA|dead on arrival|coroner|medical examiner|cardiac arrest|CPR|pulseless|code 900|black tag)\b/i;
 const AUTO_HOLD_LOCKED = /\b(suicid\w*|self[- ]harm|overdos\w*|sexual(ly)? (assault|abuse|offen\w+)|rape[ds]?|molest\w*|child abuse|juvenile)\b/i;
 // A person struck by a train is always a draft (most are fatal or LOCKED; RULES.md Train collisions).
@@ -2889,6 +2891,8 @@ function autoPostHold(env, text) {
   for (const c of String(env.AUTO_POST_DRAFT_ONLY_COUNTIES || "").split(";").map((x) => x.trim().toLowerCase()).filter(Boolean)) {
     if (header.includes(c)) return "draft-only county";
   }
+  const allowed = String(env.AUTO_POST_COUNTIES || "").split(";").map((x) => x.trim().toLowerCase()).filter(Boolean);
+  if (allowed.length && !allowed.some((c) => header.includes(c))) return "county not in AUTO_POST_COUNTIES";
   return null;
 }
 
@@ -3146,7 +3150,8 @@ async function insightsBad(env) {
 async function readInsights(env, fbId, bad) {
   const want = INSIGHT_METRICS.filter((m) => !bad[m]);
   const out = {};
-  const take = (d) => { for (const x of d.data || []) { const v = (x.values || []).slice(-1)[0]; if (v) out[x.name] = v.value; } };
+  // The first raw answer is kept (not enumerable) so an empty answer can be shown instead of silently blank numbers.
+  const take = (d) => { if (!out.__raw) Object.defineProperty(out, "__raw", { value: JSON.stringify(d).slice(0, 300) }); for (const x of d.data || []) { const v = (x.values || []).slice(-1)[0]; if (v) out[x.name] = v.value; } };
   if (!want.length) return out;
   const isBad = (e) => /metric/i.test(String(e.message || e)) && /#100|invalid|valid/i.test(String(e.message || e));
   try { take(await fbCall(env, `${fbId}/insights`, { metric: want.join(","), period: "lifetime" }, "GET")); return out; }
@@ -3169,6 +3174,7 @@ async function statsFetchPost(env, db, row, bad) {
     const post = await fbCall(env, row.fb_id, { fields: "message,shares,comments.limit(0).summary(true),reactions.limit(0).summary(true),attachments{media,media_type,type}" }, "GET");
     let ins = {}, insErr = null;
     try { ins = await readInsights(env, row.fb_id, bad); } catch (e) { insErr = String(e.message || e).slice(0, 200); }
+    if (!insErr && ins.post_media_view == null && ins.post_total_media_view_unique == null) insErr = `insights gave no views/reach: ${ins.__raw || "nothing asked (all metrics skipped)"}`.slice(0, 300);
     const byType = ins.post_clicks_by_type && typeof ins.post_clicks_by_type === "object" ? ins.post_clicks_by_type : {};
     const linkClicks = byType["link clicks"] != null ? Number(byType["link clicks"]) : null;
     const clicks = ins.post_clicks != null ? Number(ins.post_clicks) : Object.keys(byType).length ? Object.values(byType).reduce((s, x) => s + Number(x || 0), 0) : null;
