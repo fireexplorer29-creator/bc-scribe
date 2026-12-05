@@ -3926,13 +3926,16 @@ function wxCountiesValue(env) {
 // county lists and Pages, and the bot rules and categories set on the Settings tab. No secrets.
 function ownerSettings(env) {
   const val = (k) => { const v = env[k]; return v == null || String(v).trim() === "" ? null : String(v).trim(); };
+  // AUTO_POST is always the Worker's real switch (off means nothing auto-posts, whatever the file says). The rest are
+  // listed only when the owner set them, so an unset Worker value never replaces a stricter line in LOCALRULES.md.
   const out = {
     note: "Set on the review page's Settings tab. These win over the same SETTINGS, CATEGORIES and county lines in LOCALRULES.md (never over CORE.md or LOCKED rules). Anything not listed here follows LOCALRULES.md.",
     AUTO_POST: String(val("AUTO_POST") || "off").toLowerCase(),
-    AUTO_POST_DELAY_MINUTES: Number(val("AUTO_POST_DELAY_MINUTES") || 5),
-    AUTO_POST_COUNTIES: val("AUTO_POST_COUNTIES") || "all",
-    DRAFT_ONLY_COUNTIES: val("AUTO_POST_DRAFT_ONLY_COUNTIES") || (val("AUTO_POST_COUNTIES") ? "every county not in AUTO_POST_COUNTIES" : "none"),
   };
+  if (val("AUTO_POST_DELAY_MINUTES")) out.AUTO_POST_DELAY_MINUTES = Number(val("AUTO_POST_DELAY_MINUTES"));
+  if (val("AUTO_POST_COUNTIES")) out.AUTO_POST_COUNTIES = val("AUTO_POST_COUNTIES");
+  if (val("AUTO_POST_DRAFT_ONLY_COUNTIES")) out.DRAFT_ONLY_COUNTIES = val("AUTO_POST_DRAFT_ONLY_COUNTIES");
+  else if (val("AUTO_POST_COUNTIES")) out.DRAFT_ONLY_COUNTIES = "every county not in AUTO_POST_COUNTIES";
   if (val("COVERAGE_COUNTIES")) out.COVERAGE_COUNTIES = val("COVERAGE_COUNTIES");
   if (multiPage(env)) out.FACEBOOK_PAGES = fbPages(env).map((p) => ({ page: p.title, counties: p.counties.length ? p.counties.map((c) => countyByLabel(c)?.label || c).join("; ") : "every county no other Page lists" }));
   const cats = {};
