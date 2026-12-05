@@ -217,14 +217,15 @@ function sxField(it) {
   const key = it.key, d = state.sx.d, ro = !d.can_write || it.locked;
   const v = sxVal(key);
   const id = "sx_" + key;
-  const badge = `<span class="chip">${it.locked ? "Locked in Cloudflare" : SRC[it.source] || it.source}${it.updated ? " · " + esc(it.updated) : ""}</span>`;
+  const badge = `<span class="chip">${it.locked ? "Locked in Cloudflare" : it.rules && it.source === "default" ? "From LOCALRULES.md" : SRC[it.source] || it.source}${it.updated ? " · " + esc(it.updated) : ""}</span>`;
   let input;
   if (it.type === "secret") {
     const changed = key in state.sx.changes;
     input = `<input id="${id}" type="password" autocomplete="new-password" ${ro || !d.encryption ? "disabled" : ""} placeholder="${changed && state.sx.changes[key] ? "New value entered · not saved yet" : it.set ? "Saved · type a new value to replace it" : "Not set"}" value="" data-secret="1">`;
   } else if (it.type === "enum") {
     const opts = (it.options || []).slice(); const cur = v ?? it.def ?? "";
-    input = `<select id="${id}" ${ro ? "disabled" : ""}>${opts.map((o) => `<option ${o === cur ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
+    if (it.rules) opts.unshift("");
+    input = `<select id="${id}" ${ro ? "disabled" : ""}>${opts.map((o) => `<option value="${esc(o)}" ${o === cur ? "selected" : ""}>${o === "" ? "(as in LOCALRULES.md)" : esc(o)}</option>`).join("")}</select>`;
   } else if (it.type === "counties" || it.type === "wxcounties") {
     const items = String(v || "").split(";").map((x) => x.trim()).filter(Boolean);
     const shown = it.type === "wxcounties" ? items.map((x) => x.split("=")[1] || x) : items;
@@ -232,9 +233,9 @@ function sxField(it) {
       ${ro ? "" : `<button class="btn" type="button" onclick="pickCounties('${key}')">Choose counties (${shown.length})</button>`}</div>`;
   } else {
     const t = it.type === "int" ? "number" : it.type === "email" ? "email" : it.type === "url" ? "url" : "text";
-    input = `<input id="${id}" type="${t}" ${ro ? "disabled" : ""} value="${esc(v ?? "")}" placeholder="${esc(it.def != null ? "Default: " + it.def : "")}"${it.min != null ? ` min="${it.min}"` : ""}${it.max != null ? ` max="${it.max}"` : ""}>`;
+    input = `<input id="${id}" type="${t}" ${ro ? "disabled" : ""} value="${esc(v ?? "")}" placeholder="${esc(it.def != null ? "Default: " + it.def : it.rules ? "As in LOCALRULES.md" : "")}"${it.min != null ? ` min="${it.min}"` : ""}${it.max != null ? ` max="${it.max}"` : ""}>`;
   }
-  const clear = !ro && it.source === "panel" ? `<button class="rbtn" type="button" onclick="sxSet('${key}', null);sxRedraw()">${(it.type === "secret" ? it.cloudflare_set : it.cloudflare != null) ? "Use Cloudflare's value" : it.type === "secret" ? "Remove" : "Use the default"}</button>` : "";
+  const clear = !ro && it.source === "panel" ? `<button class="rbtn" type="button" onclick="sxSet('${key}', null);sxRedraw()">${(it.type === "secret" ? it.cloudflare_set : it.cloudflare != null) ? "Use Cloudflare's value" : it.type === "secret" ? "Remove" : it.rules ? "Use LOCALRULES.md" : "Use the default"}</button>` : "";
   return `<div class="box sxrow" style="gap:6px"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><b>${esc(it.label || key)}</b><span>${badge}</span></div>
     ${it.help ? `<div class="small">${esc(it.help)}</div>` : ""}${it.unreadable ? `<div class="small" style="color:var(--red)">⚠️ Saved, but it can't be decrypted (SETTINGS_KEY changed). Enter it again.${it.cloudflare_set ? " Until then Cloudflare's value is used." : ""}</div>` : ""}${input}${clear}${key in state.sx.changes ? `<div class="small" style="color:var(--crash)">Not saved yet${state.sx.changes[key] == null ? " · will be cleared" : ""}</div>` : ""}</div>`;
 }
@@ -248,13 +249,17 @@ function drawSettings() {
   if (d.rotating) top.push(`<div class="box small">Key change in progress: ${d.rotating} secret(s) are being re-encrypted with the new SETTINGS_KEY (a few each minute). The setup page tells you when to delete SETTINGS_KEY_OLD.</div>`);
   if (d.can_write && d.importable && d.importable.length) top.push(`<div class="box small">${d.importable.length} setting(s) still come from Cloudflare. Copy them here to manage everything on this page; secrets are encrypted inside the Worker and never shown.
     <button class="btn" type="button" onclick="importSx()">Copy Cloudflare's values here (${d.importable.length})</button></div>`);
+  for (const [i, c] of (d.checks || []).entries()) top.push(`<div class="box small" style="color:var(--crash)">⚠️ ${esc(c.text)}${c.fix && d.can_write ? ` <button class="btn" type="button" onclick="sxFix(${i})">${esc(c.fix_label || "Fix")}</button>` : ""}</div>`);
   if (!d.encryption) top.push(`<div class="box small" style="color:var(--crash)">Secrets (tokens, webhooks) can't be saved here until the Worker has a SETTINGS_KEY secret of 32+ random characters. Everything else works now.</div>`);
   const groups = d.groups.map((g) => {
     const all = d.items.filter((x) => x.group === g);
     const adv = all.filter((x) => x.advanced), basic = all.filter((x) => !x.advanced);
     const open = state.sx.adv[g];
+    const intro = g === "Bot rules" ? `<div class="box small">How the bot judges incidents. A setting left "as in LOCALRULES.md" follows the rules file; one set here wins over it from the bot's next run.
+      ${d.can_write ? `<button class="rbtn" type="button" onclick="rulesPaste()">Fill from LOCALRULES.md text</button>` : ""}</div>`
+      : g === "Categories" ? `<div class="box small">What each kind of incident does. post: a private draft · auto: may auto-post when the rules allow · dry: judged as auto but kept a draft (a trial) · skip: never posted. Locked kinds (self-harm, sexual offenses, child abuse, juvenile suspects) are never posted and can't be switched on.</div>` : "";
     return `<details class="sxg" ${state.sx.open === g ? "open" : ""} ontoggle="if(this.open)state.sx.open='${g}'"><summary><h2 style="display:inline">${esc(g)}</h2></summary><div style="display:flex;flex-direction:column;gap:10px;margin-top:10px">
-      ${basic.map(sxField).join("")}
+      ${intro}${basic.map(sxField).join("")}
       ${adv.length ? (open ? adv.map(sxField).join("") + `<button class="rbtn" onclick="state.sx.adv['${g}']=false;sxRedraw()">Hide advanced</button>`
         : `<button class="rbtn" onclick="state.sx.adv['${g}']=true;state.sx.open='${g}';sxRedraw()">Show ${adv.length} advanced</button>`) : ""}
     </div></details>`;
@@ -273,10 +278,39 @@ function drawSettings() {
     el.addEventListener("change", () => {
       const key = el.id.slice(3);
       if (el.dataset.secret) { if (el.value) state.sx.changes[key] = el.value; else delete state.sx.changes[key]; sxDirty(); return; }
-      sxSet(key, el.value);
+      if (el.value === "" && sxItem(key).source !== "panel") { delete state.sx.changes[key]; sxDirty(); return; }
+      sxSet(key, el.value === "" ? null : el.value);
     });
   }
   sxDirty();
+}
+function sxFix(i) {
+  const c = state.sx.d.checks[i]; if (!c || !c.fix) return;
+  sxSet(c.fix.key, c.fix.value); sxRedraw(); toast("Changed below · review it, then Save");
+}
+// Reads "- KEY: value   (note)" and "- category: value" lines pasted from LOCALRULES.md into unsaved changes.
+function rulesPaste() {
+  const ov = document.createElement("div"); ov.className = "sxov";
+  ov.innerHTML = `<div class="sxdlg"><b>Paste the SETTINGS and CATEGORIES sections of LOCALRULES.md</b>
+    <div class="small">Only bot rules and categories are read; nothing is saved until you press Save.</div>
+    <textarea id="rpaste" rows="12" style="width:100%"></textarea>
+    <div style="display:flex;gap:8px"><button class="btn primary" type="button" id="rpok">Fill in</button><button class="btn" type="button" id="rpno">Cancel</button></div></div>`;
+  document.body.appendChild(ov);
+  $("#rpno").onclick = () => ov.remove();
+  $("#rpok").onclick = () => {
+    const items = state.sx.d.items.filter((x) => x.rules);
+    let n = 0; const bad = [];
+    for (const line of $("#rpaste").value.split("\n")) {
+      const m = /^\s*-\s*([A-Za-z_]+):\s*(.+)$/.exec(line); if (!m) continue;
+      const k = m[1].trim(), v = m[2].split(/\s{2,}|\s\(/)[0].trim();
+      const it = items.find((x) => x.key === k.toUpperCase() && !x.category) || items.find((x) => x.category === k.toLowerCase());
+      if (!it) continue;
+      if (it.options && !it.options.includes(v)) { bad.push(`${k}: ${v}`); continue; }
+      if (sxVal(it.key) !== v) { sxSet(it.key, v); n++; }
+    }
+    ov.remove(); state.sx.open = "Bot rules"; sxRedraw();
+    toast(`${n} change${n === 1 ? "" : "s"} filled in · review, then Save${bad.length ? ` · not allowed here: ${bad.join("; ")}` : ""}`, bad.length ? 10000 : 4000);
+  };
 }
 function sxBusy(b) { state.busy = b; const x = $("#sxsave"); if (x) { x.disabled = b; if (b) x.textContent = "Saving…"; } }
 async function saveSx() {

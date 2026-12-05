@@ -204,4 +204,34 @@ kv.clear();
 await cron({ ...env, WEATHER: "on" });
 assert.equal(wxZones, "OHC145,OHC053,KYC019");
 
+// Bot rules and categories: validated, handed to the bot by get_work as owner_settings (with the Worker's auto-post
+// settings, county lists and Pages); sensitive categories can't auto-post; contradictions are reported with a fix.
+for (const [chg, why] of [[{ CATEGORY_MEDICAL: "auto" }, "one of"], [{ CATEGORY_SUICIDE: "post" }, "can't be set"], [{ STORM_THRESHOLD: "five" }, "expected form"],
+  [{ SERIOUS_AUTO_POST: "always" }, "one of"]]) {
+  r = await save(chg); assert.equal(r[0], 400, JSON.stringify(chg)); assert.ok(JSON.stringify(r[1]).includes(why), JSON.stringify(r[1]));
+}
+r = await save({ CATEGORY_STRUCTURE_FIRE: "auto", CATEGORY_MEDICAL: "post", STORM_THRESHOLD: "5 / 4 / 3", ROAD_BLOCK_POST: "extended",
+  COVERAGE_COUNTIES: "Scioto County, OH; Boyd County, KY", AUTO_POST_COUNTIES: "Scioto County, OH; Pike County, KY", WX_COUNTIES: "OHC145=Scioto County, OH" });
+assert.equal(r[0], 200, JSON.stringify(r));
+const mcp = async (name) => { const res = await W.fetch(new Request("https://x/mcp/s", { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: {} } }) }), env, {});
+  return JSON.parse((await res.json()).result.content[0].text); };
+const os = (await mcp("get_work")).owner_settings;
+assert.equal(os.ROAD_BLOCK_POST, "extended");
+assert.equal(os.STORM_THRESHOLD, "5 / 4 / 3");
+assert.deepEqual(os.CATEGORIES, { structure_fire: "auto", medical: "post" });
+assert.equal(os.AUTO_POST_COUNTIES, "Scioto County, OH; Pike County, KY");
+assert.equal(os.DRAFT_ONLY_COUNTIES, "none");
+assert.ok(!("SERIOUS_AUTO_POST" in os), "a rule not set here follows LOCALRULES.md");
+assert.ok(!JSON.stringify(os).includes("cf-") && !JSON.stringify(os).includes("webhooks"), "no secrets");
+v = await view();
+assert.equal(item(v, "SERIOUS_AUTO_POST").rules, true);
+assert.equal(item(v, "SERIOUS_AUTO_POST").def, null);
+const chk = v.checks.find((c) => c.text.includes("auto-post but aren't"));
+assert.ok(chk && chk.text.includes("Pike County, KY"));
+assert.deepEqual(chk.fix, { key: "COVERAGE_COUNTIES", value: "Scioto County, OH; Boyd County, KY; Pike County, KY" });
+assert.deepEqual(v.checks.find((c) => c.text.includes("without weather")).fix, { key: "WX_COUNTIES", value: null });
+for (let i = 0; i < 5 && v.checks.some((c) => c.fix); i++) { const c = v.checks.find((x) => x.fix); assert.equal((await save({ [c.fix.key]: c.fix.value }))[0], 200); v = await view(); }
+assert.equal(v.checks.length, 0, JSON.stringify(v.checks));
+assert.ok(item(v, "COVERAGE_COUNTIES").value.includes("Pike County, KY") && item(v, "WX_COUNTIES").source === "default");
+
 console.log("settings: all checks passed");

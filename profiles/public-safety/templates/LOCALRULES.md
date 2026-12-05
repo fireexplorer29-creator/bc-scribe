@@ -31,7 +31,7 @@ PLACE NOTES
 DAILY TESTS (RULES.md FILTER, pager tests)
 - <County>: tone test around <time>. Real calls still go out at those times.
 
-SETTINGS
+SETTINGS (the review page's Settings tab can set each of these and every CATEGORIES line too: a value set there wins, and these lines are the fallback)
 - AUTO_POST: off   (off = every incident is a private draft, nothing is ever scheduled; on = AUTO-POST may schedule posts)
 - AUTO_POST_DELAY_MINUTES: 10   (an auto-post is published this many minutes after it is created, so the bot gets another run to add details or catch a cancel, and you can hold or edit it on the review page)
 - CRASH_AUTO_POST_DELAY_MINUTES: 10   (crashes set to auto wait this long instead, so cancels and wrong addresses are caught first)
@@ -42,7 +42,7 @@ SETTINGS
 - ROAD_BLOCK_POST: blocked   (blocked = trees, wires, slides or debris blocking a road are posted; extended = only when the radio says the road will stay closed for an extended time: hours, until further notice, waiting on the power company or highway crews, a detour. RULES.md FILTER, ROAD BLOCKS)
 - LZ_REASON: none   (none = a Landing Zone draft never says why the helicopter is needed; basic = the reason from related EMS/police traffic in plain words, "for a stroke patient", within RULES.md landing_zone limits)
 - DRAFT_ONLY_COUNTIES: none   (incidents in these counties are never auto-posted)
-- AUTO_POST_COUNTIES: all   (or a list: ONLY these counties may auto-post, every other county stays a draft. Must match the Worker variable AUTO_POST_COUNTIES)
+- AUTO_POST_COUNTIES: all   (or a list: ONLY these counties may auto-post, every other county stays a draft. Set it on the review page's Settings tab: the Worker enforces that list)
 - IMAGES: on   (off = no map images; on = a map image on every new incident post, drafts and auto-posts; older "drafts"/"all" also mean on)
 - STORM_MODE: on   (off = storm calls are always handled one by one)
 - STORM_ROUNDUP: region   (region = one storm roundup post for every affected county; county = a separate roundup per county)
