@@ -135,6 +135,24 @@ replaceChecked(
   1
 );
 
+// Restrict dashboard overrides to explicitly approved presentation and bot settings.
+// Apply the same lock set to the UI, writes, and effective environment.
+replaceChecked(
+  'function settingsLocked(env) { return new Set(String(env.SETTINGS_LOCK || "").split(",").map((x) => x.trim().toUpperCase()).filter(Boolean)); }',
+  `function settingsLocked(env) {
+  const allowed = new Set(["IMAGE_MAP", "IMAGE_SHAPE", "IMAGES", "STORM_MODE", "STORM_ROUNDUP", "STORM_THRESHOLD", "STORM_END_HOURS", "ROAD_BLOCK_POST"]);
+  const locked = new Set(String(env.SETTINGS_LOCK || "").split(",").map((x) => x.trim().toUpperCase()).filter(Boolean));
+  for (const def of SETTINGS) if (!allowed.has(def.key)) locked.add(def.key);
+  return locked;
+}`,
+  1
+);
+replaceChecked(
+  'function panelAllowed(env, key) { return !CLOUDFLARE_ONLY.includes(key) && !!settingDef(key) && !settingsLocked(env).has(key); }',
+  'function panelAllowed(env, key) { return SETTINGS.some((def) => def.key === key) && !CLOUDFLARE_ONLY.includes(key) && !settingsLocked(env).has(key); }',
+  1
+);
+
 writeFileSync(output, code, "utf8");
 
 console.log("BC Scribe Worker generated successfully.");
