@@ -9,6 +9,7 @@
 
 ## Storage
 - **D1** (`DB`): alerts, context batches, incidents (tracking records), posts and their versions, run logs, corrections, storm tracker, prayer counts, learned radio IDs and the radio network map (the review page's Radios tab). Tables are created on first use; old alerts and batches are cleaned after `D1_KEEP_DAYS`.
+- **Settings** (D1 `settings`, `settings_history`): values saved on the review page's ⚙️ Settings tab, laid over the Worker's variables on every request; secrets encrypted with `SETTINGS_KEY` (docs/SETTINGS.md). The built-in county list (`data/us-counties.csv`) is put into the Worker by `tools/build_worker.py`.
 - **KV** (`SEEN`): poller cursors, wake timing, notice de-duplication.
 
 ## Safety

@@ -56,6 +56,15 @@ h2{margin:6px 0 0;font-size:12px;font-weight:600;letter-spacing:.06em;text-trans
 .rbtn.danger{color:var(--red);border-color:#3a2424}
 .rbtn.rid{font-weight:700;margin:0}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#232833;border:1px solid var(--line);padding:12px 16px;border-radius:12px;max-width:90vw;z-index:20;display:none}
+details.sxg{border-top:1px solid var(--line2);padding-top:10px}
+details.sxg>summary{cursor:pointer;list-style:none;padding:4px 0}
+details.sxg>summary::before{content:"▸ ";color:var(--muted)}
+details.sxg[open]>summary::before{content:"▾ "}
+.sxov{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:30;display:flex;align-items:flex-end;justify-content:center}
+.sxdlg{background:var(--bg);border:1px solid var(--line);border-radius:16px 16px 0 0;padding:16px;width:100%;max-width:640px;max-height:88vh;display:flex;flex-direction:column;gap:10px}
+.sxlist{overflow-y:auto;flex:1;min-height:200px;border:1px solid var(--line2);border-radius:12px;padding:6px}
+.sxck{flex-direction:row;align-items:center;gap:10px;padding:8px;font-weight:400}
+.sxck input{width:20px;height:20px}
 .log{white-space:pre-wrap;font-size:13px;padding:12px;border-radius:12px;background:var(--card);border:1px solid var(--line)}
 .ver{font-size:13px;color:var(--muted);border-top:1px solid var(--line2);padding-top:8px}
 </style>
@@ -101,14 +110,14 @@ function buildHead(h) {
 const pubName = () => (state.list && state.list.publisher) || "Facebook";
 const noImages = () => !!((state.list && state.list.images === "none") || (state.post && state.post.images === "none")); // IMAGE_MAP=none: posts go out text only
 function imgSrc(image) { if (!image) return ""; const q = new URLSearchParams(image); return API + "image?" + q.toString(); }
-const TABS = [["draft", "Drafts"], ["scheduled", "Auto-posts"], ["published", "Live"], ["prayers", "🙏"], ["stats", "📊"], ["fixes", "Fixes"], ["radios", "Radios"], ["logs", "Run logs"]];
+const TABS = [["draft", "Drafts"], ["scheduled", "Auto-posts"], ["published", "Live"], ["prayers", "🙏"], ["stats", "📊"], ["fixes", "Fixes"], ["radios", "Radios"], ["logs", "Run logs"], ["settings", "⚙️ Settings"]];
 function setHeader(title, showBack, showTabs) {
   document.querySelector(".wrap").classList.toggle("wide", title === "Radios");
   $("#htitle").textContent = title; $("#back").style.display = showBack ? "flex" : "none";
   $("#tabs").style.display = showTabs ? "flex" : "none";
   $("#tabs").innerHTML = TABS.filter(([k]) => (k !== "prayers" || (state.list && state.list.prayers)) && (k !== "stats" || (state.list && state.list.stats))).map(([k, v]) => {
     const n = state.list && state.list[k] ? " · " + state.list[k].length : "";
-    return `<button class="tab ${state.tab === k ? "on" : ""}" onclick="state.tab='${k}';location.hash='';route()">${v}${["fixes", "logs", "prayers", "radios", "stats"].includes(k) ? "" : n}</button>`;
+    return `<button class="tab ${state.tab === k ? "on" : ""}" onclick="state.tab='${k}';location.hash='';route()">${v}${["fixes", "logs", "prayers", "radios", "stats", "settings"].includes(k) ? "" : n}</button>`;
   }).join("");
 }
 async function route() {
@@ -120,6 +129,7 @@ async function route() {
     if (state.tab === "stats") return await showStats();
     if (state.tab === "fixes") return await showFixes();
     if (state.tab === "radios") return await showRadios();
+    if (state.tab === "settings") return await showSettings();
     await showList();
   } catch (e) { $("#main").innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
 }
@@ -136,7 +146,7 @@ async function autoRefresh() {
     else if (state.tab === "logs") await showLogs(true);
     else if (state.tab === "prayers") await showPrayers(true);
     else if (state.tab === "stats") await showStats(true);
-    else if (state.tab !== "fixes" && state.tab !== "radios") await showList(true);
+    else if (!["fixes", "radios", "settings"].includes(state.tab)) await showList(true);
   } catch (e) {}
 }
 setInterval(autoRefresh, 20000);
@@ -181,6 +191,195 @@ function pagesChips(p) {
   return p.pages.map((x) => x.url ? `<a class="chip" href="${esc(x.url)}" target="_blank" rel="noopener">Open on ${esc(x.page)}</a>`
     : `<span class="chip" style="color:var(--red)">${esc(x.page)}: ${esc(x.error || "not posted yet")}</span>`).join("")
     + p.pages.filter((x) => x.url && x.error).map((x) => `<span class="chip" style="color:var(--red)">${esc(x.page)}: ${esc(x.error)}</span>`).join("");
+}
+
+// SETTINGS TAB (⚙️): the Worker's settings, saved in its database (secrets encrypted, never shown again).
+// Edits collect in state.sx.changes and are saved together with "Save changes".
+const SRC = { panel: "Set here", cloudflare: "From Cloudflare", default: "Default" };
+async function showSettings() {
+  setHeader("Settings", false, true);
+  const d = await api("settings");
+  state.sx = { d, changes: {}, adv: state.sx ? state.sx.adv : {} };
+  drawSettings();
+}
+function sxItem(key) {
+  const d = state.sx.d;
+  return d.items.find((x) => x.key === key) || d.pages.find((x) => x.key === key)
+    || { key, type: /_TOKEN/.test(key) ? "secret" : /_COUNTIES/.test(key) ? "counties" : /_ID/.test(key) ? "pageid" : "text", source: "default", value: null, label: key };
+}
+function sxVal(key) { const c = state.sx.changes; return key in c ? c[key] : sxItem(key).value; }
+function sxSet(key, v) { state.sx.changes[key] = v; sxDirty(); }
+function sxDirty() {
+  const n = Object.keys(state.sx.changes).length;
+  const b = $("#sxsave"); if (b) { b.disabled = !n || !state.sx.d.can_write; b.textContent = n ? `Save ${n} change${n > 1 ? "s" : ""}` : "No changes"; }
+}
+function sxField(it) {
+  const key = it.key, d = state.sx.d, ro = !d.can_write || it.locked;
+  const v = sxVal(key);
+  const id = "sx_" + key;
+  const badge = `<span class="chip">${it.locked ? "Locked in Cloudflare" : SRC[it.source] || it.source}${it.updated ? " · " + esc(it.updated) : ""}</span>`;
+  let input;
+  if (it.type === "secret") {
+    const changed = key in state.sx.changes;
+    input = `<input id="${id}" type="password" autocomplete="new-password" ${ro || !d.encryption ? "disabled" : ""} placeholder="${changed && state.sx.changes[key] ? "New value entered · not saved yet" : it.set ? "Saved · type a new value to replace it" : "Not set"}" value="" data-secret="1">`;
+  } else if (it.type === "enum") {
+    const opts = (it.options || []).slice(); const cur = v ?? it.def ?? "";
+    input = `<select id="${id}" ${ro ? "disabled" : ""}>${opts.map((o) => `<option ${o === cur ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
+  } else if (it.type === "counties" || it.type === "wxcounties") {
+    const items = String(v || "").split(";").map((x) => x.trim()).filter(Boolean);
+    const shown = it.type === "wxcounties" ? items.map((x) => x.split("=")[1] || x) : items;
+    input = `<div class="box" style="gap:6px">${shown.length ? `<div>${shown.map((x) => `<span class="chip">${esc(x)}</span>`).join("")}</div>` : `<div class="small">${it.type === "wxcounties" ? "None · your Coverage counties are used" : "None"}</div>`}
+      ${ro ? "" : `<button class="btn" type="button" onclick="pickCounties('${key}')">Choose counties (${shown.length})</button>`}</div>`;
+  } else {
+    const t = it.type === "int" ? "number" : it.type === "email" ? "email" : it.type === "url" ? "url" : "text";
+    input = `<input id="${id}" type="${t}" ${ro ? "disabled" : ""} value="${esc(v ?? "")}" placeholder="${esc(it.def != null ? "Default: " + it.def : "")}"${it.min != null ? ` min="${it.min}"` : ""}${it.max != null ? ` max="${it.max}"` : ""}>`;
+  }
+  const clear = !ro && it.source === "panel" ? `<button class="rbtn" type="button" onclick="sxSet('${key}', null);sxRedraw()">${(it.type === "secret" ? it.cloudflare_set : it.cloudflare != null) ? "Use Cloudflare's value" : it.type === "secret" ? "Remove" : "Use the default"}</button>` : "";
+  return `<div class="box sxrow" style="gap:6px"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><b>${esc(it.label || key)}</b><span>${badge}</span></div>
+    ${it.help ? `<div class="small">${esc(it.help)}</div>` : ""}${input}${clear}${key in state.sx.changes ? `<div class="small" style="color:var(--crash)">Not saved yet${state.sx.changes[key] == null ? " · will be cleared" : ""}</div>` : ""}</div>`;
+}
+function sxRedraw() { const y = window.scrollY; drawSettings(); window.scrollTo(0, y); }
+function drawSettings() {
+  const { d } = state.sx;
+  const top = [];
+  if (!d.can_write) top.push(`<div class="box small">Read only: settings can be changed when you are signed in through Cloudflare Access.</div>`);
+  if (d.panel_off) top.push(`<div class="box small" style="color:var(--red)">SETTINGS_PANEL=off in Cloudflare: values saved here are ignored.</div>`);
+  if (!d.encryption) top.push(`<div class="box small" style="color:var(--crash)">Secrets (tokens, webhooks) can't be saved here until the Worker has a SETTINGS_KEY secret of 32+ random characters. Everything else works now.</div>`);
+  const groups = d.groups.map((g) => {
+    const all = d.items.filter((x) => x.group === g);
+    const adv = all.filter((x) => x.advanced), basic = all.filter((x) => !x.advanced);
+    const open = state.sx.adv[g];
+    return `<details class="sxg" ${state.sx.open === g ? "open" : ""} ontoggle="if(this.open)state.sx.open='${g}'"><summary><h2 style="display:inline">${esc(g)}</h2></summary><div style="display:flex;flex-direction:column;gap:10px;margin-top:10px">
+      ${basic.map(sxField).join("")}
+      ${adv.length ? (open ? adv.map(sxField).join("") + `<button class="rbtn" onclick="state.sx.adv['${g}']=false;sxRedraw()">Hide advanced</button>`
+        : `<button class="rbtn" onclick="state.sx.adv['${g}']=true;state.sx.open='${g}';sxRedraw()">Show ${adv.length} advanced</button>`) : ""}
+    </div></details>`;
+  }).join("");
+  $("#main").innerHTML = top.join("") + `
+    <details class="sxg" ${state.sx.open === "Pages" ? "open" : ""} ontoggle="if(this.open)state.sx.open='Pages'"><summary><h2 style="display:inline">Facebook Pages</h2></summary><div id="sxpages" style="display:flex;flex-direction:column;gap:10px;margin-top:10px">${pagesManager()}</div></details>
+    ${groups}
+    <details class="sxg" ontoggle="if(this.open)sxHistory()"><summary><h2 style="display:inline">Change history</h2></summary><div id="sxhist" class="small" style="margin-top:10px">Loading…</div></details>
+    <details class="sxg"><summary><h2 style="display:inline">Set in Cloudflare only</h2></summary><div class="box small" style="margin-top:10px">These protect the review page, the connector and the webhook, so they are never changed from here.
+      ${d.cloudflare_only.map((x) => `<div>${x.set ? "✅" : "▫️"} ${esc(x.key)}</div>`).join("")}</div></details>
+    <div style="position:sticky;bottom:0;padding:10px 0;background:var(--bg)"><button class="btn primary" style="width:100%" id="sxsave" disabled onclick="saveSx()">No changes</button></div>`;
+  for (const el of document.querySelectorAll(".sxrow input, .sxrow select")) {
+    el.addEventListener("change", () => {
+      const key = el.id.slice(3);
+      if (el.dataset.secret) { if (el.value) state.sx.changes[key] = el.value; else delete state.sx.changes[key]; sxDirty(); return; }
+      sxSet(key, el.value);
+    });
+  }
+  sxDirty();
+}
+function sxBusy(b) { state.busy = b; const x = $("#sxsave"); if (x) { x.disabled = b; if (b) x.textContent = "Saving…"; } }
+async function saveSx() {
+  const changes = { ...state.sx.changes };
+  sxBusy(true);
+  try {
+    const r = await api("settings/save", { changes });
+    toast(`Saved${r.cleared && r.cleared.length ? ` · ${r.cleared.length} cleared` : ""}`);
+    const open = state.sx.open; await showSettings(); state.sx.open = open; sxRedraw();
+  } catch (e) { toast(e.message, 8000); }
+  sxBusy(false); sxDirty();
+}
+async function sxHistory() {
+  const h = await api("settings/history");
+  $("#sxhist").innerHTML = h.history.length ? h.history.map((x) => `<div class="log" style="margin-bottom:6px">${esc(x.at)} · ${esc(x.by || "")}\n${esc(x.key)}: ${esc(x.action)}${x.action === "set" ? ` → ${esc(String(x.new).slice(0, 200))}` : ""}${x.old != null ? `\n(was ${esc(String(x.old).slice(0, 200))})` : ""}</div>`).join("") : "No changes yet.";
+}
+
+// PAGES MANAGER: the main Page and each extra Page (FB_PAGES): name, ID, token, counties, and a live test.
+function pageKeys() { return String(sxVal("FB_PAGES") || "").split(/[,;\s]+/).map((x) => x.trim().toUpperCase().replace(/[^A-Z0-9_]/g, "")).filter((x) => x && x !== "MAIN"); }
+function pagesManager() {
+  const d = state.sx.d, ro = !d.can_write;
+  const card = (k) => {
+    const sfx = k === "main" ? "" : "_" + k;
+    const title = sxVal("FB_PAGE_TITLE" + sfx) || (k === "main" ? "Main Page" : k);
+    const f = (name, label, help) => sxField({ ...sxItem(name + sfx), label, help });
+    return `<div class="box"><div style="display:flex;justify-content:space-between;align-items:center"><b>${esc(title)}</b><span class="chip">${k === "main" ? "Main Page" : esc(k)}</span></div>
+      ${f("FB_PAGE_TITLE", "Name on the review page", "")}
+      ${f("FB_PAGE_ID", "Page ID", "From me/accounts in the Graph API Explorer, or the Page's About section.")}
+      ${f("FB_PAGE_TOKEN", "Page access token", "The Page's own token (me/accounts), not your user token. Saved encrypted; never shown again.")}
+      ${f("FB_PAGE_COUNTIES", "Counties", k === "main" ? "Empty = every post no other Page takes. Posts from counties no Page lists always go here." : "Posts from these counties go to this Page. A county on two Pages is posted on both.")}
+      <div class="row"><button class="btn" type="button" onclick="testPage('${k}')">Test connection</button>${k !== "main" && !ro ? `<button class="btn danger" type="button" onclick="removePage('${k}')">Remove</button>` : ""}</div>
+      <div class="small" id="pt_${k}"></div></div>`;
+  };
+  return ["main", ...pageKeys()].map(card).join("") + (ro ? "" : `<button class="btn" type="button" onclick="addPage()">Add a Page</button>`)
+    + `<button class="btn" type="button" onclick="previewPages()">Check where each county's posts go</button><div id="sxprev"></div>`;
+}
+function addPage() {
+  const name = prompt("Name of the new Page (as it should appear on the review page):");
+  if (!name) return;
+  let key = name.toUpperCase().replace(/[^A-Z0-9]+/g, "").slice(0, 12) || "PAGE";
+  const used = new Set(["MAIN", ...pageKeys()]);
+  for (let i = 2; used.has(key); i++) key = key.slice(0, 10) + i;
+  state.sx.changes.FB_PAGES = [...pageKeys(), key].join(", ");
+  state.sx.changes["FB_PAGE_TITLE_" + key] = name.trim().slice(0, 80);
+  state.sx.open = "Pages"; sxRedraw();
+  toast("Fill in the Page ID, token and counties, then Save.");
+}
+function removePage(k) {
+  if (!confirm("Stop posting to this Page? Its settings saved here are cleared; posts already on Facebook stay.")) return;
+  state.sx.changes.FB_PAGES = pageKeys().filter((x) => x !== k).join(", ");
+  for (const n of ["FB_PAGE_TITLE_", "FB_PAGE_ID_", "FB_PAGE_TOKEN_", "FB_PAGE_COUNTIES_"]) if (sxItem(n + k).source === "panel") state.sx.changes[n + k] = null;
+  state.sx.open = "Pages"; sxRedraw();
+}
+async function testPage(k) {
+  const el = $("#pt_" + k); el.textContent = Object.keys(state.sx.changes).length ? "Save your changes first; testing the saved settings…" : "Testing…";
+  const r = await api("settings/test-page", { page: k }).catch((e) => ({ ok: false, error: e.message }));
+  el.innerHTML = r.ok ? `✅ Facebook answered as "${esc(r.name)}"` : `<span style="color:var(--red)">❌ ${esc(r.error)}</span>`;
+}
+async function previewPages() {
+  const all = new Set();
+  for (const k of ["COVERAGE_COUNTIES", "AUTO_POST_COUNTIES", "FB_PAGE_COUNTIES", ...pageKeys().map((x) => "FB_PAGE_COUNTIES_" + x)])
+    for (const c of String(sxVal(k) || "").split(";").map((x) => x.trim()).filter(Boolean)) all.add(c);
+  if (!all.size) { $("#sxprev").innerHTML = `<div class="small">Choose your counties under Coverage first.</div>`; return; }
+  const r = await api("settings/preview?counties=" + encodeURIComponent([...all].join(";")));
+  $("#sxprev").innerHTML = `${Object.keys(state.sx.changes).length ? `<div class="small" style="color:var(--crash)">Shows the saved settings; save first to check your changes.</div>` : ""}
+    <div class="rtable"><table><tr><th>County</th><th>Posts go to</th><th>Auto-post</th></tr>${r.preview.map((x) => `<tr><td>${esc(x.county)}</td><td>${esc(x.pages.join(" + "))}</td><td>${esc(x.auto_post)}</td></tr>`).join("")}</table></div>`;
+}
+
+// COUNTY PICKER: the built-in county list by state. Writes "Name County, ST; ..." or, for weather, "STC123=Name County, ST;...".
+async function pickCounties(key) {
+  const it = sxItem(key), wx = it.type === "wxcounties";
+  const parse = (v) => String(v || "").split(";").map((x) => x.trim()).filter(Boolean).map((x) => (wx ? { code: x.split("=")[0], label: x.split("=")[1] || x } : { label: x }));
+  const sel = new Map(parse(sxVal(key)).map((x) => [x.label, x]));
+  const cov = String(sxVal("COVERAGE_COUNTIES") || "").split(";").map((x) => x.trim()).filter(Boolean);
+  const stOf = (l) => (l.match(/,\s*([A-Z]{2})$/) || [])[1];
+  let stc = stOf([...sel.keys()][0] || cov[0] || "") || state.sx.d.states[0];
+  const ov = document.createElement("div");
+  ov.className = "sxov";
+  document.body.appendChild(ov);
+  const close = () => ov.remove();
+  async function draw() {
+    const list = (await api("settings/counties?state=" + stc)).counties;
+    const q = (ov.querySelector("#cq") || {}).value || "";
+    ov.innerHTML = `<div class="sxdlg"><div style="display:flex;justify-content:space-between;align-items:center"><b>${esc(it.label || key)}</b><button class="rbtn" onclick="this.closest('.sxov').remove()">Cancel</button></div>
+      <div class="row"><select id="cs">${state.sx.d.states.map((s) => `<option ${s === stc ? "selected" : ""}>${s}</option>`).join("")}</select><input id="cq" placeholder="Filter" value="${esc(q)}"></div>
+      <div class="row">${cov.length && key !== "COVERAGE_COUNTIES" ? `<button class="rbtn" id="cuse">Use my ${cov.length} coverage counties</button>` : ""}<button class="rbtn" id="call">All in ${stc}</button><button class="rbtn" id="cnone">None in ${stc}</button></div>
+      <div class="small">${sel.size} chosen${sel.size ? ": " + esc([...sel.keys()].slice(0, 12).join("; ")) + (sel.size > 12 ? "…" : "") : ""}</div>
+      <div class="sxlist">${list.filter((c) => !q || c.name.toLowerCase().includes(q.toLowerCase())).map((c) => `<label class="sxck"><input type="checkbox" data-l="${esc(c.label)}" data-u="${esc(c.ugc)}" ${sel.has(c.label) ? "checked" : ""}> ${esc(c.name)}${wx ? ` <span class="small">${esc(c.ugc)}</span>` : ""}</label>`).join("")}</div>
+      <button class="btn primary" id="cdone">Done</button></div>`;
+    ov.querySelector("#cs").onchange = (e) => { stc = e.target.value; ov.querySelector("#cq").value = ""; draw(); };
+    ov.querySelector("#cq").oninput = () => { clearTimeout(ov._t); ov._t = setTimeout(draw, 250); };
+    for (const cb of ov.querySelectorAll(".sxck input")) cb.onchange = () => { if (cb.checked) sel.set(cb.dataset.l, { label: cb.dataset.l, code: cb.dataset.u }); else sel.delete(cb.dataset.l); };
+    const bulk = (on) => { for (const c of list) { if (on) sel.set(c.label, { label: c.label, code: c.ugc }); else sel.delete(c.label); } draw(); };
+    ov.querySelector("#call").onclick = () => bulk(true);
+    ov.querySelector("#cnone").onclick = () => bulk(false);
+    if (ov.querySelector("#cuse")) ov.querySelector("#cuse").onclick = async () => {
+      sel.clear();
+      for (const l of cov) {
+        let code = "";
+        if (wx) { const s = stOf(l); const cl = (await api("settings/counties?state=" + s)).counties; code = (cl.find((c) => c.label === l) || {}).ugc || ""; }
+        if (!wx || code) sel.set(l, { label: l, code });
+      }
+      draw();
+    };
+    ov.querySelector("#cdone").onclick = () => {
+      const v = [...sel.values()].map((x) => (wx ? `${x.code}=${x.label}` : x.label)).join(wx ? ";" : "; ");
+      sxSet(key, v); close(); sxRedraw();
+    };
+  }
+  await draw();
 }
 
 // X VERSION of a post: the header (type · place), the location/time line, then as many whole sentences

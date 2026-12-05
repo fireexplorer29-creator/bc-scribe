@@ -1,0 +1,40 @@
+# Settings panel
+
+The review page has a **⚙️ Settings** tab where you can change the Worker's settings (counties, auto-posts, Facebook Pages, weather, notices, wake timing...) without opening Cloudflare. Changes apply within about 30 seconds.
+
+## Turn it on (once)
+The tab works as soon as the Worker is deployed. To save **secrets** there (Page tokens, Discord webhooks, Pushover keys, trigger tokens), the Worker first needs an encryption key:
+
+1. Make a random key of at least 32 characters.
+   PowerShell:
+   ```powershell
+   [Convert]::ToBase64String((1..48 | ForEach-Object { Get-Random -Maximum 256 }) -as [byte[]])
+   ```
+   bash:
+   ```bash
+   openssl rand -base64 48
+   ```
+2. In Cloudflare: your Worker → **Settings → Variables and Secrets → Add** → type **Secret**, name `SETTINGS_KEY`, paste the key, **Deploy**.
+3. Open `/review/setup`. Under **Settings panel** it should say the encryption key is set.
+
+**Never change or delete `SETTINGS_KEY` afterwards.** The secrets saved in the panel can only be read with it; with a new key you would have to enter each of them again. You don't need to keep a copy: if it's lost, set a new one and re-enter the secrets.
+
+## How it works
+- **Panel values win.** A value saved in the panel is used instead of the Cloudflare variable of the same name. "Use Cloudflare's value" (or "Use the default") clears the panel value. Each setting shows where its value comes from: *Set here*, *From Cloudflare* or *Default*.
+- **Moving a setting into the panel:** save it in the panel, then (optionally) delete the Cloudflare variable. Until you delete it, the Cloudflare value is the fallback.
+- **Counties are picked, not typed.** The panel has a built-in list of every US county (Census Bureau, 2020) with its NWS weather code. Choose **Your counties** under Coverage once; the other county lists (auto-post counties, each Page's counties, weather counties) offer them first. With **Weather counties** empty, weather checks use your coverage counties.
+- **Facebook Pages:** add, test and remove Pages, choose their counties, and check where each county's posts go (and whether they may auto-post) before you save. See [PUBLISHING.md](PUBLISHING.md), "More than one Facebook Page".
+- **Change history** lists every change with who made it and the old and new value (secrets are logged only as "secret set").
+
+## Security
+- **Who can change settings:** only people signed in through Cloudflare Access. The `REVIEW_TOKEN` fallback login can view settings but not change them (unless Access isn't set up at all, as on a test instance).
+- **Secrets are encrypted** (AES-256-GCM, key derived from `SETTINGS_KEY`; each value is bound to its setting's name) and are **write-only**: the panel shows only whether one is set, never its value, and neither do the history, `/status` or the setup page.
+- **Addresses that receive a secret** (the Claude trigger address, the ThinLine address) can only be changed together with their secret, so a changed address can never be handed a secret saved for another one.
+- **Only known settings can be saved**, each checked for its type and range (numbers, https:// addresses, counties from the list, Discord webhooks only on discord.com).
+- **Some settings stay in Cloudflare only**, because they protect the panel itself or the Worker's entrances: `ACCESS_TEAM`, `ACCESS_AUD`, `REVIEW_EMAILS`, `REVIEW_TOKEN`, `REVIEW_TOKEN_FALLBACK`, `MCP_SECRET`, `TLR_SECRET`, `STATUS_SECRET`, `IMAGE_KEY`, `SETTINGS_KEY`, `SETTINGS_LOCK`, `SETTINGS_PANEL`, and the database bindings.
+- **Locks and the off switch** (Cloudflare variables):
+  - `SETTINGS_LOCK` = comma-separated names (`AUTO_POST, AUTO_POST_COUNTIES`): those settings always use their Cloudflare value and can't be changed in the panel.
+  - `SETTINGS_PANEL` = `off`: every panel value is ignored (an emergency switch; delete it to turn the panel back on).
+
+## For other AI platforms and tools
+Nothing changes for the agent: the Worker hands it the same settings, whichever place they come from.

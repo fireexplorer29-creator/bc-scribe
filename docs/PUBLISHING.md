@@ -42,7 +42,7 @@ The Worker publishes what you approve on the review page, and the scheduled auto
 One Worker can publish to several Pages of the same Meta app, choosing the Page by the county in the post's first line. Facebook only (not Publer).
 
 1. Give the Meta app access to the new Page and get a never-expiring Page token for it, the same way as the main Page.
-2. On the Worker, for a Page named, say, `SEOH`:
+2. Easiest: on the review page, **⚙️ Settings → Facebook Pages → Add a Page**, then fill in its ID, token and counties, **Save** and **Test connection** (docs/SETTINGS.md; tokens need `SETTINGS_KEY` first). Or set it on the Worker, for a Page named, say, `SEOH`:
    - Variable `FB_PAGES` = `SEOH` (several: `SEOH, NORTH`)
    - Variable `FB_PAGE_ID_SEOH` = the Page's ID
    - Secret `FB_PAGE_TOKEN_SEOH` = its Page token
