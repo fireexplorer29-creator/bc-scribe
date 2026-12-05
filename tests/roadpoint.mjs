@@ -1,4 +1,4 @@
-// tools/roadpoint.py on made-up shapes: a point N miles along a road ("about 2 miles up Ritter Hollow").
+// tools/roadpoint.py on made-up shapes, and fetch_roads.py's shapes, near-miss intersections and junctions: a point N miles along a road ("about 2 miles up Ritter Hollow").
 // Skipped when python3 is not installed.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -60,6 +60,33 @@ f.write_shapes(Path("local/roads/shapes/built-wv.txt"), "Built", "WV", lines)
   assert.equal(mk.status, 0, mk.stderr);
   r = spawnSync(py, [join(here, "..", "tools", "roadpoint.py"), "built-wv", "Sample Hollow", "2"], { cwd: dir, encoding: "utf8" }).stdout.trim();
   assert.match(r, /^POINT 37\.40000,-81\.46[34]\d\d .* from (Main Road|WV 99)\)$/, r);
+  // Junctions: Mill Road ends on Gallia Pike 15 m short of SR 522 (no shared node with SR 522 there).
+  const jn = spawnSync(py, ["-c", `
+import sys; sys.path.insert(0, sys.argv[1])
+import fetch_roads as f
+from pathlib import Path
+g = lambda pts: [{"lat": a, "lon": b} for a, b in pts]
+js = {"elements": [
+  {"type": "way", "id": 1, "tags": {"highway": "primary", "ref": "SR 522", "name": "Sample Furnace Road"}, "nodes": [1, 10, 30, 2], "geometry": g([(38.6990, -82.87), (38.69904, -82.85551), (38.69944, -82.83204), (38.6995, -82.82)])},
+  {"type": "way", "id": 2, "tags": {"highway": "secondary", "name": "Gallia Pike"}, "nodes": [3, 10, 20, 4], "geometry": g([(38.69, -82.856), (38.69904, -82.85551), (38.69918, -82.85545), (38.71, -82.855)])},
+  {"type": "way", "id": 3, "tags": {"highway": "residential", "name": "Mill Road"}, "nodes": [20, 5, 30], "geometry": g([(38.69918, -82.85545), (38.7000, -82.845), (38.69944, -82.83204)])},
+  {"type": "way", "id": 4, "tags": {"highway": "residential", "name": "Oak Street"}, "nodes": [40, 41, 42], "geometry": g([(38.60, -82.80), (38.60, -82.79), (38.60, -82.78)])},
+  {"type": "way", "id": 5, "tags": {"highway": "residential", "name": "Elm Street"}, "nodes": [43, 41, 44], "geometry": g([(38.59, -82.79), (38.60, -82.79), (38.61, -82.79)])},
+  {"type": "way", "id": 6, "tags": {"highway": "residential", "name": "Dead End Lane"}, "nodes": [50, 51], "geometry": g([(38.50, -82.70), (38.60018, -82.785)])}]}
+roads, inter = f.parse_geo(js, "OH")
+assert "Mill Road & SR 522 = 38.69904,-82.85551" in inter, inter   # the near miss
+assert "Mill Road & SR 522 = 38.69944,-82.83204" in inter, inter   # and the real crossing 2 km east
+j = [x for x in inter if x.split(" = ")[0].count(" & ") >= 2]
+assert j == ["Gallia Pike & Mill Road & Sample Furnace Road / SR 522 = 38.69911,-82.85548"], j
+assert not any("Dead End Lane" in x for x in inter), inter
+p = Path("junction-oh.txt")
+f.write(p, "Sample", "OH", {"Gallia Pike"}, {"SR 522"}, {}, set(), set(), None, None, (roads, inter))
+t = p.read_text()
+assert "## JUNCTIONS" in t and t.index("## JUNCTIONS") > t.index("## INTERSECTIONS") and t.count("Gallia Pike & Mill Road & ") == 1, t
+f.read_existing(p)
+assert sorted(f.read_existing.geo[1]) == sorted(inter)  # --manual-only keeps them
+`, join(here, "..", "tools")], { cwd: dir, encoding: "utf8" });
+  assert.equal(jn.status, 0, jn.stderr);
   console.log("roadpoint ok");
 } finally {
   rmSync(dir, { recursive: true, force: true });

@@ -1,6 +1,6 @@
 # Road files
 
-One file per county in `local/counties.txt`, built from OpenStreetMap by `tools/fetch_roads.py`: roads, route names, places, addressed places, interstate exits and mile posts, road points and intersections (with coordinates, for map images). The agent searches these during the ROAD CHECK; a road appears in a post only if it is in its county's file.
+One file per county in `local/counties.txt`, built from OpenStreetMap by `tools/fetch_roads.py`: roads, route names, places, addressed places, interstate exits and mile posts, road points, intersections and three-road junctions (with coordinates, for map images). The agent searches these during the ROAD CHECK; a road appears in a post only if it is in its county's file.
 
 ## Building and refreshing (fast way: downloaded state files)
 1. Once: `py -m pip install osmium shapely`
