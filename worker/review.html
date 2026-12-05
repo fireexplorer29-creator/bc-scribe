@@ -164,8 +164,23 @@ async function showList(quiet) {
       : p.state === "published" ? `Published ${esc(p.published)}${p.reach != null ? ` · 👁 ${p.reach}` : ""}${p.prayers != null ? ` · 🙏 ${p.prayers}/${p.comments}` : ""}` : `${p.owner_edited ? "Edited by you · " : ""}Updated ${esc(p.updated)}`;
     const thumb = p.image && !noImages() ? `<img class="thumb" loading="lazy" alt="" src="${imgSrc(p.image)}">` : `<div class="thumb"></div>`;
     const h = parseHead(p.text);
-    return `<a class="card" href="#post-${p.id}">${thumb}<div class="meta"><span class="kicker">${kick}</span><span class="title">${esc([h.label, h.place].filter(Boolean).join(" · "))}</span><span class="small">${esc(h.loc)}</span></div></a>`;
+    const pg = pagesLine(p);
+    return `<a class="card" href="#post-${p.id}">${thumb}<div class="meta"><span class="kicker">${kick}</span><span class="title">${esc([h.label, h.place].filter(Boolean).join(" · "))}</span><span class="small">${esc(h.loc)}</span>${pg ? `<span class="small">${pg}</span>` : ""}</div></a>`;
   }).join("");
+}
+
+// PAGES (only with several Facebook Pages, FB_PAGES): where a draft will go, or where a live post went.
+function pagesLine(p) {
+  if (!p.pages || !p.pages.length) return "";
+  const verb = p.state === "published" ? "On" : "Posts to";
+  return verb + " " + p.pages.map((x) => x.error ? `<span style="color:var(--red)">${esc(x.page)} ⚠</span>` : esc(x.page)).join(" + ");
+}
+function pagesChips(p) {
+  if (!p.pages || !p.pages.length) return p.fb_url ? `<a class="chip" href="${esc(p.fb_url)}" target="_blank" rel="noopener">Open on Facebook</a>` : "";
+  if (p.state !== "published") return `<span class="chip">Posts to ${p.pages.map((x) => esc(x.page) + (x.error ? " (" + esc(x.error) + ")" : "")).join(" + ")}</span>`;
+  return p.pages.map((x) => x.url ? `<a class="chip" href="${esc(x.url)}" target="_blank" rel="noopener">Open on ${esc(x.page)}</a>`
+    : `<span class="chip" style="color:var(--red)">${esc(x.page)}: ${esc(x.error || "not posted yet")}</span>`).join("")
+    + p.pages.filter((x) => x.url && x.error).map((x) => `<span class="chip" style="color:var(--red)">${esc(x.page)}: ${esc(x.error)}</span>`).join("");
 }
 
 // X VERSION of a post: the header (type · place), the location/time line, then as many whole sentences
@@ -217,7 +232,7 @@ async function showPost(id, quiet) {
     ${img}
     <div>${p.state === "scheduled" ? `<span class="chip" style="color:var(--fire)">Auto-post at ${esc(p.auto_post_at)}</span>` : ""}
       <span class="chip">${esc(p.state)}</span><span class="chip">Updated ${esc(p.updated)} by ${esc(p.last_by)}</span>
-      ${p.fb_url ? `<a class="chip" href="${esc(p.fb_url)}" target="_blank" rel="noopener">Open on Facebook</a>` : ""}
+      ${pagesChips(p)}
       ${p.error ? `<span class="chip" style="color:var(--red)">${esc(p.error)}</span>` : ""}</div>
     <a class="btn" style="display:flex;align-items:center;justify-content:center;text-decoration:none" href="#post-${p.id}/fix">${p.state === "published" ? "Fix location &amp; redraw image" : "Fix location, label &amp; image"}</a>
     <label for="txt">Post text${editable ? " · tap to edit" : ""}</label>
