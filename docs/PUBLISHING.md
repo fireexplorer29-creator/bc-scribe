@@ -19,13 +19,12 @@ The Worker publishes what you approve on the review page, and the scheduled auto
 
 ## Setting up Publer
 1. In Publer, create an API key (it needs the **posts** and **media** scopes) and find your workspace ID and the account ID of each page to post to.
-2. On the Worker:
-   - Secret: `PUBLER_KEY`.
-   - Variables:
-     - `PUBLISHER` = `publer`
-     - `PUBLER_WORKSPACE` = the workspace ID
-     - `PUBLER_ACCOUNTS` = account IDs, comma-separated
-     - `PUBLER_DAILY_LIMIT` = your plan's posts per page per day (12, 24 or 36; default 24)
+2. On the review page's ⚙️ Settings tab → **Publishing** (show advanced), or as Worker variables:
+   - **Publish through** (`PUBLISHER`) = `publer`
+   - **Publer API key** (`PUBLER_KEY`, a secret: encrypted on the Settings tab)
+   - **Publer workspace ID** (`PUBLER_WORKSPACE`)
+   - **Publer account IDs** (`PUBLER_ACCOUNTS`), comma-separated
+   - **Publer posts per day** (`PUBLER_DAILY_LIMIT`): your plan's posts per page per day (12, 24 or 36; default 24)
 3. Open `/status`: it should show `publer: ok (N account(s), daily limit …)`.
 
 ## How it behaves
@@ -37,3 +36,24 @@ The Worker publishes what you approve on the review page, and the scheduled auto
 ## Networks to leave out
 - **X (Twitter):** posts are usually longer than 280 characters, so X would reject them. Use the review page's "Post to X" box instead.
 - **Instagram:** needs an image on every post, and links aren't clickable. Leave it out unless every post has a map image.
+
+## More than one Facebook Page
+One Worker can publish to several Pages of the same Meta app, choosing the Page by the county in the post's first line. Facebook only (not Publer).
+
+1. Give the Meta app access to the new Page and get a never-expiring Page token for it, the same way as the main Page (SETUP.md step 5: select the new Page in Facebook's window, then `me/accounts` lists its token).
+2. Easiest: on the review page, **⚙️ Settings → Facebook Pages → Add a Page**, then fill in its ID, token and counties, **Save** and **Test connection** (docs/SETTINGS.md; tokens need `SETTINGS_KEY` first). Or set it on the Worker, for a Page named, say, `SEOH`:
+   - Variable `FB_PAGES` = `SEOH` (several: `SEOH, NORTH`)
+   - Variable `FB_PAGE_ID_SEOH` = the Page's ID
+   - Secret `FB_PAGE_TOKEN_SEOH` = its Page token
+   - Variable `FB_PAGE_COUNTIES_SEOH` = its counties as written in post headers, separated by `;` (`Scioto County, OH; Gallia County, OH`)
+   - Variable `FB_PAGE_TITLE_SEOH` (optional) = its name on the review page
+3. Optionally limit the main Page the same way with `FB_PAGE_COUNTIES` (and name it with `FB_PAGE_TITLE`). Left empty, the main Page takes every post no other Page takes.
+4. Open `/review/setup` or `/status`: each Page should show as connected, with its counties.
+
+How it behaves:
+- **A county on two Pages is posted in full on both** (photo and text), not as a share: Facebook's API can't create a share of another Page's post.
+- **A post no Page lists** (an out-of-area draft) goes to the main Page, as before.
+- **Live updates** edit every copy. If someone edited one copy on Facebook, the bot stops updating that copy (the review page shows it); your own edits on the review page still go to every copy.
+- **A failed copy never fails the publish.** The Worker retries it up to 3 times over the next few minutes, posts a notice to Discord, and the review page marks it.
+- **Auto-post rules** (`AUTO_POST_COUNTIES`, hourly and daily caps) count a post once, however many Pages it reaches. Add the new Page's counties to `AUTO_POST_COUNTIES` if they should auto-post.
+- **Post stats** are read for each post's first Page (the main Page when it is one of them). The prayer counter reads every Page; its all-time scan covers the main Page only.

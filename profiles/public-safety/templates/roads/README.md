@@ -1,6 +1,6 @@
 # Road files
 
-One file per county in `local/counties.txt`, built from OpenStreetMap by `tools/fetch_roads.py`: roads, route names, places, addressed places, interstate exits and mile posts, road points and intersections (with coordinates, for map images). The agent searches these during the ROAD CHECK; a road appears in a post only if it is in its county's file.
+One file per county in `local/counties.txt`, built from OpenStreetMap by `tools/fetch_roads.py`: roads, route names, places, addressed places, interstate exits and mile posts, road points, intersections and three-road junctions (with coordinates, for map images). The agent searches these during the ROAD CHECK; a road appears in a post only if it is in its county's file.
 
 ## Building and refreshing (fast way: downloaded state files)
 1. Once: `py -m pip install osmium shapely`
@@ -14,6 +14,9 @@ One file per county in `local/counties.txt`, built from OpenStreetMap by `tools/
 5. Build for real (same command without `--out`), then commit: `git add local/roads`, `git commit -m "Road files rebuilt"`, `git push`.
 
 Refresh every month or two, or when you notice OpenStreetMap has roads your files lack. A whole state takes a few minutes.
+
+## Road shapes (local/roads/shapes)
+Every build also writes `shapes/<county>-<st>.txt`: the shape of each named road, which `tools/roadpoint.py` follows to put the map point "about 2 miles up Ritter Hollow" when dispatch gives a distance instead of an address. Files built before shapes existed don't have them: `py tools\fetch_roads.py --geo-only` (or a `--pbf` build) adds them without touching the road lists. Try one: `py tools\roadpoint.py mcdowell-wv "Ritter Hollow Road" 2`. Commit them with the road files (`git add local/roads`).
 
 ## Slow way (no downloads)
 `py tools\fetch_roads.py` asks the public Overpass API county by county. It needs no extra packages but can take hours for many counties. `py tools\fetch_roads.py Boyd:KY` builds one county.

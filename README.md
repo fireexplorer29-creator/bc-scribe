@@ -29,6 +29,7 @@ Claude scheduled task ── scribe connector (MCP) ┘
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): what each part does.
 - [docs/UPDATING.md](docs/UPDATING.md): pull core updates into your instance without touching your local files.
 - [docs/PUBLISHING.md](docs/PUBLISHING.md): publish to Facebook directly, or through Publer (and its limits).
+- [docs/SETTINGS.md](docs/SETTINGS.md): change settings, counties and Facebook Pages on the review page instead of in Cloudflare.
 - [docs/RUNTIMES.md](docs/RUNTIMES.md): run the agent on Claude (the tested setup) or another AI platform.
 
 ## Repository layout
@@ -40,7 +41,8 @@ Claude scheduled task ── scribe connector (MCP) ┘
 | `local/` | **Your instance only** (not in this repo): coverage, settings, channels, departments, places, roads |
 | `worker/` | The Cloudflare Worker (`worker.js`; `review.html` is inlined by `tools/build_worker.py`) |
 | `imageworker/` | Optional map image Worker |
-| `tools/` | Road builder (`fetch_roads.py`), road sound-alike matcher (`roadmatch.py`), channel ref filler (`fetch_channels.py`), TLR database exports (`tonesets.sql`, `talkgroups.sql`), railroad symbol list importer (`import_symbols.py`), state DOT mile points for KY, WV and OH (`fetch_milepoints.py`), pre-deploy config check for GitHub auto-deploy (`check_deploy.mjs`) |
+| `data/` | Built-in data: every US county with its FIPS and weather code (Census Bureau, public domain) |
+| `tools/` | Road builder (`fetch_roads.py`), road sound-alike matcher (`roadmatch.py`), point a distance along a road (`roadpoint.py`), channel ref filler (`fetch_channels.py`), TLR database exports (`tonesets.sql`, `talkgroups.sql`), railroad symbol list importer (`import_symbols.py`), state DOT mile points for KY, WV and OH (`fetch_milepoints.py`), pre-deploy config check for GitHub auto-deploy (`check_deploy.mjs`) |
 | `tests/` | `node tests/run-all.mjs` runs the Worker tests against an in-memory D1 |
 
 ## Your responsibility
