@@ -12,10 +12,11 @@ const keys = ["IMAGE_MAP", "IMAGE_SHAPE", "IMAGES", "STORM_MODE", "STORM_ROUNDUP
   "CATEGORY_MEDICAL", "CLAUDE_FIRE_URL", "TIMEZONE", "PUBLISHER", "FUTURE_SETTING"];
 const ctx = vm.createContext({ SETTINGS: keys.map(key => ({key})), CLOUDFLARE_ONLY: ["MCP_SECRET"] });
 vm.runInContext(code.slice(start, end), ctx);
-for (const key of keys.slice(0, 8)) assert.equal(ctx.panelAllowed({}, key), true, key);
-for (const key of [...keys.slice(8), "FB_PAGE_2_TOKEN", "MCP_SECRET", "AI_BUDGET_SECRET"])
+for (const key of keys.slice(0, 9)) assert.equal(ctx.panelAllowed({}, key), true, key);
+for (const key of [...keys.slice(9), "FB_PAGE_2_TOKEN", "MCP_SECRET", "AI_BUDGET_SECRET"])
   assert.equal(ctx.panelAllowed({}, key), false, key);
 assert.equal(ctx.panelAllowed({SETTINGS_LOCK: " images "}, "IMAGES"), false);
+assert.equal(ctx.panelAllowed({SETTINGS_LOCK: "AUTO_POST"}, "AUTO_POST"), false);
 assert.ok(code.includes("if (!panelAllowed(env, r.key)) continue;"));
 assert.ok(code.includes("if (!panelAllowed(env, key)) throw new Error"));
 console.log("Worker settings policy checks passed");
