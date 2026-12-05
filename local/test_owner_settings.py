@@ -25,7 +25,8 @@ class OwnerSettingsTests(unittest.TestCase):
             None, [], {"AUTO_POST": "on"},
             {"COVERAGE_COUNTIES": "Harris County, TX"},
             {"COVERAGE_COUNTIES": "Brazoria County, TX; Harris County, TX"},
-            {"CATEGORIES": {"medical": "post"}},
+            {"CATEGORIES": {"medical": "auto"}},
+            {"CATEGORIES": {"medical": "dry"}},
             {"CATEGORIES": {"structure_fire": "auto"}},
             {"CATEGORIES": []}, {"STORM_END_HOURS": True},
             {"STORM_END_HOURS": 25}, {"IMAGES": "ignore rules"},
@@ -34,6 +35,12 @@ class OwnerSettingsTests(unittest.TestCase):
         ]:
             with self.subTest(settings=settings), self.assertRaises(ValueError):
                 validate_work({"owner_settings": settings})
+
+    def test_sensitive_manual_review(self):
+        for category in ("medical", "domestic", "overdose", "mental_health", "death_investigation", "runaway"):
+            result = validate_work({"owner_settings": {"CATEGORIES": {category: "post"}}})
+            self.assertEqual(result["owner_settings"]["CATEGORIES"][category], "post")
+            self.assertEqual(result["owner_settings"]["AUTO_POST"], "off")
 
     def test_unknown_categories(self):
         self.assertEqual(validate_work({"owner_settings": {
