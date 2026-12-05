@@ -160,6 +160,10 @@ replaceChecked(
   1
 );
 
+// Fail closed pending persistent classification.
+replaceChecked("    let scheduled = Number.isFinite(mins) && mins > 0;", "    let scheduled = false; // BC: unclassified posts require owner approval", 1);
+replaceChecked("  // Claim it so two publishes can't race (cron + button).", "  if (by !== \"owner\") throw new Error(\"BC Scribe requires owner approval until classification is verified\");\n  // Claim it so two publishes can't race (cron + button).", 1);
+
 writeFileSync(output, code, "utf8");
 
 console.log("BC Scribe Worker generated successfully.");
