@@ -12,6 +12,10 @@ Writes roads/<county>-<st>.txt (e.g. roads/cabell-wv.txt) with these sections:
   ## ROAD POINTS    lat,lon of the middle of each named road, for map images ("Okera Road = 38.3,-83.0")
   ## INTERSECTIONS  every place two named roads or routes meet, with lat,lon
                     ("KY 2 & Okera Road = 38.31,-83.05"); used for map pins and by tools/roadmatch.py
+  ## JUNCTIONS      places where three or more roads meet within about 30 m, one line each
+                    ("Gallia Pike & Mill Road & SR 522 / Superior-Lawrence Furnace Road = 38.69902,-82.85544")
+and roads/shapes/<county>-<st>.txt: the shape of every named road and route (interstates left out), one line per
+OpenStreetMap way, for tools/roadpoint.py ("about 2 miles up Ritter Hollow Road"). Written by full builds and --geo-only.
 
 Your own additions live in local/roads/manual/<county>-<st>.txt and are merged in on every rebuild,
 so they are never lost. One per line:
@@ -31,11 +35,12 @@ Run from the repository root:
   py tools\\fetch_roads.py --pbf ... --out C:\\temp\\roads-test   (write somewhere else, to compare first)
   py tools\\fetch_roads.py Cabell:WV     (just one)
   py tools\\fetch_roads.py --manual-only (re-merge manual files without downloading again)
-  py tools\\fetch_roads.py --geo-only    (keep the lists, add/refresh ROAD POINTS and INTERSECTIONS only)
+  py tools\\fetch_roads.py --geo-only    (keep the lists, add/refresh ROAD POINTS, INTERSECTIONS, JUNCTIONS and shapes)
 
 Data (c) OpenStreetMap contributors, ODbL.
 """
 import json
+import math
 import re
 import sys
 import time
@@ -71,6 +76,8 @@ ENDPOINTS = [
 ]
 
 # Not roads a dispatcher would send anyone to.
+NEAR_M = 25      # a road ending this close to another road (at a junction) meets it
+JUNCTION_M = 30  # junction nodes this close together are one junction
 SKIP_HIGHWAY = {"footway", "path", "cycleway", "steps", "bridleway", "corridor", "platform",
                 "proposed", "construction", "abandoned", "razed", "elevator", "via_ferrata"}
 
@@ -326,10 +333,14 @@ def parse_geo(js, st):
     Labels: each way's names (name, alt_name, old_name, loc_name) and route numbers (US 23, KY 2).
     A road's point is the node nearest the middle of all its nodes (so it lies on the road).
     An intersection is a node shared by ways with different labels; one pair may meet several
-    times, kept when the points are over 400 m apart (at most 4)."""
+    times, kept when the points are over 400 m apart (at most 4). A road that ends at a junction within
+    NEAR_M of another road meets that road too (Mill Road joins Gallia Pike 15 m short of SR 522: all three
+    meet there, though Mill Road and SR 522 share no node). Three or more roads meeting within JUNCTION_M
+    also get one JUNCTIONS line ("A & B & C = lat,lon"; a road's other names follow its first after " / ")."""
     node_ways = defaultdict(list)  # node -> label sets of the ways through it
     node_ll = {}
     label_pts = defaultdict(list)
+    way_ends = []  # (end node, labels of its way)
     for el in js.get("elements", []):
         if el.get("type") != "way":
             continue
@@ -347,7 +358,8 @@ def parse_geo(js, st):
         if not labels:
             continue
         geom = el.get("geometry") or []
-        for nid, g in zip(el.get("nodes", []), geom):
+        nodes = el.get("nodes", [])
+        for nid, g in zip(nodes, geom):
             if not g:
                 continue
             ll = (g["lat"], g["lon"])
@@ -355,6 +367,8 @@ def parse_geo(js, st):
             node_ways[nid].append(frozenset(labels))
             for lb in labels:
                 label_pts[lb].append(ll)
+        if len(nodes) == len(geom) and len(nodes) >= 2:
+            way_ends += [(nodes[0], frozenset(labels)), (nodes[-1], frozenset(labels))]
     road_lines = []
     for lb in sorted(label_pts, key=str.lower):
         if re.match(r"^(I|US|SR|[A-Z]{2}) \d", lb):
@@ -363,31 +377,171 @@ def parse_geo(js, st):
         mid = avg(pts)
         best = min(pts, key=lambda p: dist_m(p, mid))
         road_lines.append(f"{lb} = {best[0]:.5f},{best[1]:.5f}")
-    pairs = defaultdict(list)
-    for nid, ways in node_ways.items():
-        if len(ways) < 2:
-            continue
+    def meet(ways):
+        """Label pairs of different roads among these label sets (labels of one way never "intersect" each
+        other: KY 2 and its local name Lawton Road)."""
         found = set()
         for i in range(len(ways)):
             for j in range(i + 1, len(ways)):
-                # labels of one way never "intersect" each other (KY 2 and its local name Lawton Road)
                 for a in ways[i] - ways[j]:
                     for b in ways[j] - ways[i]:
                         if a.upper().replace(" ", "") != b.upper().replace(" ", ""):
                             found.add(tuple(sorted((a, b), key=str.lower)))
+        return found
+
+    pairs = defaultdict(list)
+    junction = {}  # node -> label sets meeting there (a node shared by different roads)
+    for nid, ways in node_ways.items():
+        if len(ways) < 2:
+            continue
+        found = meet(ways)
+        if found:
+            junction[nid] = list(ways)
         for k in found:
             pairs[k].append(node_ll[nid])
+    # Near misses: a road ending at a junction, within NEAR_M of another road's node, meets that road too.
+    cell = lambda ll: (int(ll[0] * 2000), int(ll[1] * 2000))  # about 55 m by 45 m
+    grid = defaultdict(list)
+    for nid, ll in node_ll.items():
+        grid[cell(ll)].append(nid)
+    near_pairs = defaultdict(list)
+    for nid, labels in way_ends:
+        if nid not in junction:
+            continue
+        ll = node_ll[nid]
+        cy, cx = cell(ll)
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                for other in grid.get((cy + dy, cx + dx), ()):
+                    if other == nid or dist_m(ll, node_ll[other]) > NEAR_M:
+                        continue
+                    for k in meet([labels] + [w for w in node_ways[other] if not (w & labels)]):
+                        near_pairs[k].append(node_ll[other])
+                        junction[nid] = junction[nid] + [w for w in node_ways[other] if w not in junction[nid]]
     inter_lines = []
-    for (a, b) in sorted(pairs, key=lambda k: (k[0].lower(), k[1].lower())):
+    for (a, b) in sorted(set(pairs) | set(near_pairs), key=lambda k: (k[0].lower(), k[1].lower())):
         kept = []
-        for ll in pairs[(a, b)]:
+        for ll in pairs.get((a, b), []) + near_pairs.get((a, b), []):  # shared nodes first
             if all(dist_m(ll, k) > 400 for k in kept):
                 kept.append(ll)
             if len(kept) >= 4:
                 break
         for ll in kept:
             inter_lines.append(f"{a} & {b} = {ll[0]:.5f},{ll[1]:.5f}")
-    return road_lines, inter_lines
+    # Junctions of three or more roads: cluster junction nodes within JUNCTION_M, merge label sets that
+    # share a label (ways of one road), and keep clusters with three or more roads.
+    seen, junction_lines = set(), set()
+    for nid in sorted(junction):
+        if nid in seen:
+            continue
+        cluster, stack = [], [nid]
+        seen.add(nid)
+        while stack:
+            n = stack.pop()
+            cluster.append(n)
+            cy, cx = cell(node_ll[n])
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    for o in grid.get((cy + dy, cx + dx), ()):
+                        if o in junction and o not in seen and dist_m(node_ll[n], node_ll[o]) <= JUNCTION_M:
+                            seen.add(o)
+                            stack.append(o)
+        roads = []
+        for ways in (junction[n] for n in cluster):
+            for w in ways:
+                w = set(w)
+                for r in [r for r in roads if r & w or any(x.upper().replace(" ", "") in {y.upper().replace(" ", "") for y in w} for x in r)]:
+                    w |= r
+                    roads.remove(r)
+                roads.append(w)
+        if len(roads) < 3:
+            continue
+        def name(r):  # a road's name, then its other names: "SR 522 / Superior-Lawrence Furnace Road"
+            first = sorted(r, key=lambda x: (bool(re.match(r"^(US|SR|[A-Z]{2}|County Road|Township Road) \d", x)), x.lower()))
+            return " / ".join(first)
+        names = sorted((name(r) for r in roads), key=str.lower)
+        ll = avg([node_ll[n] for n in cluster])
+        junction_lines.add(f"{' & '.join(names)} = {ll[0]:.5f},{ll[1]:.5f}")
+    return road_lines, inter_lines + sorted(junction_lines, key=str.lower)
+
+
+def _dp(pts, keep, tol):
+    """Douglas-Peucker simplification in metres; points whose index is in keep (ends, junctions) always stay."""
+    if len(pts) < 3:
+        return list(range(len(pts)))
+    out = {0, len(pts) - 1} | {i for i in keep if 0 <= i < len(pts)}
+    anchors = sorted(out)
+    stack = list(zip(anchors, anchors[1:]))
+    while stack:
+        a, b = stack.pop()
+        if b - a < 2:
+            continue
+        best, bi = -1.0, None
+        for i in range(a + 1, b):
+            d = _seg_m(pts[i], pts[a], pts[b])
+            if d > best:
+                best, bi = d, i
+        if best > tol:
+            out.add(bi)
+            stack += [(a, bi), (bi, b)]
+    return sorted(out)
+
+
+def _seg_m(p, a, b):
+    """Distance in metres from p to the segment a-b (lat,lon pairs, flat-earth: fine at county scale)."""
+    k = 111320 * math.cos(math.radians(p[0]))
+    ax, ay, bx, by, px, py = a[1] * k, a[0] * 110540, b[1] * k, b[0] * 110540, p[1] * k, p[0] * 110540
+    dx, dy = bx - ax, by - ay
+    t = 0 if dx == dy == 0 else max(0, min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)))
+    return ((ax + t * dx - px) ** 2 + (ay + t * dy - py) ** 2) ** 0.5
+
+
+def parse_shapes(js, st):
+    """One line per way of a named road or route: "Label ; Other label|lat,lon lat,lon ...".
+    Shapes are simplified to about 8 m, but a way's ends and every point it shares with another way (a junction)
+    are kept exactly, so tools/roadpoint.py can follow a road across its ways and start at a cross road.
+    Interstates are left out (their mile markers are in the road file and local/roads/mp)."""
+    ways = []
+    use = defaultdict(int)
+    for el in js.get("elements", []):
+        if el.get("type") != "way":
+            continue
+        t = el.get("tags", {})
+        if t.get("highway") in SKIP_HIGHWAY:
+            continue
+        labels = set()
+        for key in ("name", "alt_name", "old_name", "loc_name"):
+            for v in str(t.get(key, "")).split(";"):
+                v = v.strip()
+                if v and not is_junk_name(v):
+                    labels.add(v)
+        if t.get("ref"):
+            labels |= norm_ref(t["ref"], st)
+        labels = {x for x in labels if not x.startswith("I ")}
+        geom = el.get("geometry") or []
+        nodes = el.get("nodes") or []
+        if not labels or len(geom) < 2 or len(nodes) != len(geom) or any(not g for g in geom):
+            continue
+        ways.append((labels, nodes, [(g["lat"], g["lon"]) for g in geom]))
+        for n in nodes:
+            use[n] += 1
+    lines = []
+    for labels, nodes, pts in ways:
+        keep = {i for i, n in enumerate(nodes) if use[n] > 1}
+        idx = _dp(pts, keep, 8)
+        coords = " ".join(f"{pts[i][0]:.5f},{pts[i][1]:.5f}" for i in idx)
+        lines.append(" ; ".join(sorted(labels, key=str.lower)) + "|" + coords)
+    lines.sort(key=str.lower)
+    return lines
+
+
+def write_shapes(path, county, st, lines):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(f"# {county} County, {st}: road shapes for tools/roadpoint.py. Source: OpenStreetMap contributors (ODbL), built {date.today().isoformat()}.\n")
+        f.write("# One line per OpenStreetMap way: labels separated by \" ; \", then | and its points (lat,lon), simplified to about 8 m.\n")
+        for ln in lines:
+            f.write(ln + "\n")
 
 
 def exit_num(n):
@@ -455,7 +609,7 @@ def read_existing(path):
             point_text.append(line.strip())
         elif section == "ROAD POINTS":
             geo[0].append(line.strip())
-        elif section == "INTERSECTIONS":
+        elif section in ("INTERSECTIONS", "JUNCTIONS"):
             geo[1].append(line.strip())
     read_existing.geo = geo
     return roads, refs, places, pairs, pois, exits, point_text
@@ -493,7 +647,11 @@ def write(path, county, st, roads, refs, places, pairs, pois, exits=None, point_
             f.write("## ROAD POINTS (lat,lon of the middle of each named road, for map images; long numbered routes are not listed)\n")
             f.write("\n".join(geo[0]) + "\n")
             f.write("## INTERSECTIONS (where two named roads or routes meet: \"A & B = lat,lon\", names in alphabetical order; a pair can meet more than once)\n")
-            f.write("\n".join(geo[1]) + "\n")
+            f.write("\n".join(x for x in geo[1] if x.split(" = ")[0].count(" & ") < 2) + "\n")
+            junctions = [x for x in geo[1] if x.split(" = ")[0].count(" & ") >= 2]
+            if junctions:
+                f.write("## JUNCTIONS (three or more roads meeting at one spot: \"A & B & C = lat,lon\"; a road's other names after \" / \")\n")
+                f.write("\n".join(junctions) + "\n")
 
 
 def main():
@@ -546,6 +704,7 @@ def main():
         path = outdir / f"{slug}.txt"
         print(f"{county} County, {st} ...", flush=True)
         geo = None
+        shapes = None
         if manual_only or exits_only or geo_only:
             if not path.exists():
                 print("  no existing file, skipped (run a full build first)")
@@ -554,7 +713,9 @@ def main():
             geo = read_existing.geo
             if geo_only:
                 try:
-                    geo = parse_geo(fetch(county, st, fips, GEO_QUERY), st)
+                    gjs = fetch(county, st, fips, GEO_QUERY)
+                    geo = parse_geo(gjs, st)
+                    shapes = parse_shapes(gjs, st)
                 except Exception as e:
                     print(f"  FAILED: {e}")
                     failed.append(f"{county}:{st}")
@@ -586,7 +747,9 @@ def main():
                         print(f"  exits not fetched ({e}); the road list is still written")
                 time.sleep(0 if PBF is not None else 5)
                 try:
-                    geo = parse_geo(fetch(county, st, fips, GEO_QUERY), st)
+                    gjs = fetch(county, st, fips, GEO_QUERY)
+                    geo = parse_geo(gjs, st)
+                    shapes = parse_shapes(gjs, st)
                 except Exception as e:
                     print(f"  road points not fetched ({e}); the road list is still written")
             except Exception as e:
@@ -599,6 +762,8 @@ def main():
                 continue
         m = merge_manual(manual_dir / f"{slug}.txt", st, roads, refs, places, pairs, pois, exits)
         write(path, county, st, roads, refs, places, pairs, pois, exits, point_text, geo)
+        if shapes:
+            write_shapes(outdir / "shapes" / f"{slug}.txt", county, st, shapes)
         print(f"  {len(roads)} roads, {len(refs)} routes, {sum(1 for r in pairs if pairs[r])} named routes, "
               f"{len(places)} places, {len(pois)} addressed places, {sum(len(v) for v in exits.values())} interstate exits, "
               f"{len(point_text)} interstate points, "

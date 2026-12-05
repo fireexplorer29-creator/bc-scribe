@@ -80,7 +80,8 @@ const calls = [
   ["row.auto_post_at", 1],
   ["Date.now()", 1],
   ["r.checked_at", 1],
-  ["x.at", 1],
+  ["x.at", 2],
+  ["p.updated_at", 1],
   ["last", 1],
   ["x.created_at", 1]
 ];

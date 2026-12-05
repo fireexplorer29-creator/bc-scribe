@@ -47,12 +47,40 @@ answer = { found: false, area_only: true, lat: 38.5, lon: -82.6, name: "Coal Gro
 const c3 = await mcp("post_create", { text: "🚗 Vehicle Crash · X\nY", image: base });
 assert.match(c3.image, /^map NOT FOUND/); assert.match(c3.image, /ROAD POINTS/); assert.equal(img(c3.id).lat, undefined);
 
-// lat/lon given: no lookup. Old image Worker (404): post saved as before, note says the check is unavailable.
+// lat/lon given instead of q: no search, but what is at the point (its town) is looked up; with an old image
+// Worker (404) the post is saved as before and quietly gets no note.
 seen = []; answer = "old";
 const c4 = await mcp("post_create", { text: "🚗 Vehicle Crash · X\nY", image: { ...base, q: undefined, lat: "38.1", lon: "-82.1" } });
-assert.equal(seen.length, 0); assert.equal(c4.image, undefined);
+assert.equal(seen.length, 1); assert.equal(seen[0], null); assert.equal(c4.image, undefined);
+seen = [];
 const c5 = await mcp("post_create", { text: "🚗 Vehicle Crash · X\nY", image: base });
 assert.equal(seen.length, 1); assert.match(c5.image, /map check unavailable.*404: not found/); assert.equal(img(c5.id).lat, undefined);
+
+// The point's town: inside a village; a township and community outside one; a point in another county is flagged.
+const pt = { ...base, q: undefined, lat: "38.55", lon: "-82.64", mode: "mile" };
+answer = { found: true, reverse: true, lat: 38.55, lon: -82.64, community: "Coal Grove", incorporated: "Coal Grove", township: "Upper Township", county: "Lawrence County", st: "OH", in_county: true };
+let r4 = await mcp("post_create", { text: "🚗 Vehicle Crash · State Route 93, MM 7 · Lawrence County, OH · Dec 5, 2026, 1:00 AM\nY", image: pt });
+assert.match(r4.image, /inside the city or village of Coal Grove; Upper Township\. Use it when/);
+assert.match(r4.checks.join(), /place has no town/);
+answer = { ...answer, incorporated: "", community: "Kitts Hill", township: "Decatur Township" };
+r4 = await mcp("post_create", { text: "🚗 Vehicle Crash · X\nY", image: pt });
+assert.match(r4.image, /community on the map: Kitts Hill; Decatur Township \(not inside a city or village\)/);
+answer = { ...answer, county: "Scioto County", in_county: false };
+r4 = await mcp("post_create", { text: "🚗 Vehicle Crash · X\nY", image: pt });
+assert.match(r4.image, /WARNING: the point is in Scioto County/);
+answer = { found: true, reverse: true, community: "", incorporated: "", township: "" };
+r4 = await mcp("post_create", { text: "🚗 Vehicle Crash · X\nY", image: pt });
+assert.equal(r4.image, undefined, "nothing at the point: no note");
+
+// Header checks: format slips come back as advice; a correct header gets none.
+answer = { found: false, checked: true };
+const hc = async (h) => (await mcp("post_create", { text: h + "\nY" })).checks || [];
+assert.equal((await hc("🚗 Vehicle Crash · 1200 block of Winchester Avenue · Ashland, Boyd County, KY · Nov 23, 2026, 6:15 PM")).length, 0);
+assert.equal((await hc("🚗 Vehicle Crash · St. Marys Medical Center, 2900 1st Avenue · Huntington, Cabell County, WV · Dec 3, 2026, 6:25 AM")).length, 0);
+const bad = (await hc("🚗 Vehicle Crash · 8500 block State Route 122 & Miller Fork Rd · Floyd County, KY · Dec 4, 2026, 8:36 PM")).join(" | ");
+for (const w of ["no town", '"State Route" is Ohio']) assert.ok(bad.includes(w), w + " in " + bad);
+assert.match((await hc("🚗 Vehicle Crash · 160 block of Petticoat Lane · Ashland, Boyd County, KY · Dec 4, 2026, 4:37 PM")).join(), /ends in 00/);
+assert.equal((await hc("🚗 Vehicle Crash · US-60 near Walmart · Morehead, Rowan County, KY · Dec 4, 2026, 4:37 PM")).length, 0); // tidied, not flagged
 
 // post_update: a partial image keeps the saved point; a new q is looked up again.
 answer = { found: true, lat: 38.4, lon: -82.5, name: "200 Main St", source: "Mapbox", mode: "block", county: "Lawrence County, OH", checked: true };

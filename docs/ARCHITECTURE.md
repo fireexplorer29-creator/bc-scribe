@@ -9,6 +9,7 @@
 
 ## Storage
 - **D1** (`DB`): alerts, context batches, incidents (tracking records), posts and their versions, run logs, corrections, storm tracker, prayer counts, learned radio IDs and the radio network map (the review page's Radios tab). Tables are created on first use; old alerts and batches are cleaned after `D1_KEEP_DAYS`.
+- **Settings** (D1 `settings`, `settings_history`): values saved on the review page's ⚙️ Settings tab, laid over the Worker's variables on every request; secrets encrypted with `SETTINGS_KEY` (docs/SETTINGS.md). The built-in county list (`data/us-counties.csv`) is put into the Worker by `tools/build_worker.py`.
 - **KV** (`SEEN`): poller cursors, wake timing, notice de-duplication.
 
 ## Safety
@@ -21,8 +22,9 @@
 A profile is a `RULES.md` plus templates. The Worker and connector are the same for every profile; the profile decides what traffic matters and what the output looks like. `public-safety` is complete; `railroad` (train records, daily terminal digests and problem drafts, never published) is new and in testing. A railroad instance sets `CONTEXT=always` so ordinary traffic is kept without an alert (profiles/railroad/README.md lists its Worker settings).
 
 ## Tools
-- `tools/fetch_roads.py`: builds road files from OpenStreetMap (roads, route names, intersections and road points with coordinates, interstate exits, addressed places).
+- `tools/fetch_roads.py`: builds road files from OpenStreetMap (roads, route names, intersections and road points with coordinates, interstate exits, addressed places), plus `local/roads/shapes/` (each road's shape) for `roadpoint.py`.
 - `tools/fetch_milepoints.py`: KY, WV and OH. Writes `local/roads/mp/<county>-<st>.txt` from the state DOT map services (a point per route per whole mile), used for route mile marker map pins.
+- `tools/roadpoint.py`: the point a given distance along a road ("about 2 miles up Ritter Hollow"), from `local/roads/shapes/`, for the map image; standard library only.
 - `tools/roadmatch.py`: sound-alike road matching for garbled transcripts (consonant skeletons, weighted edits for radio and accent confusions, cross-road boost).
 - `tools/fetch_channels.py`: lists every system and talkgroup the API key can see (ThinLine 26.12.01+ `/systems` and `/talkgroups`; recent calls on older servers, or a database export from `tools/talkgroups.sql`) and fills the refs in `local/channels.csv`.
 - Connector tool `talkgroups` (Worker): the same lists live from ThinLine's `/systems` and `/talkgroups`, for an assistant setting up or checking `channels.csv`. Read-only; only what the API key's ThinLine user can hear.
