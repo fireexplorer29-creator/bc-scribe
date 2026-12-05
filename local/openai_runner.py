@@ -19,6 +19,7 @@ from typing import Any
 
 from openai import OpenAI
 from ai_preflight import get_work, maintenance_needed
+from owner_settings import validate_work
 from ai_mcp_client import MCPClient
 from ai_budget_client import BudgetClient
 from ai_cost import Pricing
@@ -369,7 +370,7 @@ def main() -> int:
 
     try:
         if not maintenance_needed(MCP_URL, os.environ["TLR_MCP_SECRET"],
-                                  get_work(MCP_URL, os.environ["TLR_MCP_SECRET"]),
+                                  validate_work(get_work(MCP_URL, os.environ["TLR_MCP_SECRET"])),
                                   optimize=os.getenv("AI_MAINTENANCE_OPTIMIZATION", "").strip().lower() == "true"):
             print("No eligible work; no OpenAI request made.")
             return 0
@@ -559,6 +560,8 @@ Repository instructions and local references for this run:
                     mcp_name = name[4:]
                     prepare_post(mcp_name, parsed, listen_enabled, evidence, evidence_client, known_posts)
                     result = mcp.call(mcp_name, parsed)
+                    if mcp_name == "get_work":
+                        result = validate_work(result)
                     if listen_enabled:
                         evidence.observe(mcp_name, result)
                         if mcp_name == "post_list":
