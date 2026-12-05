@@ -17,7 +17,18 @@ The tab works as soon as the Worker is deployed. To save **secrets** there (Page
 2. In Cloudflare: your Worker → **Settings → Variables and Secrets → Add** → type **Secret**, name `SETTINGS_KEY`, paste the key, **Deploy**.
 3. Open `/review/setup`. Under **Settings panel** it should say the encryption key is set.
 
-**Never change or delete `SETTINGS_KEY` afterwards.** The secrets saved in the panel can only be read with it; with a new key you would have to enter each of them again. You don't need to keep a copy: if it's lost, set a new one and re-enter the secrets.
+**Keep a copy of the key in a password manager** when you make it: Cloudflare never shows a secret again. Don't put it in the repository, a shared drive or a chat.
+
+## Changing the key
+1. In Cloudflare, add a secret `SETTINGS_KEY_OLD` with the **current** key (from your password manager).
+2. Replace `SETTINGS_KEY` with a new key (and save the new one in your password manager).
+3. The Worker reads the saved secrets with the old key and re-encrypts them with the new one, a few each minute. `/review/setup` shows the progress, then "Delete the SETTINGS_KEY_OLD secret now".
+4. Delete `SETTINGS_KEY_OLD`.
+
+## If the key is lost
+Only the **secrets** saved in the panel are affected (tokens, webhooks); every other setting is stored as plain text and keeps working. The Worker keeps running: for a secret it can't read, it uses Cloudflare's value if there is one.
+1. Set a new `SETTINGS_KEY` (and keep a copy this time).
+2. The Settings tab and `/review/setup` list the secrets that can't be read. Enter each again (a new Page token from Facebook, a new Discord webhook...) and save.
 
 ## How it works
 - **Panel values win.** A value saved in the panel is used instead of the Cloudflare variable of the same name. "Use Cloudflare's value" (or "Use the default") clears the panel value. Each setting shows where its value comes from: *Set here*, *From Cloudflare* or *Default*.
@@ -31,7 +42,7 @@ The tab works as soon as the Worker is deployed. To save **secrets** there (Page
 - **Secrets are encrypted** (AES-256-GCM, key derived from `SETTINGS_KEY`; each value is bound to its setting's name) and are **write-only**: the panel shows only whether one is set, never its value, and neither do the history, `/status` or the setup page.
 - **Addresses that receive a secret** (the Claude trigger address, the ThinLine address) can only be changed together with their secret, so a changed address can never be handed a secret saved for another one.
 - **Only known settings can be saved**, each checked for its type and range (numbers, https:// addresses, counties from the list, Discord webhooks only on discord.com).
-- **Some settings stay in Cloudflare only**, because they protect the panel itself or the Worker's entrances: `ACCESS_TEAM`, `ACCESS_AUD`, `REVIEW_EMAILS`, `REVIEW_TOKEN`, `REVIEW_TOKEN_FALLBACK`, `MCP_SECRET`, `TLR_SECRET`, `STATUS_SECRET`, `IMAGE_KEY`, `SETTINGS_KEY`, `SETTINGS_LOCK`, `SETTINGS_PANEL`, and the database bindings.
+- **Some settings stay in Cloudflare only**, because they protect the panel itself or the Worker's entrances: `ACCESS_TEAM`, `ACCESS_AUD`, `REVIEW_EMAILS`, `REVIEW_TOKEN`, `REVIEW_TOKEN_FALLBACK`, `MCP_SECRET`, `TLR_SECRET`, `STATUS_SECRET`, `IMAGE_KEY`, `SETTINGS_KEY`, `SETTINGS_KEY_OLD`, `SETTINGS_LOCK`, `SETTINGS_PANEL`, and the database bindings.
 - **Locks and the off switch** (Cloudflare variables):
   - `SETTINGS_LOCK` = comma-separated names (`AUTO_POST, AUTO_POST_COUNTIES`): those settings always use their Cloudflare value and can't be changed in the panel.
   - `SETTINGS_PANEL` = `off`: every panel value is ignored (an emergency switch; delete it to turn the panel back on).

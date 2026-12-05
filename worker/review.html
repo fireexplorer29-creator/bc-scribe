@@ -236,7 +236,7 @@ function sxField(it) {
   }
   const clear = !ro && it.source === "panel" ? `<button class="rbtn" type="button" onclick="sxSet('${key}', null);sxRedraw()">${(it.type === "secret" ? it.cloudflare_set : it.cloudflare != null) ? "Use Cloudflare's value" : it.type === "secret" ? "Remove" : "Use the default"}</button>` : "";
   return `<div class="box sxrow" style="gap:6px"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><b>${esc(it.label || key)}</b><span>${badge}</span></div>
-    ${it.help ? `<div class="small">${esc(it.help)}</div>` : ""}${input}${clear}${key in state.sx.changes ? `<div class="small" style="color:var(--crash)">Not saved yet${state.sx.changes[key] == null ? " · will be cleared" : ""}</div>` : ""}</div>`;
+    ${it.help ? `<div class="small">${esc(it.help)}</div>` : ""}${it.unreadable ? `<div class="small" style="color:var(--red)">⚠️ Saved, but it can't be decrypted (SETTINGS_KEY changed). Enter it again.${it.cloudflare_set ? " Until then Cloudflare's value is used." : ""}</div>` : ""}${input}${clear}${key in state.sx.changes ? `<div class="small" style="color:var(--crash)">Not saved yet${state.sx.changes[key] == null ? " · will be cleared" : ""}</div>` : ""}</div>`;
 }
 function sxRedraw() { const y = window.scrollY; drawSettings(); window.scrollTo(0, y); }
 function drawSettings() {
@@ -244,6 +244,8 @@ function drawSettings() {
   const top = [];
   if (!d.can_write) top.push(`<div class="box small">Read only: settings can be changed when you are signed in through Cloudflare Access.</div>`);
   if (d.panel_off) top.push(`<div class="box small" style="color:var(--red)">SETTINGS_PANEL=off in Cloudflare: values saved here are ignored.</div>`);
+  if (d.unreadable && d.unreadable.length) top.push(`<div class="box small" style="color:var(--red)">⚠️ ${d.unreadable.length} saved secret(s) can't be decrypted: ${esc(d.unreadable.join(", "))}. SETTINGS_KEY was changed or replaced. Enter them again below, or put the previous key back in Cloudflare as SETTINGS_KEY_OLD and they are moved to the new key automatically.</div>`);
+  if (d.rotating) top.push(`<div class="box small">Key change in progress: ${d.rotating} secret(s) are being re-encrypted with the new SETTINGS_KEY (a few each minute). The setup page tells you when to delete SETTINGS_KEY_OLD.</div>`);
   if (!d.encryption) top.push(`<div class="box small" style="color:var(--crash)">Secrets (tokens, webhooks) can't be saved here until the Worker has a SETTINGS_KEY secret of 32+ random characters. Everything else works now.</div>`);
   const groups = d.groups.map((g) => {
     const all = d.items.filter((x) => x.group === g);

@@ -134,6 +134,47 @@ r = await save({ PAGE_NAME: null });
 assert.equal(r[0], 200);
 assert.equal(item(await view(), "PAGE_NAME").source, "cloudflare");
 
+// A secret nothing can decrypt is reported (the swapped one above, and every secret under a wrong key).
+v = await view();
+assert.deepEqual(v.unreadable, ["PUSHOVER_TOKEN"]);
+assert.equal(item(v, "PUSHOVER_TOKEN").unreadable, true);
+assert.ok(!item(v, "FB_PAGE_TOKEN_SEOH").unreadable);
+v = await view({ ...env, SETTINGS_KEY: "z".repeat(40) });
+assert.ok(v.unreadable.includes("FB_PAGE_TOKEN_SEOH"));
+const setupHtml = async (e) => (await W.fetch(new Request("https://x/review/setup", { headers: { Cookie: "scribe_review=rt" } }), e, {})).text();
+assert.match(await setupHtml({ ...env, SETTINGS_KEY: "z".repeat(40) }), /Secrets that can&#39;t be read|Secrets that can't be read/);
+sq.prepare("DELETE FROM settings WHERE key = 'PUSHOVER_TOKEN'").run();
+
+// Key rotation: new key in SETTINGS_KEY, previous one in SETTINGS_KEY_OLD; the cron re-encrypts everything.
+const NEW = "n".repeat(44);
+const rot = { ...env, SETTINGS_KEY: NEW, SETTINGS_KEY_OLD: KEY };
+const before = sq.prepare("SELECT key, value FROM settings WHERE secret = 1 ORDER BY key").all();
+assert.ok(before.length >= 2);
+v = await view(rot);
+assert.equal(v.rotating, before.length);
+assert.deepEqual(v.unreadable, []);
+fbTokens = [];
+assert.equal((await rv("settings/test-page", { page: "SEOH" }, rot))[1].ok, true, "readable with the old key meanwhile");
+assert.deepEqual(fbTokens, ["panel-page-token"]);
+r = await save({ DISCORD_WEBHOOK_LOG: "https://discord.com/api/webhooks/3/new" }, rot); // new saves use the new key
+assert.equal(r[0], 200);
+await cron(rot);
+const after = sq.prepare("SELECT key, value FROM settings WHERE secret = 1 ORDER BY key").all();
+for (const b of before) assert.notEqual(after.find((x) => x.key === b.key).value, b.value, "re-encrypted " + b.key);
+assert.match(await setupHtml(rot), /Delete the SETTINGS_KEY_OLD secret now/);
+assert.ok((await rv("settings/history"))[1].history.some((h) => h.action === "re-encrypted with the new SETTINGS_KEY" && h.by === "worker"));
+// Old key removed: everything still reads; SETTINGS_KEY_OLD can't be set from the panel.
+const fresh = { ...env, SETTINGS_KEY: NEW };
+v = await view(fresh);
+assert.deepEqual(v.unreadable, []);
+assert.equal(v.rotating, 0);
+fbTokens = [];
+assert.equal((await rv("settings/test-page", { page: "SEOH" }, fresh))[1].ok, true);
+assert.deepEqual(fbTokens, ["panel-page-token"]);
+assert.equal((await rv("settings/test-page", { page: "SEOH" }, { ...env, SETTINGS_KEY: KEY }))[1].ok, false, "the old key alone no longer reads them");
+assert.equal((await save({ SETTINGS_KEY_OLD: "x".repeat(40) }, fresh))[0], 400);
+env = fresh;
+
 // Weather: with WX_COUNTIES empty the coverage counties are checked, as NWS county codes.
 kv.clear();
 await cron({ ...env, WEATHER: "on" });
