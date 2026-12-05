@@ -25,6 +25,8 @@ try {
 
   copyFileSync(join(root, "local/test-settings-endpoints.mjs"), join(temporary, "tests/settings.mjs"));
 
+  copyFileSync(join(root, "local/test-security-endpoints.mjs"), join(temporary, "tests/security.mjs"));
+  copyFileSync(join(root, "local/test-mapfill-endpoints.mjs"), join(temporary, "tests/mapfill.mjs"));
   mkdirSync(join(temporary, "worker"));
 
   copyFileSync(
