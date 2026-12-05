@@ -102,6 +102,13 @@ const live = (await rv("post?id=" + id5))[1];
 assert.equal(live.pages.length, 2);
 assert.ok(live.pages.every((x) => x.url));
 
+// The setup page checks each extra Page with its own token.
+const setup = async (e) => (await W.fetch(new Request("https://x/review/setup", { headers: { Cookie: "scribe_review=rt" } }), e, {})).text();
+const html = await setup(env);
+assert.ok(html.includes('Facebook answered as &quot;SEOHPAGE&quot;') || html.includes('Facebook answered as "SEOHPAGE"'), "setup row");
+assert.ok(/Facebook refused/.test(await setup({ ...env, FB_PAGE_TOKEN_SEOH: "wrong" })), "bad token row");
+console.log("setup page: ok");
+
 // One Page only: no post_pages rows, nothing changes for single-Page instances.
 const one = { ...env, FB_PAGES: "", FB_PAGE_COUNTIES: "" };
 const r1 = await W.fetch(new Request("https://x/mcp", { method: "POST", headers: { Authorization: "Bearer s" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "post_create", arguments: { text: post("Gallipolis, Gallia County, OH") } } }) }), one, {});

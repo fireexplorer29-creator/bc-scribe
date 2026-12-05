@@ -2189,11 +2189,20 @@ async function setupPage(request, url, env, headers) {
     row("info", "Last wake", ago(await kv("wake:last"))),
   ]);
 
+  // Each extra Page (FB_PAGES): settings, then one call to Facebook with its own token to prove the token works.
+  const pageRows = multiPage(env) ? await Promise.all(fbPages(env).slice(1).map(async (pg) => {
+    if (!pageReady(pg)) return row("warn", `Page: ${pg.title}`, "not connected", `Set ${pg.idVar} (variable) and ${pg.tokenVar} (secret).`);
+    if (!pg.counties.length) return row("warn", `Page: ${pg.title}`, "no counties", `Set FB_PAGE_COUNTIES_${pg.key} (";"-separated, as in the post header: "Scioto County, OH; Gallia County, OH").`);
+    try {
+      const me = await fbCall(env, pg.id, { fields: "name" }, "GET", pg);
+      return row("ok", `Page: ${pg.title}`, `Facebook answered as "${me.name || pg.id}" · ${pg.counties.length} counties`);
+    } catch (e) {
+      return row("bad", `Page: ${pg.title}`, `Facebook refused: ${String(e.message || e).slice(0, 160)}`, `Check ${pg.idVar} is the Page's ID and ${pg.tokenVar} is that Page's own token (not a user token).`);
+    }
+  })) : [];
   sec("Publishing", [
     publisherReady(env) ? row("ok", publisherName(env), "connected") : row("warn", publisherName(env), "not connected", usePubler(env) ? "Set PUBLER_KEY, PUBLER_WORKSPACE and PUBLER_ACCOUNTS." : "Set FB_PAGE_ID and FB_PAGE_TOKEN (docs/PUBLISHING.md)."),
-    ...(multiPage(env) ? fbPages(env).slice(1).map((pg) => !pageReady(pg) ? row("warn", `Page: ${pg.title}`, "not connected", `Set ${pg.idVar} (variable) and ${pg.tokenVar} (secret).`)
-      : !pg.counties.length ? row("warn", `Page: ${pg.title}`, "no counties", `Set FB_PAGE_COUNTIES_${pg.key} (";"-separated, as in the post header: "Scioto County, OH; Gallia County, OH").`)
-      : row("ok", `Page: ${pg.title}`, `${pg.counties.length} counties`)) : []),
+    ...pageRows,
     row(on(env.AUTO_POST) ? "ok" : "info", "Auto-posts (AUTO_POST)", on(env.AUTO_POST) ? `on, ${Number(env.AUTO_POST_DELAY_MINUTES || 5)} min delay` : "off: every post stays a draft"),
     env.IMAGE_KEY ? row("ok", "Map images", env.IMAGE_WORKER ? "IMAGE_KEY set, image Worker bound" : "IMAGE_KEY set") : row("warn", "Map images", "IMAGE_KEY missing", "Set IMAGE_KEY to the image Worker's key."),
     env.ACCESS_TEAM && env.ACCESS_AUD ? row("ok", "Review page sign-in", "Cloudflare Access") : row("warn", "Review page sign-in", env.REVIEW_TOKEN ? "token only" : "not protected", "Put /review behind Cloudflare Access and set ACCESS_TEAM and ACCESS_AUD."),
