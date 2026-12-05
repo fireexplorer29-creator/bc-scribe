@@ -401,6 +401,7 @@ to Brazoria County, or the runner's automatic publishing and budget safeguards.
 
 You have the authenticated TLR Scribe MCP server with every core and post tool
 enabled and no approval gates. Use tools only as the repository rules direct.
+For every post_create, provide the category using the exact LOCALRULES category identifier. Use unknown when evidence is ambiguous, mixed, or insufficient; never choose a less sensitive category to permit publication. Classification is metadata only and does not authorize publication.
 AUTO_POST is OFF. Never schedule or publish a new post. A post_update to an
 already-published Facebook post is permitted only when the rules explicitly
 require that correction/update and the exact existing post/version has been

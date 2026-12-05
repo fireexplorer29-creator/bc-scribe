@@ -61,7 +61,7 @@ def validate_work(work):
         for key, value in raw["CATEGORIES"].items():
             if key not in CATEGORIES | SENSITIVE:
                 continue
-            allowed = {"skip"} if key in SENSITIVE else {"post", "skip"}
+            allowed = {"skip", "post"}
             if not isinstance(value, str) or value not in allowed:
                 raise ValueError("Invalid or restricted category: " + key)
             cats[key] = value

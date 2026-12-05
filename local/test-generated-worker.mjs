@@ -1,5 +1,7 @@
 import {
   cpSync,
+  readFileSync,
+  writeFileSync,
   copyFileSync,
   mkdtempSync,
   mkdirSync,
@@ -22,6 +24,18 @@ try {
     join(temporary, "tests"),
     { recursive: true }
   );
+
+  copyFileSync(join(root, "local/test-settings-endpoints.mjs"), join(temporary, "tests/settings.mjs"));
+
+  // Existing upstream publishing fixtures now need an explicit normal category.
+  // Keep the original upstream tests intact; customize only their temporary copies.
+  for (const [name, category] of [["posts", "structure_fire"], ["security", "crash_injury"], ["mapfill", "crash_injury"]]) {
+    const path = join(temporary, "tests", name + ".mjs");
+    const source = readFileSync(path, "utf8");
+    const updated = source.replaceAll('mcp("post_create", {', 'mcp("post_create", { category: "' + category + '",');
+    if (source === updated) throw new Error("Missing upstream post_create fixtures: " + name);
+    writeFileSync(path, updated + (name === "mapfill" ? "\n" + readFileSync(join(root, "local/test-classification-gate.mjs"), "utf8") : ""));
+  }
 
   mkdirSync(join(temporary, "worker"));
 
