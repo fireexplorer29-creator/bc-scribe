@@ -160,20 +160,10 @@ replaceChecked(
   1
 );
 
-// Fail closed pending persistent classification.
-replaceChecked("    let scheduled = Number.isFinite(mins) && mins > 0;", "    let scheduled = false; // BC: unclassified posts require owner approval", 1);
-replaceChecked("  // Claim it so two publishes can't race (cron + button).", "  if (by !== \"owner\") throw new Error(\"BC Scribe requires owner approval until classification is verified\");\n  // Claim it so two publishes can't race (cron + button).", 1);
-
-replaceChecked("const held = autoPostHold(env, r.text) || mapHold(env, r.image);", "const held = \"BC Scribe requires owner approval until classification is verified\";", 1);
-
 // Store model-reported classification separately; it is not publishing authorization.
 replaceChecked("  await postsSchemaReady;\n  return db;", "  await postsSchemaReady;\n  await db.prepare(\"CREATE TABLE IF NOT EXISTS bc_post_classification (post_id INTEGER PRIMARY KEY, category TEXT NOT NULL, post_version INTEGER NOT NULL)\").run();\n  return db;", 1);
 replaceChecked("text: { type: \"string\" }, incident_id: { type: \"integer\" }, auto_post_minutes: { type: \"integer\" },", "text: { type: \"string\" }, incident_id: { type: \"integer\" }, auto_post_minutes: { type: \"integer\" }, category: { type: \"string\", description: \"Incident category from LOCALRULES; unknown if uncertain. Does not authorize publishing.\" },", 1);
 replaceChecked("    const note = String(a.note || \"\").trim().slice(0, 300);\n    await savePostVersion(db, r.id, 1,", "    const category = typeof a.category === \"string\" && /^(structure_fire|vehicle_fire|brush_fire|outdoor_burn|smoke_investigation|gas_leak_hazmat|wires_trees_down|transformer_arcing|crash_injury|crash_fire_ems|crash_law_only|rescue|missing_search|fight_disturbance|burglary_breakin|robbery|shooting_stabbing|weapons_complaint|pursuit|road_closure|public_alert|airport_alert|train_collision|landing_zone|medical|domestic|overdose|mental_health|death_investigation|runaway)$/.test(a.category) ? a.category : \"unknown\";\n    await db.prepare(\"INSERT INTO bc_post_classification (post_id, category, post_version) VALUES (?1, ?2, 1)\").bind(r.id, category).run();\n    const note = String(a.note || \"\").trim().slice(0, 300);\n    await savePostVersion(db, r.id, 1,", 1);
-
-// Never carry a scheduled state across a bot edit.
-replaceChecked("      row = await changePost(env, cur.id, \"bot\", a.version, fields, a.note);", "      // A changed draft requires fresh owner review; old classification is version-bound.\n      fields.state = \"draft\";\n      fields.auto_post_at = null;\n      row = await changePost(env, cur.id, \"bot\", a.version, fields, a.note);", 1);
-replaceChecked("  // Claim it so two publishes can\u0027t race (cron + button).", "  // Claim it so two publishes can\u0027t race (cron + button).", 1);
 
 writeFileSync(output, code, "utf8");
 
