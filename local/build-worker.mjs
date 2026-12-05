@@ -153,6 +153,12 @@ replaceChecked(
   1
 );
 
+replaceChecked(
+  'if (settingsLocked(env).has(key)) throw new Error(`${key} is locked by SETTINGS_LOCK in Cloudflare`);',
+  'if (!panelAllowed(env, key)) throw new Error(`${key} is locked by BC Scribe settings policy`);',
+  1
+);
+
 writeFileSync(output, code, "utf8");
 
 console.log("BC Scribe Worker generated successfully.");
