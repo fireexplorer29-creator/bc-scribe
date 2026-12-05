@@ -140,7 +140,7 @@ replaceChecked(
 replaceChecked(
   'function settingsLocked(env) { return new Set(String(env.SETTINGS_LOCK || "").split(",").map((x) => x.trim().toUpperCase()).filter(Boolean)); }',
   `function settingsLocked(env) {
-  const allowed = new Set(["IMAGE_MAP", "IMAGE_SHAPE", "IMAGES", "STORM_MODE", "STORM_ROUNDUP", "STORM_THRESHOLD", "STORM_END_HOURS", "ROAD_BLOCK_POST"]);
+  const allowed = new Set(["AUTO_POST", "IMAGE_MAP", "IMAGE_SHAPE", "IMAGES", "STORM_MODE", "STORM_ROUNDUP", "STORM_THRESHOLD", "STORM_END_HOURS", "ROAD_BLOCK_POST"]);
   const locked = new Set(String(env.SETTINGS_LOCK || "").split(",").map((x) => x.trim().toUpperCase()).filter(Boolean));
   for (const def of SETTINGS) if (!allowed.has(def.key)) locked.add(def.key);
   return locked;
