@@ -75,4 +75,13 @@ const live = `🚗 Possible Entrapment · Dry Ridge Road, Boyd County, KY\n📍 
 checkLiveEdit({}, live, live.replace("Possible Entrapment", "Crash with Injuries").replace(footer, "\n🔄 UPDATE 12:55 PM: The driver was freed." + footer));
 assert.throws(() => checkLiveEdit({}, live, "🚗 Other\n" + "x".repeat(1500) + footer));
 fs.unlinkSync("cle_w.mjs");
+// Classification is persisted but never grants permission to publish.
+for (const [category, expected] of [["structure_fire","structure_fire"],["medical","medical"],["domestic","domestic"],["overdose","overdose"],["mental_health","mental_health"],["death_investigation","death_investigation"],["runaway","runaway"],["suicide","unknown"],["invalid","unknown"],[undefined,"unknown"]]) {
+  env = {...base,AUTO_POST:"on"};
+  const post = await mcp("post_create",{text:T("Brazoria County, TX"),category,auto_post_minutes:5});
+  assert.equal(post.state,"draft");
+  const stored = sq.prepare("SELECT category, post_version FROM bc_post_classification WHERE post_id=?").get(post.id);
+  assert.equal(stored.category,expected);
+  assert.equal(stored.post_version,1);
+}
 console.log("BC security checks passed");
