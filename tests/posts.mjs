@@ -120,3 +120,17 @@ console.log("off:", (await mcp.call(null, "post_list", {}, { ...env })) && "");
   globalThis.fetch = realFetch;
   console.log("link comment: ok");
 }
+
+// Worker LOCKED check on auto-posts: juvenile suspects are held, an injured juvenile is not.
+{
+  const ap = async (body) => (await mcp("post_create", { text: "🚗 Vehicle Crash · Q\n\n" + body, auto_post_minutes: 10 }));
+  for (const ok of ["One juvenile male has a leg injury.", "A juvenile female was transported.", "Two juveniles were in the vehicle."]) {
+    const r = await ap(ok);
+    if (r.state !== "scheduled") throw new Error("injured juvenile held: " + ok + " " + JSON.stringify(r));
+  }
+  for (const bad of ["A juvenile suspect fled the scene.", "Police arrested a juvenile driver.", "The juvenile was taken into custody.", "Two juveniles ran from deputies.", "Deputies are chasing the juvenile.", "A runaway was reported."]) {
+    const r = await ap(bad);
+    if (r.state !== "draft" || !/LOCKED/.test(r.held || "")) throw new Error("juvenile suspect not held: " + bad + " " + JSON.stringify(r));
+  }
+  console.log("juvenile hold ok");
+}

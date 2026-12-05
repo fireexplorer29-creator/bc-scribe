@@ -426,6 +426,7 @@ ALSO REQUIRED:
 - Not a person struck by a train, public alert, missing person, ATL, airport alert, weapons complaint, state police-only incident, or a call type supplied by another channel (FILTER). Those stay drafts.
 - Nothing unclear (garbled location, two possible incidents, a confirmation you had to infer). When in doubt, draft.
 How:
+- NOT AUTO-POSTED, SAY WHY: every incident in a category set to "auto" (or "dry"), in a county that may auto-post, that you leave as a private draft gets a step 7 line "not auto-posted: post <id>, <reason>": the condition it lacks ("crash not stated in the page's own words", "only law traffic"), the location ("no verified road"), SERIOUS, a Pull back reason, the Worker's "held" answer, or the incident's age. Write it when you create the draft and again whenever later traffic still leaves it a draft. Never leave this line out: the owner uses it to see why a call did not post.
 - NEW incident that meets a condition: post_create with auto_post_minutes = its DELAY. Same format as a draft. The Worker publishes it when the time is up; until then it is a scheduled post (the owner can hold it).
 - CHECK THE ANSWER: post_create returns the state. "scheduled" with auto_post_at is the time to log. "draft" means auto-posting is off in the Worker: log "auto-post refused by Worker" (and in the existing-draft case below, supersede the old draft with reason "duplicate of post <new id>").
 - ALREADY PUBLISHED, now meets a condition: just update it (new label, new UPDATE entry).

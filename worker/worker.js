@@ -3126,7 +3126,8 @@ async function updateLivePost(env, cur, by, newText, note) {
 // is due. Wording about a death, a LOCKED topic or a phone number, or a county in
 // AUTO_POST_DRAFT_ONLY_COUNTIES (or one missing from AUTO_POST_COUNTIES), keeps it a private draft for the owner. Returns the reason, or null.
 const AUTO_HOLD_DEATH = /\b(deceased|fatal(ity|ities)?|died|dies|killed|DOA|dead on arrival|coroner|medical examiner|cardiac arrest|CPR|pulseless|code 900|black tag)\b/i;
-const AUTO_HOLD_LOCKED = /\b(suicid\w*|self[- ]harm|overdos\w*|sexual(ly)? (assault|abuse|offen\w+)|rape[ds]?|molest\w*|child abuse|juvenile)\b/i;
+// LOCKED covers juvenile SUSPECTS only: an injured juvenile ("one juvenile male has a leg injury") may auto-post.
+const AUTO_HOLD_LOCKED = /\b(suicid\w*|self[- ]harm|overdos\w*|sexual(ly)? (assault|abuse|offen\w+)|rape[ds]?|molest\w*|child abuse|juveniles? (?:suspects?|offenders?|delinquen\w*)|juveniles? (?:\w+ ){0,3}(?:arrested|charged|detained|cited|apprehended|in custody|taken into custody|fled|ran from|wanted)|(?:arrested|charged|detained|apprehended|cited|custody of|chasing|pursuing) (?:\w+ ){0,2}juveniles?|runaway)\b/i;
 // A person struck by a train is always a draft (most are fatal or LOCKED; RULES.md Train collisions).
 const AUTO_HOLD_TRAIN_PERSON = /\b(?:Person|Pedestrian) Struck by (?:a )?Train\b|\b(?:person|pedestrian|subject|someone|individual|trespasser|man|woman|male|female|juvenile|child) (?:was |has been |had been |reportedly )?(?:struck|hit|run over) by (?:a |the )?(?:train|locomotive)\b/i;
 const AUTO_HOLD_PHONE = /(?<![\d.])\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}(?!\d)/;
