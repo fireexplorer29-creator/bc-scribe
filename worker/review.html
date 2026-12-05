@@ -246,6 +246,8 @@ function drawSettings() {
   if (d.panel_off) top.push(`<div class="box small" style="color:var(--red)">SETTINGS_PANEL=off in Cloudflare: values saved here are ignored.</div>`);
   if (d.unreadable && d.unreadable.length) top.push(`<div class="box small" style="color:var(--red)">⚠️ ${d.unreadable.length} saved secret(s) can't be decrypted: ${esc(d.unreadable.join(", "))}. SETTINGS_KEY was changed or replaced. Enter them again below, or put the previous key back in Cloudflare as SETTINGS_KEY_OLD and they are moved to the new key automatically.</div>`);
   if (d.rotating) top.push(`<div class="box small">Key change in progress: ${d.rotating} secret(s) are being re-encrypted with the new SETTINGS_KEY (a few each minute). The setup page tells you when to delete SETTINGS_KEY_OLD.</div>`);
+  if (d.can_write && d.importable && d.importable.length) top.push(`<div class="box small">${d.importable.length} setting(s) still come from Cloudflare. Copy them here to manage everything on this page; secrets are encrypted inside the Worker and never shown.
+    <button class="btn" type="button" onclick="importSx()">Copy Cloudflare's values here (${d.importable.length})</button></div>`);
   if (!d.encryption) top.push(`<div class="box small" style="color:var(--crash)">Secrets (tokens, webhooks) can't be saved here until the Worker has a SETTINGS_KEY secret of 32+ random characters. Everything else works now.</div>`);
   const groups = d.groups.map((g) => {
     const all = d.items.filter((x) => x.group === g);
@@ -261,6 +263,9 @@ function drawSettings() {
     <details class="sxg" ${state.sx.open === "Pages" ? "open" : ""} ontoggle="if(this.open)state.sx.open='Pages'"><summary><h2 style="display:inline">Facebook Pages</h2></summary><div id="sxpages" style="display:flex;flex-direction:column;gap:10px;margin-top:10px">${pagesManager()}</div></details>
     ${groups}
     <details class="sxg" ontoggle="if(this.open)sxHistory()"><summary><h2 style="display:inline">Change history</h2></summary><div id="sxhist" class="small" style="margin-top:10px">Loading…</div></details>
+    <details class="sxg"><summary><h2 style="display:inline">Safe to delete from Cloudflare (${(d.redundant || []).length})</h2></summary><div class="box small" style="margin-top:10px">${(d.redundant || []).length
+      ? `These are set here too, and the value here is the one used, so you can delete them in Cloudflare (Worker → Settings → Variables and Secrets). Keep a variable there only if you want it as a fallback for SETTINGS_PANEL=off.${d.redundant.map((k) => `<div>• ${esc(k)}</div>`).join("")}`
+      : "Nothing yet: copy Cloudflare's values here first."}</div></details>
     <details class="sxg"><summary><h2 style="display:inline">Set in Cloudflare only</h2></summary><div class="box small" style="margin-top:10px">These protect the review page, the connector and the webhook, so they are never changed from here.
       ${d.cloudflare_only.map((x) => `<div>${x.set ? "✅" : "▫️"} ${esc(x.key)}</div>`).join("")}</div></details>
     <div style="position:sticky;bottom:0;padding:10px 0;background:var(--bg)"><button class="btn primary" style="width:100%" id="sxsave" disabled onclick="saveSx()">No changes</button></div>`;
@@ -281,6 +286,17 @@ async function saveSx() {
     const r = await api("settings/save", { changes });
     toast(`Saved${r.cleared && r.cleared.length ? ` · ${r.cleared.length} cleared` : ""}`);
     const open = state.sx.open; await showSettings(); state.sx.open = open; sxRedraw();
+  } catch (e) { toast(e.message, 8000); }
+  sxBusy(false); sxDirty();
+}
+async function importSx() {
+  if (Object.keys(state.sx.changes).length) { toast("Save or discard your changes first."); return; }
+  if (!confirm(`Copy ${state.sx.d.importable.length} Cloudflare value(s) into this page? Nothing changes in how the Worker runs: the same values are used.`)) return;
+  sxBusy(true);
+  try {
+    const r = await api("settings/import", {});
+    toast(`Copied ${r.copied.length}${r.skipped.length ? ` · ${r.skipped.length} skipped: ` + r.skipped.map((x) => x.key + " (" + x.why + ")").join("; ") : ""}`, r.skipped.length ? 12000 : 4000);
+    await showSettings();
   } catch (e) { toast(e.message, 8000); }
   sxBusy(false); sxDirty();
 }

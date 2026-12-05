@@ -175,6 +175,30 @@ assert.equal((await rv("settings/test-page", { page: "SEOH" }, { ...env, SETTING
 assert.equal((await save({ SETTINGS_KEY_OLD: "x".repeat(40) }, fresh))[0], 400);
 env = fresh;
 
+// Copy Cloudflare's values into the panel: plain values and secrets (encrypted in the Worker), never Cloudflare-only
+// ones; an invalid value is skipped and reported; afterwards they are listed as safe to delete from Cloudflare.
+const cfEnv = { ...env, AUTO_POST: "on", PUSHOVER_USER: "cf-pushover-user", AUTO_POST_MAX_PER_DAY: "99999", STREETS: "off" };
+v = await view(cfEnv);
+assert.ok(v.importable.includes("PAGE_NAME") && v.importable.includes("DISCORD_WEBHOOK_URL") && v.importable.includes("PUSHOVER_USER"));
+assert.ok(!v.importable.some((k) => ["MCP_SECRET", "TLR_SECRET", "REVIEW_TOKEN", "SETTINGS_KEY", "STREETS", "CLAUDE_FIRE_URL"].includes(k)), v.importable.join());
+r = await rv("settings/import", {}, cfEnv);
+assert.equal(r[0], 200, JSON.stringify(r));
+assert.ok(r[1].copied.includes("AUTO_POST") && r[1].copied.includes("PUSHOVER_USER") && r[1].copied.includes("PAGE_NAME"));
+assert.deepEqual(r[1].skipped.map((x) => x.key), ["AUTO_POST_MAX_PER_DAY"]);
+assert.ok(!JSON.stringify(r[1]).includes("cf-pushover-user") && !JSON.stringify(r[1]).includes("cf-secret-value"));
+const pu = sq.prepare("SELECT value, secret FROM settings WHERE key = 'PUSHOVER_USER'").get();
+assert.ok(pu.secret === 1 && !pu.value.includes("cf-pushover-user"));
+assert.equal(sq.prepare("SELECT value FROM settings WHERE key = 'AUTO_POST'").get().value, "on");
+assert.equal(sq.prepare("SELECT COUNT(*) AS n FROM settings WHERE key IN ('MCP_SECRET', 'TLR_SECRET', 'STREETS')").get().n, 0);
+v = await view(cfEnv);
+assert.deepEqual(v.importable, ["AUTO_POST_MAX_PER_DAY"]);
+assert.ok(v.redundant.includes("AUTO_POST") && v.redundant.includes("PUSHOVER_USER") && v.redundant.includes("PAGE_NAME"));
+// After deleting them from Cloudflare the Worker still uses the same values.
+const trimmed = { ...env }; delete trimmed.PAGE_NAME; delete trimmed.DISCORD_WEBHOOK_URL;
+const html3 = await (await W.fetch(new Request("https://x/review", { headers: { Cookie: "scribe_review=rt" } }), trimmed, {})).text();
+assert.ok(html3.includes("Cloudflare Name · Review"), "PAGE_NAME now comes from the panel");
+assert.equal(item(await view(trimmed), "DISCORD_WEBHOOK_URL").source, "panel");
+
 // Weather: with WX_COUNTIES empty the coverage counties are checked, as NWS county codes.
 kv.clear();
 await cron({ ...env, WEATHER: "on" });
