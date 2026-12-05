@@ -220,7 +220,7 @@ assert.equal(os.ROAD_BLOCK_POST, "extended");
 assert.equal(os.STORM_THRESHOLD, "5 / 4 / 3");
 assert.deepEqual(os.CATEGORIES, { structure_fire: "auto", medical: "post" });
 assert.equal(os.AUTO_POST_COUNTIES, "Scioto County, OH; Pike County, KY");
-assert.equal(os.DRAFT_ONLY_COUNTIES, "none");
+assert.equal(os.DRAFT_ONLY_COUNTIES, "every county not in AUTO_POST_COUNTIES");
 assert.ok(!("SERIOUS_AUTO_POST" in os), "a rule not set here follows LOCALRULES.md");
 assert.ok(!JSON.stringify(os).includes("cf-") && !JSON.stringify(os).includes("webhooks"), "no secrets");
 v = await view();

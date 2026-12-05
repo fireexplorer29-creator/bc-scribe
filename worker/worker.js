@@ -3931,7 +3931,7 @@ function ownerSettings(env) {
     AUTO_POST: String(val("AUTO_POST") || "off").toLowerCase(),
     AUTO_POST_DELAY_MINUTES: Number(val("AUTO_POST_DELAY_MINUTES") || 5),
     AUTO_POST_COUNTIES: val("AUTO_POST_COUNTIES") || "all",
-    DRAFT_ONLY_COUNTIES: val("AUTO_POST_DRAFT_ONLY_COUNTIES") || "none",
+    DRAFT_ONLY_COUNTIES: val("AUTO_POST_DRAFT_ONLY_COUNTIES") || (val("AUTO_POST_COUNTIES") ? "every county not in AUTO_POST_COUNTIES" : "none"),
   };
   if (val("COVERAGE_COUNTIES")) out.COVERAGE_COUNTIES = val("COVERAGE_COUNTIES");
   if (multiPage(env)) out.FACEBOOK_PAGES = fbPages(env).map((p) => ({ page: p.title, counties: p.counties.length ? p.counties.map((c) => countyByLabel(c)?.label || c).join("; ") : "every county no other Page lists" }));
