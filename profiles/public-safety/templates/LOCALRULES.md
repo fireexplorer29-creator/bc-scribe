@@ -25,6 +25,8 @@ AIRPORTS (modules/airport.md)
 MUTUAL AID PARTNERS (hints for RULES.md MUTUAL AID)
 - <Department> often assists <department or town>.
 
+SEARCH_ONLY (optional; saves reading on every run once places.md or units.md grows): files RULES.md would read in full that are searched instead, with how. Example: "SEARCH_ONLY: places.md, units.md (every line names its county: grep -i -E \"<county>|<town>|all counties|statewide\" local/places.md local/units.md)"
+
 PLACE NOTES
 - Per-state or per-county place rules beyond places.md (for example: "Ohio: use the city, village or town when named, otherwise the township").
 
