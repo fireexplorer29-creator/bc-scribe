@@ -164,6 +164,8 @@ replaceChecked(
 replaceChecked("    let scheduled = Number.isFinite(mins) && mins > 0;", "    let scheduled = false; // BC: unclassified posts require owner approval", 1);
 replaceChecked("  // Claim it so two publishes can't race (cron + button).", "  if (by !== \"owner\") throw new Error(\"BC Scribe requires owner approval until classification is verified\");\n  // Claim it so two publishes can't race (cron + button).", 1);
 
+replaceChecked("const held = autoPostHold(env, r.text) || mapHold(env, r.image);", "const held = \"BC Scribe requires owner approval until classification is verified\";", 1);
+
 writeFileSync(output, code, "utf8");
 
 console.log("BC Scribe Worker generated successfully.");
