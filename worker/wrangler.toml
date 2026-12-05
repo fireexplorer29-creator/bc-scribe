@@ -2,14 +2,15 @@
 # Create the bindings first (once):
 #   npx wrangler d1 create scribe-db        -> paste its database_id below
 #   npx wrangler kv namespace create SEEN   -> paste its id below
-# Secrets: npx wrangler secret put <NAME> (see the header of worker.js), never in this file.
+# Secrets: npx wrangler secret put <NAME> (docs/SETUP.md step 2), never in this file. Settings: the review page's Settings tab.
 # Your own copy goes in local/wrangler.toml (main = "../worker/worker.js"), not here: see docs/SETUP.md.
 # Auto-deploy from GitHub (Workers Builds): docs/SETUP.md, "C. Auto-deploy from GitHub".
-#   keep_vars = true   keeps the Text variables set in the dashboard (put it under compatibility_date);
-#                      without it, every deploy replaces them with [vars] below.
 name = "tlr-scribe"
 main = "worker.js"
 compatibility_date = "2026-11-01"
+# Keep the Text variables set in the dashboard (ACCESS_TEAM...). Every other setting lives on the review page's
+# Settings tab (docs/SETTINGS.md), so there is no [vars] table: values there would come back on every deploy.
+keep_vars = true
 
 [triggers]
 crons = ["* * * * *"]
@@ -32,11 +33,3 @@ id = "<your-kv-namespace-id>"
 # [observability]
 # enabled = true
 
-[vars]
-PAGE_NAME = "Example Scanner Page"
-TIMEZONE = "America/New_York"
-POLL = "on"
-CONTEXT = "on"
-# TLR_HOST = "https://scanner.example.com"
-# REVIEW_URL = "https://review.example.com"
-# WX_COUNTIES = "KYC019=Boyd County, KY"

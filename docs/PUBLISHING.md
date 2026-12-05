@@ -19,13 +19,12 @@ The Worker publishes what you approve on the review page, and the scheduled auto
 
 ## Setting up Publer
 1. In Publer, create an API key (it needs the **posts** and **media** scopes) and find your workspace ID and the account ID of each page to post to.
-2. On the Worker:
-   - Secret: `PUBLER_KEY`.
-   - Variables:
-     - `PUBLISHER` = `publer`
-     - `PUBLER_WORKSPACE` = the workspace ID
-     - `PUBLER_ACCOUNTS` = account IDs, comma-separated
-     - `PUBLER_DAILY_LIMIT` = your plan's posts per page per day (12, 24 or 36; default 24)
+2. On the review page's ⚙️ Settings tab → **Publishing** (show advanced), or as Worker variables:
+   - **Publish through** (`PUBLISHER`) = `publer`
+   - **Publer API key** (`PUBLER_KEY`, a secret: encrypted on the Settings tab)
+   - **Publer workspace ID** (`PUBLER_WORKSPACE`)
+   - **Publer account IDs** (`PUBLER_ACCOUNTS`), comma-separated
+   - **Publer posts per day** (`PUBLER_DAILY_LIMIT`): your plan's posts per page per day (12, 24 or 36; default 24)
 3. Open `/status`: it should show `publer: ok (N account(s), daily limit …)`.
 
 ## How it behaves
@@ -41,7 +40,7 @@ The Worker publishes what you approve on the review page, and the scheduled auto
 ## More than one Facebook Page
 One Worker can publish to several Pages of the same Meta app, choosing the Page by the county in the post's first line. Facebook only (not Publer).
 
-1. Give the Meta app access to the new Page and get a never-expiring Page token for it, the same way as the main Page.
+1. Give the Meta app access to the new Page and get a never-expiring Page token for it, the same way as the main Page (SETUP.md step 5: select the new Page in Facebook's window, then `me/accounts` lists its token).
 2. Easiest: on the review page, **⚙️ Settings → Facebook Pages → Add a Page**, then fill in its ID, token and counties, **Save** and **Test connection** (docs/SETTINGS.md; tokens need `SETTINGS_KEY` first). Or set it on the Worker, for a Page named, say, `SEOH`:
    - Variable `FB_PAGES` = `SEOH` (several: `SEOH, NORTH`)
    - Variable `FB_PAGE_ID_SEOH` = the Page's ID

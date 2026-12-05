@@ -18,7 +18,8 @@ const filled = readFileSync(example, "utf8")
   .replace("<your-d1-database-id>", "0123abcd-0123-4567-89ab-0123456789ab")
   .replace("<your-kv-namespace-id>", "0123456789abcdef0123456789abcdef")
   .replace(/^\[vars\][\s\S]*$/m, "")
-  .replace(/^compatibility_date = .*$/m, (l) => l + "\nkeep_vars = true");
+  .replace(/^compatibility_date = .*$/m, (l) => l + "\nkeep_vars = true")
+  .replace(/^(keep_vars = true\n)(?:[\s\S]*?^keep_vars = true\n)/m, "$1"); // the example may already have it
 const write = (name, text) => { const p = join(dir, name); writeFileSync(p, text); return p; };
 
 const ok = check(write("ok.toml", filled));

@@ -12,7 +12,7 @@ PAGE
   🎧 Listen to live scanner traffic and receive alerts ➜ scanner.example.com
 
 COVERAGE
-- Counties: <County, ST>; <County, ST>; ...   (the systems and channels are in channels.csv and systems.csv)
+- Counties: <County, ST>; <County, ST>; ...   (also pick them on the review page's Settings tab, Coverage → Your counties: that list wins and is what the Worker uses. The systems and channels are in channels.csv and systems.csv)
 - Air medical channels that serve these counties, if any.
 - Counties with the same name in different states are different counties: never confuse or combine them.
 

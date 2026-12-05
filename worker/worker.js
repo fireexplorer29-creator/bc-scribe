@@ -2177,7 +2177,7 @@ async function setupPage(request, url, env, headers) {
   const tl = [];
   let systems = null;
   if (!env.TLR_HOST || !env.TLR_API_KEY) {
-    tl.push(row("bad", "ThinLine address and key", `TLR_HOST ${env.TLR_HOST ? "set" : "missing"}, TLR_API_KEY ${env.TLR_API_KEY ? "set" : "missing"}`, "Set TLR_HOST (https://your-scanner) as a variable and TLR_API_KEY (a tlr_… key from ThinLine's API page) as a secret."));
+    tl.push(row("bad", "ThinLine address and key", `TLR_HOST ${env.TLR_HOST ? "set" : "missing"}, TLR_API_KEY ${env.TLR_API_KEY ? "set" : "missing"}`, "⚙️ Settings → ThinLine: the ThinLine address (https://your-scanner) and API key (a tlr_… key from ThinLine's API page), entered together."));
   } else {
     tl.push(row("ok", "ThinLine address", env.TLR_HOST));
     const probe = async (path) => { try { return await tlrGet(env, path); } catch (e) { return { _err: String((e && e.message) || e) }; } };
@@ -2190,12 +2190,12 @@ async function setupPage(request, url, env, headers) {
   tl.push(env.TLR_SECRET ? row("ok", "Webhook secret (TLR_SECRET)", "set") : row("bad", "Webhook secret (TLR_SECRET)", "missing", "Set TLR_SECRET and enter the same value in ThinLine's custom alert webhook."));
   const lastAlert = await kv("ctx:lastAlertAt");
   tl.push(row(lastAlert && Date.now() - lastAlert < 86400000 ? "ok" : "warn", "Last alert received", ago(lastAlert), lastAlert ? "" : `In ThinLine add a custom alert webhook to ${url.origin}/ with the TLR_SECRET as its secret.`));
-  tl.push(on(env.POLL) ? row("ok", "Transcript poller (POLL)", `on, context ${h(contextMode(env) || "off")}`) : row("warn", "Transcript poller (POLL)", "off", "Set POLL=on and add the cron trigger * * * * * (Settings → Triggers)."));
+  tl.push(on(env.POLL) ? row("ok", "Transcript poller (POLL)", `on, context ${h(contextMode(env) || "off")}`) : row("warn", "Transcript poller (POLL)", "off", "⚙️ Settings → ThinLine → Transcript poller = on, and the Worker needs the cron trigger * * * * * (Cloudflare: Settings → Trigger events)."));
   sec("ThinLine", tl);
 
   sec("Claude", [
     env.MCP_SECRET ? row("ok", "Scribe connector", `${url.origin}/mcp/•••• (MCP_SECRET)`) : row("bad", "Scribe connector", "off", "Set MCP_SECRET, then add https://<worker>/mcp/<MCP_SECRET> as a custom connector in claude.ai."),
-    env.CLAUDE_FIRE_URL && env.CLAUDE_FIRE_TOKEN ? row("ok", "Main task trigger", "set") : row("bad", "Main task trigger", "missing", "Set CLAUDE_FIRE_URL and CLAUDE_FIRE_TOKEN from the scheduled task's API trigger."),
+    env.CLAUDE_FIRE_URL && env.CLAUDE_FIRE_TOKEN ? row("ok", "Main task trigger", "set") : row("bad", "Main task trigger", "missing", "⚙️ Settings → Wakes: the main task trigger address and token, from the scheduled task's API trigger."),
     env.CLAUDE_FIRE_URL_LIGHT && env.CLAUDE_FIRE_TOKEN_LIGHT ? row("ok", "Light task trigger", "set") : row("info", "Light task trigger", "not set (optional: routine traffic goes to the main task)"),
     row("info", "Last wake", ago(await kv("wake:last"))),
   ]);
@@ -2212,12 +2212,15 @@ async function setupPage(request, url, env, headers) {
     }
   })) : [];
   sec("Publishing", [
-    publisherReady(env) ? row("ok", publisherName(env), "connected") : row("warn", publisherName(env), "not connected", usePubler(env) ? "Set PUBLER_KEY, PUBLER_WORKSPACE and PUBLER_ACCOUNTS." : "Set FB_PAGE_ID and FB_PAGE_TOKEN (docs/PUBLISHING.md)."),
+    publisherReady(env) ? row("ok", publisherName(env), "connected") : row("warn", publisherName(env), "not connected", usePubler(env) ? "⚙️ Settings → Publishing: the Publer API key, workspace ID and account IDs." : "⚙️ Settings → Facebook Pages: the main Page's ID and token (docs/SETUP.md step 5)."),
     ...pageRows,
     row(on(env.AUTO_POST) ? "ok" : "info", "Auto-posts (AUTO_POST)", on(env.AUTO_POST) ? `on, ${Number(env.AUTO_POST_DELAY_MINUTES || 5)} min delay` : "off: every post stays a draft"),
-    env.IMAGE_KEY ? row("ok", "Map images", env.IMAGE_WORKER ? "IMAGE_KEY set, image Worker bound" : "IMAGE_KEY set") : row("warn", "Map images", "IMAGE_KEY missing", "Set IMAGE_KEY to the image Worker's key."),
-    env.ACCESS_TEAM && env.ACCESS_AUD ? row("ok", "Review page sign-in", "Cloudflare Access") : row("warn", "Review page sign-in", env.REVIEW_TOKEN ? "token only" : "not protected", "Put /review behind Cloudflare Access and set ACCESS_TEAM and ACCESS_AUD."),
-    env.REVIEW_URL ? row("ok", "REVIEW_URL", env.REVIEW_URL) : row("info", "REVIEW_URL", "not set (notice links go nowhere)"),
+    !env.IMAGE_KEY ? row("warn", "Map images", "IMAGE_KEY missing", "Add the secret IMAGE_KEY in Cloudflare, the same value as on the image Worker (docs/SETUP.md step 6).")
+      : !env.IMAGE_BASE ? row("warn", "Map images", "IMAGE_KEY set, no image Worker address", "⚙️ Settings → Images → Image Worker address (https://<image-worker>.<account>.workers.dev/map.png).")
+      : !env.IMAGE_WORKER && /\.workers\.dev\//.test(String(env.IMAGE_BASE)) ? row("warn", "Map images", "IMAGE_KEY set, image Worker not bound", "Two Workers on one account's workers.dev can't call each other: add the Service binding IMAGE_WORKER to your image Worker (Cloudflare: Settings → Bindings).")
+      : row("ok", "Map images", env.IMAGE_WORKER ? "IMAGE_KEY set, image Worker bound" : "IMAGE_KEY set"),
+    env.ACCESS_TEAM && env.ACCESS_AUD ? row("ok", "Review page sign-in", "Cloudflare Access") : row("warn", "Review page sign-in", env.REVIEW_TOKEN ? "token only" : "not protected", "Put /review behind Cloudflare Access and set ACCESS_TEAM and ACCESS_AUD in Cloudflare (docs/SETUP.md step 3)."),
+    env.REVIEW_URL ? row("ok", "REVIEW_URL", env.REVIEW_URL) : row("info", "REVIEW_URL", "not set (notice links go nowhere)", "⚙️ Settings → Page → Review page address."),
   ]);
 
   sec("Settings panel", [
@@ -2654,7 +2657,7 @@ async function locateImage(env, img) {
   }
 }
 // Calls to the image Worker. With a service binding named IMAGE_WORKER (main Worker > Settings > Bindings >
-// Service binding > tssn-imageworker) the call goes straight to it, not over the public workers.dev URL.
+// Service binding > your image Worker) the call goes straight to it, not over the public workers.dev URL.
 function imageFetch(env, u, ms) {
   const signal = AbortSignal.timeout(ms);
   if (env.IMAGE_WORKER && typeof env.IMAGE_WORKER.fetch === "function") return env.IMAGE_WORKER.fetch(new Request(String(u)), { signal });
