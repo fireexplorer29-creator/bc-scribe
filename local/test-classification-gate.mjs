@@ -1,0 +1,45 @@
+// Appended to the customized upstream mapfill integration suite; uses its mocked network and DB.
+env.AUTO_POST_MAX_PER_HOUR = "100";
+env.AUTO_POST_MAX_PER_DAY = "100";
+const bcText = cases[0][0] + foot;
+const bcCron = () => new Promise((resolve, reject) => {
+  const q = []; W.scheduled({}, { ...env, POLL: "off" }, { waitUntil: p => q.push(p) });
+  Promise.all(q).then(resolve, reject);
+});
+const bcRow = id => sq.prepare("SELECT * FROM posts WHERE id=?").get(id);
+const bcBefore = fb.filter(x => x.includes("/photos") || x.includes("/feed")).length;
+for (const category of ["medical", "domestic", "overdose", "mental_health", "death_investigation", "runaway", "unknown", "invalid", undefined]) {
+  const p = await mcp("post_create", { text: bcText, category, auto_post_minutes: 5 });
+  assert.equal(p.state, "draft", String(category));
+  assert.equal(bcRow(p.id).auto_post_at, null);
+  // Even an old or externally scheduled row must be held.
+  sq.prepare("UPDATE posts SET state='scheduled',auto_post_at=0 WHERE id=?").run(p.id);
+  await bcCron();
+  assert.equal(st(p.id), "draft", String(category));
+  assert.equal(bcRow(p.id).auto_post_at, null);
+}
+const legacy = await mcp("post_create", { text: bcText, category:"crash_injury", auto_post_minutes:5 });
+assert.equal(legacy.state,"scheduled");
+sq.prepare("DELETE FROM bc_post_classification WHERE post_id=?").run(legacy.id);
+sq.prepare("UPDATE posts SET auto_post_at=0 WHERE id=?").run(legacy.id);
+await bcCron();
+assert.equal(st(legacy.id),"draft");
+const stale = await mcp("post_create", { text:bcText, category:"crash_injury", auto_post_minutes:5 });
+sq.prepare("UPDATE posts SET version=version+1,auto_post_at=0 WHERE id=?").run(stale.id);
+await bcCron();
+assert.equal(st(stale.id),"draft");
+const edited = await mcp("post_create", { text:bcText, category:"crash_injury", auto_post_minutes:5 });
+const edit = await mcp("post_update", {id:edited.id,version:edited.version,text:bcText+"\nUPDATE: Crews on scene."});
+assert.equal(edit.state,"draft");
+assert.equal(bcRow(edited.id).auto_post_at,null);
+assert.equal(fb.filter(x=>x.includes("/photos")||x.includes("/feed")).length,bcBefore);
+const manual = await mcp("post_create",{text:bcText,category:"medical",auto_post_minutes:5});
+const response = await W.fetch(new Request("https://x/review/api/publish",{method:"POST",headers:{Cookie:"scribe_review=rt","X-Scribe":"1","Content-Type":"application/json"},body:JSON.stringify({id:manual.id,version:manual.version})}),env,{});
+assert.equal(response.status,200,await response.text());
+assert.equal(st(manual.id),"published");
+const normal = await mcp("post_create",{text:bcText,category:"crash_injury",auto_post_minutes:5});
+assert.equal(normal.state,"scheduled");
+sq.prepare("UPDATE posts SET auto_post_at=0 WHERE id=?").run(normal.id);
+await bcCron();
+assert.equal(st(normal.id),"published");
+console.log("BC classification scheduling, queue and manual approval gates passed");
