@@ -23,6 +23,8 @@ try {
     { recursive: true }
   );
 
+  copyFileSync(join(root, "local/test-settings-endpoints.mjs"), join(temporary, "tests/settings.mjs"));
+
   mkdirSync(join(temporary, "worker"));
 
   copyFileSync(
