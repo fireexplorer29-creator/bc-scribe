@@ -86,6 +86,44 @@ async function censusGeocode(q) {
   } catch { return null; }
 }
 
+// What is at a point, for a post whose map point came from coordinates (a mile marker, an intersection, a point
+// along a road): the community the map puts it in (Mapbox), and from the Census Bureau the incorporated city or
+// village it is inside and its township (only real townships: Kentucky's census divisions and West Virginia's
+// magisterial districts are not places anyone writes). The bot's place rules decide which one the post uses.
+async function townAt(lat, lon, token) {
+  const out = { community: "", incorporated: "", township: "", county: "", st: "" };
+  const mb = new URL("https://api.mapbox.com/search/geocode/v6/reverse");
+  mb.searchParams.set("longitude", String(lon));
+  mb.searchParams.set("latitude", String(lat));
+  mb.searchParams.set("types", "neighborhood,locality,place");
+  mb.searchParams.set("access_token", token);
+  const cs = new URL("https://geocoding.geo.census.gov/geocoder/geographies/coordinates");
+  cs.searchParams.set("x", String(lon));
+  cs.searchParams.set("y", String(lat));
+  cs.searchParams.set("benchmark", "Public_AR_Current");
+  cs.searchParams.set("vintage", "Current_Current");
+  cs.searchParams.set("layers", "Incorporated Places,County Subdivisions,Counties");
+  cs.searchParams.set("format", "json");
+  const [m, c] = await Promise.all([
+    fetch(mb, { signal: AbortSignal.timeout(10000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    fetch(cs, { signal: AbortSignal.timeout(10000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+  ]);
+  const f = ((m && m.features) || [])[0];
+  if (f) {
+    const p = f.properties || {}, ctx = p.context || {};
+    out.community = (ctx.locality && ctx.locality.name) || (p.feature_type === "locality" ? p.name : "") || (ctx.place && ctx.place.name) || (p.feature_type === "place" ? p.name : "") || "";
+    out.st = ((ctx.region && ctx.region.region_code) || "").toUpperCase();
+  }
+  const g = (c && c.result && c.result.geographies) || {};
+  const inc = (g["Incorporated Places"] || [])[0];
+  if (inc) out.incorporated = String(inc.BASENAME || inc.NAME || "").trim();
+  const sub = (g["County Subdivisions"] || [])[0];
+  if (sub && /\btownship$/i.test(String(sub.NAME || ""))) out.township = String(sub.BASENAME || "").trim() + " Township";
+  const cty = (g.Counties || [])[0];
+  if (cty) out.county = String(cty.NAME || "").trim();
+  return out;
+}
+
 // The incident's county (from line 3): its centre and bounding box, used to keep every search inside it.
 async function areaOf(want, token) {
   if (!want) return null;
@@ -250,7 +288,15 @@ export default {
     // from fixed coordinates later and the scribe hears at once when a place was not found).
     if (url.pathname === "/locate") {
       const q = (url.searchParams.get("q") || "").trim();
-      if (!q) return Response.json({ error: "need q" }, { status: 400 });
+      const lat = Number(url.searchParams.get("lat")), lon = Number(url.searchParams.get("lon"));
+      // A point the bot already has (mile marker, intersection, point along a road): only what is there.
+      if (!q && Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 && (lat || lon)) {
+        const want = expectedCounty(url.searchParams.get("l3") || "");
+        const t = await townAt(lat, lon, env.MAPBOX_TOKEN);
+        const inWant = !want || !t.county || normCounty(t.county) === want.county;
+        return Response.json({ found: true, reverse: true, lat, lon, ...t, county_checked: !!want && !!t.county, in_county: inWant });
+      }
+      if (!q) return Response.json({ error: "need q, or lat and lon" }, { status: 400 });
       const mode = MODES.has(url.searchParams.get("mode")) ? url.searchParams.get("mode") : "town";
       const l3 = url.searchParams.get("l3") || "";
       const r = await locate(q, mode, l3, env.MAPBOX_TOKEN).catch(() => ({ pick: null }));

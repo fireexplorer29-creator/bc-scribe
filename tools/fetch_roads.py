@@ -12,6 +12,8 @@ Writes roads/<county>-<st>.txt (e.g. roads/cabell-wv.txt) with these sections:
   ## ROAD POINTS    lat,lon of the middle of each named road, for map images ("Okera Road = 38.3,-83.0")
   ## INTERSECTIONS  every place two named roads or routes meet, with lat,lon
                     ("KY 2 & Okera Road = 38.31,-83.05"); used for map pins and by tools/roadmatch.py
+and roads/shapes/<county>-<st>.txt: the shape of every named road and route (interstates left out), one line per
+OpenStreetMap way, for tools/roadpoint.py ("about 2 miles up Ritter Hollow Road"). Written by full builds and --geo-only.
 
 Your own additions live in local/roads/manual/<county>-<st>.txt and are merged in on every rebuild,
 so they are never lost. One per line:
@@ -31,11 +33,12 @@ Run from the repository root:
   py tools\\fetch_roads.py --pbf ... --out C:\\temp\\roads-test   (write somewhere else, to compare first)
   py tools\\fetch_roads.py Cabell:WV     (just one)
   py tools\\fetch_roads.py --manual-only (re-merge manual files without downloading again)
-  py tools\\fetch_roads.py --geo-only    (keep the lists, add/refresh ROAD POINTS and INTERSECTIONS only)
+  py tools\\fetch_roads.py --geo-only    (keep the lists, add/refresh ROAD POINTS, INTERSECTIONS and shapes only)
 
 Data (c) OpenStreetMap contributors, ODbL.
 """
 import json
+import math
 import re
 import sys
 import time
@@ -390,6 +393,85 @@ def parse_geo(js, st):
     return road_lines, inter_lines
 
 
+def _dp(pts, keep, tol):
+    """Douglas-Peucker simplification in metres; points whose index is in keep (ends, junctions) always stay."""
+    if len(pts) < 3:
+        return list(range(len(pts)))
+    out = {0, len(pts) - 1} | {i for i in keep if 0 <= i < len(pts)}
+    anchors = sorted(out)
+    stack = list(zip(anchors, anchors[1:]))
+    while stack:
+        a, b = stack.pop()
+        if b - a < 2:
+            continue
+        best, bi = -1.0, None
+        for i in range(a + 1, b):
+            d = _seg_m(pts[i], pts[a], pts[b])
+            if d > best:
+                best, bi = d, i
+        if best > tol:
+            out.add(bi)
+            stack += [(a, bi), (bi, b)]
+    return sorted(out)
+
+
+def _seg_m(p, a, b):
+    """Distance in metres from p to the segment a-b (lat,lon pairs, flat-earth: fine at county scale)."""
+    k = 111320 * math.cos(math.radians(p[0]))
+    ax, ay, bx, by, px, py = a[1] * k, a[0] * 110540, b[1] * k, b[0] * 110540, p[1] * k, p[0] * 110540
+    dx, dy = bx - ax, by - ay
+    t = 0 if dx == dy == 0 else max(0, min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)))
+    return ((ax + t * dx - px) ** 2 + (ay + t * dy - py) ** 2) ** 0.5
+
+
+def parse_shapes(js, st):
+    """One line per way of a named road or route: "Label ; Other label|lat,lon lat,lon ...".
+    Shapes are simplified to about 8 m, but a way's ends and every point it shares with another way (a junction)
+    are kept exactly, so tools/roadpoint.py can follow a road across its ways and start at a cross road.
+    Interstates are left out (their mile markers are in the road file and local/roads/mp)."""
+    ways = []
+    use = defaultdict(int)
+    for el in js.get("elements", []):
+        if el.get("type") != "way":
+            continue
+        t = el.get("tags", {})
+        if t.get("highway") in SKIP_HIGHWAY:
+            continue
+        labels = set()
+        for key in ("name", "alt_name", "old_name", "loc_name"):
+            for v in str(t.get(key, "")).split(";"):
+                v = v.strip()
+                if v and not is_junk_name(v):
+                    labels.add(v)
+        if t.get("ref"):
+            labels |= norm_ref(t["ref"], st)
+        labels = {x for x in labels if not x.startswith("I ")}
+        geom = el.get("geometry") or []
+        nodes = el.get("nodes") or []
+        if not labels or len(geom) < 2 or len(nodes) != len(geom) or any(not g for g in geom):
+            continue
+        ways.append((labels, nodes, [(g["lat"], g["lon"]) for g in geom]))
+        for n in nodes:
+            use[n] += 1
+    lines = []
+    for labels, nodes, pts in ways:
+        keep = {i for i, n in enumerate(nodes) if use[n] > 1}
+        idx = _dp(pts, keep, 8)
+        coords = " ".join(f"{pts[i][0]:.5f},{pts[i][1]:.5f}" for i in idx)
+        lines.append(" ; ".join(sorted(labels, key=str.lower)) + "|" + coords)
+    lines.sort(key=str.lower)
+    return lines
+
+
+def write_shapes(path, county, st, lines):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(f"# {county} County, {st}: road shapes for tools/roadpoint.py. Source: OpenStreetMap contributors (ODbL), built {date.today().isoformat()}.\n")
+        f.write("# One line per OpenStreetMap way: labels separated by \" ; \", then | and its points (lat,lon), simplified to about 8 m.\n")
+        for ln in lines:
+            f.write(ln + "\n")
+
+
 def exit_num(n):
     m = re.match(r"(\d+)", n)
     return int(m.group(1)) if m else -1
@@ -546,6 +628,7 @@ def main():
         path = outdir / f"{slug}.txt"
         print(f"{county} County, {st} ...", flush=True)
         geo = None
+        shapes = None
         if manual_only or exits_only or geo_only:
             if not path.exists():
                 print("  no existing file, skipped (run a full build first)")
@@ -554,7 +637,9 @@ def main():
             geo = read_existing.geo
             if geo_only:
                 try:
-                    geo = parse_geo(fetch(county, st, fips, GEO_QUERY), st)
+                    gjs = fetch(county, st, fips, GEO_QUERY)
+                    geo = parse_geo(gjs, st)
+                    shapes = parse_shapes(gjs, st)
                 except Exception as e:
                     print(f"  FAILED: {e}")
                     failed.append(f"{county}:{st}")
@@ -586,7 +671,9 @@ def main():
                         print(f"  exits not fetched ({e}); the road list is still written")
                 time.sleep(0 if PBF is not None else 5)
                 try:
-                    geo = parse_geo(fetch(county, st, fips, GEO_QUERY), st)
+                    gjs = fetch(county, st, fips, GEO_QUERY)
+                    geo = parse_geo(gjs, st)
+                    shapes = parse_shapes(gjs, st)
                 except Exception as e:
                     print(f"  road points not fetched ({e}); the road list is still written")
             except Exception as e:
@@ -599,6 +686,8 @@ def main():
                 continue
         m = merge_manual(manual_dir / f"{slug}.txt", st, roads, refs, places, pairs, pois, exits)
         write(path, county, st, roads, refs, places, pairs, pois, exits, point_text, geo)
+        if shapes:
+            write_shapes(outdir / "shapes" / f"{slug}.txt", county, st, shapes)
         print(f"  {len(roads)} roads, {len(refs)} routes, {sum(1 for r in pairs if pairs[r])} named routes, "
               f"{len(places)} places, {len(pois)} addressed places, {sum(len(v) for v in exits.values())} interstate exits, "
               f"{len(point_text)} interstate points, "

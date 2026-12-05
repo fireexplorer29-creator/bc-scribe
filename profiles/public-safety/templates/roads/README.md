@@ -15,6 +15,9 @@ One file per county in `local/counties.txt`, built from OpenStreetMap by `tools/
 
 Refresh every month or two, or when you notice OpenStreetMap has roads your files lack. A whole state takes a few minutes.
 
+## Road shapes (local/roads/shapes)
+Every build also writes `shapes/<county>-<st>.txt`: the shape of each named road, which `tools/roadpoint.py` follows to put the map point "about 2 miles up Ritter Hollow" when dispatch gives a distance instead of an address. Files built before shapes existed don't have them: `py tools\fetch_roads.py --geo-only` (or a `--pbf` build) adds them without touching the road lists. Try one: `py tools\roadpoint.py mcdowell-wv "Ritter Hollow Road" 2`. Commit them with the road files (`git add local/roads`).
+
 ## Slow way (no downloads)
 `py tools\fetch_roads.py` asks the public Overpass API county by county. It needs no extra packages but can take hours for many counties. `py tools\fetch_roads.py Boyd:KY` builds one county.
 

@@ -2621,13 +2621,60 @@ async function imageUrl(env, img) {
   u.searchParams.set("sig", await imageSig(env.IMAGE_KEY, u.searchParams));
   return u.toString();
 }
+// Format slips in a post's header line that the rules forbid, found the same way every time so the scribe fixes
+// them in the same run (post_create / post_update answer with "checks"). Advice only: nothing is blocked.
+function headerChecks(text) {
+  const first = String(text || "").split("\n")[0];
+  const parts = first.split(" · ").map((x) => x.trim());
+  if (parts.length < 3) return [];
+  const place = parts[parts.length - 2];
+  const loc = parts.length >= 4 ? parts.slice(1, -2).join(" · ") : "";
+  const st = (/,\s*([A-Z]{2})$/.exec(place) || [])[1] || "";
+  const out = [];
+  if (/^[^,]+ (County|Parish|Borough), [A-Z]{2}$/.test(place))
+    out.push("place has no town (only the county): try PLACE RULES 1, 2, 2b and 3, and the map's answer, before settling for the county");
+  if (/\bState Route \d/i.test(loc) && st && st !== "OH")
+    out.push(`"State Route" is Ohio's form; in ${st} write the route as "${st} <number>" (ROAD CHECK 4)`);
+  // "&", "US-60", "Rd" and a block without "of" are fixed by tidyLine before this runs; these are the slips it cannot fix.
+  for (const m of loc.matchAll(/\b(\d+) block of\b/g)) if (Number(m[1]) % 100 !== 0) out.push(`"${m[1]} block": a block number always ends in 00 (LOCATION 3)`);
+  return out;
+}
+// A post whose map point is already coordinates (a mile marker, an intersection, a point along a road) is not
+// searched, so the map never named a town for it: ask the image Worker what is at that point instead. Returns a
+// note for the scribe (PLACE RULES 2b), or null when the lookup is not available.
+async function pointTown(env, img) {
+  try {
+    const u = new URL(String(env.IMAGE_BASE));
+    u.pathname = u.pathname.replace(/[^/]*$/, "locate");
+    u.search = "";
+    u.searchParams.set("lat", String(img.lat));
+    u.searchParams.set("lon", String(img.lon));
+    if (img.l3) u.searchParams.set("l3", img.l3);
+    u.searchParams.set("sig", await imageSig(env.IMAGE_KEY, u.searchParams));
+    const r = await imageFetch(env, u, 20000);
+    const d = r.ok ? safeParse(await r.text()) : null;
+    if (!d || !d.reverse) return null;
+    const bits = [];
+    if (d.incorporated) bits.push(`inside the city or village of ${d.incorporated}`);
+    if (d.community && d.community !== d.incorporated) bits.push(`community on the map: ${d.community}`);
+    if (d.township) bits.push(`${d.township}${d.incorporated ? "" : " (not inside a city or village)"}`);
+    if (!bits.length) return null;
+    const county = d.county ? ` in ${d.county}${d.st ? ", " + d.st : ""}` : "";
+    const wrong = d.in_county === false ? ` WARNING: the point is in ${d.county}, not the county on line 3: check the coordinates.` : "";
+    return `map point given as coordinates${county}: ${bits.join("; ")}. Use it when the post's place has no town (PLACE RULES 2b).${wrong}`;
+  } catch { return null; }
+}
 // Find the map point once, when a post is drafted or its image changes: the image Worker's /locate searches
 // inside the incident's county. A point it finds is saved with the post (lat/lon; q stays for reference), so
 // the image is drawn from fixed coordinates later (fast and the same every time, also when Facebook fetches it)
 // and the review page shows it. Returns { img, note }: note tells the scribe where the map landed, or that the
 // place was not found and how to fix it. Not set up, an old image Worker or a failed call: img as it was.
 async function locateImage(env, img) {
-  if (!img || !img.q || (img.lat && img.lon) || !env.IMAGE_BASE || !env.IMAGE_KEY) return { img, note: null };
+  if (!img || !env.IMAGE_BASE || !env.IMAGE_KEY) return { img, note: null };
+  // Coordinates instead of a search (mile marker, intersection, point along a road): only what is at the point.
+  // A post the map already found from its q got its town then, so later edits don't look it up again.
+  if (img.lat && img.lon) return { img, note: img.q ? null : await pointTown(env, img) };
+  if (!img.q) return { img, note: null };
   try {
     const u = new URL(String(env.IMAGE_BASE));
     u.pathname = u.pathname.replace(/[^/]*$/, "locate");
@@ -3546,7 +3593,7 @@ const POST_TOOLS = [
   },
   {
     name: "post_create",
-    description: "Create a private draft (default) or, only for an incident that meets AUTO-POST, a scheduled auto-post (auto_post_minutes = AUTO_POST_DELAY_MINUTES). text is the complete post. image is the map image parameters (e, l1, l2, l3, mode, q or lat+lon, optional z), never a URL. incident_id links the tracking record. Leave nothing out of image: a missing image or line is filled from the header, and an auto-post without a map point becomes a draft when due (map_warning). Returns id and version, and with a q image also image: where the map landed (the point is saved as lat/lon) or 'map NOT FOUND' with how to fix it (post_update with a better q or lat/lon).",
+    description: "Create a private draft (default) or, only for an incident that meets AUTO-POST, a scheduled auto-post (auto_post_minutes = AUTO_POST_DELAY_MINUTES). text is the complete post. image is the map image parameters (e, l1, l2, l3, mode, q or lat+lon, optional z), never a URL. incident_id links the tracking record. Leave nothing out of image: a missing image or line is filled from the header, and an auto-post without a map point becomes a draft when due (map_warning). Returns id and version, and with a q image also image: where the map landed (the point is saved as lat/lon) or 'map NOT FOUND' with how to fix it (post_update with a better q or lat/lon). With a lat/lon image, image says what is at the point (city or village, community, Ohio township) for a place with no town. checks: header-line slips the Worker could not fix (no town, \"State Route\" outside Ohio, a block not ending in 00); fix them with post_update.",
     inputSchema: { type: "object", required: ["text"], properties: {
       text: { type: "string" }, incident_id: { type: "integer" }, auto_post_minutes: { type: "integer" },
       note: { type: "string", description: "DRY RUN only: \"dry run: would auto-post (<category>: <confirming words>)\". Saved in the post's history and shown in the new-draft notice." },
@@ -3555,7 +3602,7 @@ const POST_TOOLS = [
   },
   {
     name: "post_update",
-    description: "Replace a post's text (draft, scheduled or published; a published post is edited on Facebook). version must be the version you just read; if the post changed since (an owner edit), the update is refused and you must read it again and apply your change to the current text. image may be changed on drafts and scheduled posts only (a new q is looked up again; the answer's image says where the map landed).",
+    description: "Replace a post's text (draft, scheduled or published; a published post is edited on Facebook). version must be the version you just read; if the post changed since (an owner edit), the update is refused and you must read it again and apply your change to the current text. image may be changed on drafts and scheduled posts only (a new q is looked up again; the answer's image says where the map landed). With a lat/lon image, image says what is at the point (city or village, community, Ohio township) for a place with no town. checks: header-line slips the Worker could not fix (no town, \"State Route\" outside Ohio, a block not ending in 00); fix them with post_update.",
     inputSchema: { type: "object", required: ["id", "version", "text"], properties: {
       id: { type: "integer" }, version: { type: "integer" }, text: { type: "string" }, note: { type: "string" },
       image: { type: "object", properties: { e: { type: "string" }, l1: { type: "string" }, l2: { type: "string" }, l3: { type: "string" }, mode: { type: "string" }, q: { type: "string" }, lat: { type: "string" }, lon: { type: "string" }, z: { type: "string" } } },
@@ -3621,7 +3668,8 @@ async function postTool(name, a, env) {
     await savePostVersion(db, r.id, 1, "bot", text, (scheduled ? `auto-post in ${mins} min` : held ? `draft (auto-post held by Worker: ${held})` : "draft") + (note ? ` · ${note}` : ""));
     await notifyPost(env, r, "created", note);
     const noMap = scheduled ? mapHold(env, img) : null;
-    return { id: r.id, version: 1, state: r.state, auto_post_at: scheduled ? localTime(r.auto_post_at) : null, ...(held ? { held: `auto-post held by Worker: ${held}; it is a private draft` } : {}), ...(mapNote ? { image: mapNote } : {}),
+    const checks = headerChecks(text);
+    return { id: r.id, version: 1, state: r.state, auto_post_at: scheduled ? localTime(r.auto_post_at) : null, ...(held ? { held: `auto-post held by Worker: ${held}; it is a private draft` } : {}), ...(checks.length ? { checks } : {}), ...(mapNote ? { image: mapNote } : {}),
       ...(noMap ? { map_warning: `${noMap}: fix the image with post_update (lat/lon from the road file, or a q the map finds) before ${localTime(r.auto_post_at)}, or the Worker turns this auto-post into a draft` } : {}) };
   }
   if (name === "post_update") {
@@ -3660,7 +3708,8 @@ async function postTool(name, a, env) {
       throw new Error(`post ${cur.id} is ${cur.state}; it cannot be updated`);
     }
     await notifyPost(env, row, "updated");
-    return { id: row.id, version: row.version, state: row.state, ...(mapNote ? { image: mapNote } : {}) };
+    const checks = headerChecks(text);
+    return { id: row.id, version: row.version, state: row.state, ...(checks.length ? { checks } : {}), ...(mapNote ? { image: mapNote } : {}) };
   }
   if (name === "post_supersede") {
     const cur = await db.prepare("SELECT state FROM posts WHERE id = ?1").bind(Number(a.id)).first();
