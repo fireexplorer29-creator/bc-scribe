@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { initialSchema, enqueueInitial, recoverInitialDue } from "./initial-dispatch.mjs";
+import { initialSchema, enqueueInitial, recoverInitialDue, advanceInitialCall } from "./initial-dispatch.mjs";
 const sq=new DatabaseSync(":memory:");
 function stmt(q,a=[]){return {q,a,bind:(...b)=>stmt(q,b),first:async()=>sq.prepare(q).get(...a)??null,all:async()=>({results:sq.prepare(q).all(...a)}),run:async()=>sq.prepare(q).run(...a)};}
 const db={prepare:stmt,batch:async list=>list.map(s=>sq.prepare(s.q).run(...s.a))};
@@ -11,7 +11,7 @@ const env={TLR_HOST:"https://scanner.invalid",TLR_API_KEY:"fake-test-key"};
 const row=id=>sq.prepare("SELECT * FROM bc_initial_calls WHERE call_id=?").get(String(id));
 let calls=[], answer=()=>new Response("{}",{status:404});
 const fetcher=async(url,opts)=>{calls.push(url);assert.equal(opts.redirect,"error");assert.equal(opts.headers.Authorization,"Bearer fake-test-key");return answer(url);};
-const tick=now=>recoverInitialDue(db,env,junk,{now,fetcher});
+const tick=now=>recoverInitialDue(db,env,junk,{now,clock:()=>now,fetcher});
 assert.equal((await enqueueInitial(db,alert(1,"Synthetic readable dispatch"),junk,t)).state,"ready");
 assert.equal((await enqueueInitial(db,alert(1),junk,t)).state,"duplicate");
 assert.equal((await enqueueInitial(db,alert(0),junk,t)).state,"skipped");
@@ -51,5 +51,29 @@ for (const [callId,successAt] of [[7,2],[8,3]]) {
   assert.equal(attempts,successAt);assert.equal(row(callId).attempts,successAt);assert.equal(row(callId).state,"ready");
 }
 assert.equal(calls.length,12);
+// Scoped alarm never fetches another call, and stops when the injected
+// completeness predicate accepts the evidence (not just readable text).
+let now=t, scheduled=null;
+const alarm={setAlarm:async n=>{scheduled=n;},deleteAlarm:async()=>{scheduled=null;}};
+const complete=p=>p.transcription==="Synthetic complete context and address";
+const advance=callId=>advanceInitialCall(db,env,junk,{callId,alarm,isComplete:complete,clock:()=>now,fetcher});
+await enqueueInitial(db,alert(9,"Readable but incomplete"),junk,t,complete);
+await enqueueInitial(db,alert(10),junk,t,complete);
+assert.equal((await advance(9)).state,"pending");assert.equal(scheduled,t+30000);
+answer=()=>Response.json({callId:9,systemRef:1,talkgroupRef:789,transcript:"Readable but incomplete"});
+now=t+30000;assert.equal((await advance(9)).state,"pending");assert.equal(scheduled,t+60000);assert.equal(row(10).attempts,0);
+answer=()=>Response.json({callId:9,systemRef:1,talkgroupRef:789,transcript:"Synthetic complete context and address"});
+now=t+60000;assert.equal((await advance(9)).state,"ready");assert.equal(scheduled,null);assert.equal(row(9).attempts,2);
+now=t+90000;assert.equal((await advance(9)).state,"ready");assert.equal(row(9).attempts,2);
+now=t+120000;assert.equal((await advance(9)).state,"skipped");assert.equal(row(9).payload,"{}");
+assert.equal((await advance(10)).state,"skipped");assert.equal(row(10).attempts,0);
+// Complete original webhook needs no alarm or fetch.
+await enqueueInitial(db,alert(11,"Synthetic complete context and address"),junk,t,complete);
+now=t;const before=calls.length;assert.equal((await advance(11)).state,"ready");assert.equal(scheduled,null);assert.equal(calls.length,before);
+// A result that returns after the deadline cannot become ready.
+await enqueueInitial(db,alert(12),junk,t,complete);
+now=t+119000;
+answer=()=>{now=t+120001;return Response.json({callId:12,systemRef:1,talkgroupRef:789,transcript:"Synthetic complete context and address"});};
+assert.equal((await advance(12)).state,"skipped");assert.equal(row(12).payload,"{}");assert.equal(scheduled,null);
 sq.close();
 console.log("Initial Dispatch intake: exact call lookup, three-attempt limit, deduplication, lease expiry and identity tests passed");

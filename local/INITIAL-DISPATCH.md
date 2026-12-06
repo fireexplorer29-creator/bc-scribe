@@ -53,6 +53,10 @@ The owner authorizes exactly one kind of automatic follow-up in Initial Dispatch
 
 This exception is specified only; implementation and live testing are pending.
 
+## Stage 2a: scoped alarm and deadline foundation
+
+The intake helper now accepts an injected synchronous completeness predicate and a scoped per-call alarm adapter. It schedules only the next due retrieval, cancels the alarm when ready or discarded, preserves the original deadline, and rejects retrieval results arriving after expiry. It arms recovery before network access and keeps attempt reservations consumed on interruption. Tests use a synthetic completeness predicate and fake clock/alarm; this is not the production incident classifier or a deployed Durable Object. The actual Cloudflare alarm binding, authentication/allowlist wiring, ready-work claim, formatter, map and publication remain pending. No production mode switch yet.
+
 ## Next stages
 
 1. Integrate mode selection, webhook authentication/allowlist, exact-call scheduler, retention, and no legacy poller/AI dispatch in initial mode. Verify actual webhook and single-call API behavior on the installed ThinLine version with a redacted fixture.
