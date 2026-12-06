@@ -23,6 +23,9 @@ jobs:
       - name: Resource optimization regression tests
         run: node local/test-resource-optimization.mjs
 
+      - name: GitHub dispatch regression tests
+        run: node --test local/test-github-dispatch.mjs
+
       - name: Build safeguard tests
         run: node local/test-build-safeguards.mjs
 

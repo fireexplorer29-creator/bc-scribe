@@ -2,6 +2,12 @@ name: TLR Scribe
 
 on:
   workflow_dispatch:
+    inputs:
+      trigger_source:
+        description: 'Trigger source (leave manual for owner runs)'
+        type: choice
+        options: [manual, cloudflare]
+        default: manual
   schedule:
     - cron: "2-57/5 * * * *"
 
@@ -14,7 +20,13 @@ concurrency:
 
 jobs:
   run-scribe:
-    if: ${{ vars.AI_PROCESSING_ENABLED == 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && vars.AI_SCHEDULED_ENABLED == 'true')) }}
+    # Manual runs remain available; exactly one automatic source is authorized.
+    if: >-
+      ${{ vars.AI_PROCESSING_ENABLED == 'true' &&
+          ((github.event_name == 'workflow_dispatch' && inputs.trigger_source == 'manual') ||
+           (vars.AI_SCHEDULED_ENABLED == 'true' &&
+            ((github.event_name == 'schedule' && (vars.AI_SCHEDULE_SOURCE == '' || vars.AI_SCHEDULE_SOURCE == 'github')) ||
+             (github.event_name == 'workflow_dispatch' && inputs.trigger_source == 'cloudflare' && vars.AI_SCHEDULE_SOURCE == 'cloudflare')))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
