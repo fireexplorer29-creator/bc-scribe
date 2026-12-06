@@ -78,7 +78,7 @@ assert.equal((await request("api/initial-review",{headers:{...headers,Origin:"ht
 assert.equal((await request("api/initial-review",{method:"POST",headers:{...headers,"Content-Type":"application/json"},body:"{}"})).status,405);
 const initial=await (await request("api/initial-review")).json();
 assert.equal(initial.mode,"legacy");assert.equal(initial.binding_ready,false);assert.deepEqual(initial.reviews,[]);
-const {initialSchema,enqueueInitial,claimInitialReady}=await import("./initial-dispatch.mjs");
+const {initialSchema,enqueueInitial,claimInitialReady,finishInitialCall}=await import("./initial-dispatch.mjs");
 const {saveInitialReview}=await import("./initial-review.mjs");
 await initialSchema(DB);
 const receipt=Date.now();
@@ -88,6 +88,25 @@ await saveInitialReview({db:DB,callId:"123",reason:"verified map unavailable",po
 const review=await (await request("api/initial-review")).json();
 assert.equal(review.reviews.length,1);assert.equal(review.reviews[0].reason,"verified map unavailable");assert.ok(!JSON.stringify(review).includes("1456"));
 assert.match(html,/\["initial-review", "Initial Dispatch"\]/);
+const dismiss=(id,opts={})=>request("api/initial-review/dismiss",{method:"POST",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify({call_id:id}),...opts});
+assert.equal((await dismiss("123")).status,409); // still processing
+await finishInitialCall(DB,"123","held");
+assert.equal((await dismiss("123",{headers:{"X-Scribe":"1","Content-Type":"application/json"}})).status,403);
+assert.equal((await dismiss("123",{headers:{...headers,"Content-Type":"application/json",Origin:"https://other.invalid"}})).status,403);
+assert.equal((await dismiss("123")).status,200);
+assert.equal((await dismiss("123")).status,409);
+assert.equal((await dismiss("999")).status,409);
+const dismissed=await (await request("api/initial-review")).json();
+assert.ok(dismissed.reviews[0].dismissed_at);
+assert.equal(dismissed.reviews[0].call_state,"held");
+assert.equal(sq.prepare("SELECT state,payload FROM bc_initial_calls WHERE call_id='123'").get().payload,"{}");
+assert.equal((await request("api/initial-review/dismiss")).status,405);
+const saveMode=mode=>request("api/settings/save",{method:"POST",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify({changes:{BC_REQUESTED_PROCESSING_MODE:mode}})});
+assert.equal((await saveMode("invalid")).status,400);
+assert.equal((await saveMode("initial")).status,200);
+const preference=await (await request("api/initial-review")).json();
+assert.equal(preference.preferred_mode,"initial");assert.equal(preference.mode,"legacy");
+assert.equal(preference.auto_post,false);assert.equal(preference.binding_ready,false);
 const {bcInitialSettings}=await import("./generated/worker.mjs");
 const strict=await bcInitialSettings(env);assert.equal(strict.AUTO_POST,"off");
 sq.prepare("INSERT INTO settings(key,value,secret,updated_at,updated_by) VALUES('AUTO_POST','on',0,?,'owner')").run(Date.now());

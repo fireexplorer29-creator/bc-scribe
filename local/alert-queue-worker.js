@@ -77,19 +77,49 @@ async function bcAiCost(request, env) {
 
 // Read-only Initial Dispatch review and publication status. Never expose
 // raw payload, exact address evidence, tokens, or private provider errors.
-async function bcInitialReview(request, env) {
+async function bcInitialReview(request, env, auth) {
   const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"Content-Type":"application/json","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
   if(request.method!=="GET")return reply({error:"Read-only Initial Dispatch review"},405);
   try{
     const db=dbOf(env);
     if(!db)return reply({error:"Database unavailable"},503);
-    const tables=new Set((await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('bc_initial_calls','bc_initial_reviews','bc_initial_publications','bc_initial_second_tones')").all()).results.map(r=>r.name));
+    const tables=new Set((await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('bc_initial_calls','bc_initial_reviews','bc_initial_publications','bc_initial_second_tones','bc_initial_review_actions')").all()).results.map(r=>r.name));
     const mode=env.BC_PROCESSING_MODE==="initial"?"initial":"legacy";
-    const result={mode,auto_post:env.AUTO_POST==="on",binding_ready:!!env.BC_INITIAL_DISPATCH,counts:[],reviews:[],publications:[],comments:[]};
+    const base=env.__base||env;
+    const canWrite=auth.via==="access"||(auth.via==="token"&&!(base.ACCESS_TEAM&&base.ACCESS_AUD));
+    const result={mode,preferred_mode:env.BC_REQUESTED_PROCESSING_MODE==="initial"?"initial":"legacy",auto_post:env.AUTO_POST==="on",binding_ready:!!env.BC_INITIAL_DISPATCH,can_dismiss:canWrite,counts:[],reviews:[],publications:[],comments:[]};
     if(tables.has("bc_initial_calls"))result.counts=(await db.prepare("SELECT state,COUNT(*) AS count FROM bc_initial_calls GROUP BY state").all()).results;
-    if(tables.has("bc_initial_reviews"))result.reviews=(await db.prepare("SELECT call_id,created_at,reason,category,text FROM bc_initial_reviews ORDER BY created_at DESC,call_id DESC LIMIT 50").all()).results;
+    if(tables.has("bc_initial_reviews")&&tables.has("bc_initial_calls")){
+      const actions=tables.has("bc_initial_review_actions");
+      const join=actions?" LEFT JOIN bc_initial_review_actions a ON a.call_id=r.call_id":"";
+      const dismissed=actions?"a.dismissed_at":"NULL";
+      result.reviews=(await db.prepare("SELECT r.call_id,r.created_at,r.reason,r.category,r.text,c.state AS call_state,"+dismissed+" AS dismissed_at FROM bc_initial_reviews r JOIN bc_initial_calls c ON c.call_id=r.call_id"+join+" ORDER BY r.created_at DESC,r.call_id DESC LIMIT 50").all()).results;
+    }
     if(tables.has("bc_initial_publications"))result.publications=(await db.prepare("SELECT call_id,reserved_at,state,fb_id,text FROM bc_initial_publications ORDER BY reserved_at DESC LIMIT 50").all()).results;
     if(tables.has("bc_initial_second_tones"))result.comments=(await db.prepare("SELECT call_id,original_call_id,reserved_at,state,comment_id FROM bc_initial_second_tones ORDER BY reserved_at DESC LIMIT 50").all()).results;
     return reply(result);
   }catch{return reply({error:"Initial Dispatch review unavailable"},500);}
+}
+
+
+// Dismissal is an owner-only audit action, not publication or deletion.
+// No retry, scheduling, state reopening, or changes to the legacy queue.
+async function bcDismissInitialReview(request,env,auth){
+  const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"Content-Type":"application/json","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
+  if(request.method!=="POST")return reply({error:"Method not allowed"},405);
+  const base=env.__base||env;
+  if(!(auth.via==="access"||(auth.via==="token"&&!(base.ACCESS_TEAM&&base.ACCESS_AUD))))return reply({error:"Owner access required"},403);
+  let input;
+  try{const raw=await request.text();if(raw.length>1024)return reply({error:"Request too large"},413);input=JSON.parse(raw);}catch{return reply({error:"Invalid request"},400);}
+  if(!input||typeof input!=="object"||Object.keys(input).length!==1||typeof input.call_id!=="string"||!/^[1-9]\d{0,15}$/.test(input.call_id)||!Number.isSafeInteger(Number(input.call_id)))return reply({error:"Invalid call identity"},400);
+  try{
+    const db=dbOf(env);
+    if(!db)return reply({error:"Database unavailable"},503);
+    const exists=await db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name IN ('bc_initial_calls','bc_initial_reviews')").first();
+    if(Number(exists.n)!==2)return reply({error:"No held review"},409);
+    await db.prepare("CREATE TABLE IF NOT EXISTS bc_initial_review_actions(call_id TEXT PRIMARY KEY,dismissed_at INTEGER NOT NULL)").run();
+    const row=await db.prepare("INSERT INTO bc_initial_review_actions(call_id,dismissed_at) SELECT r.call_id,? FROM bc_initial_reviews r JOIN bc_initial_calls c ON c.call_id=r.call_id WHERE r.call_id=? AND c.state='held' ON CONFLICT(call_id) DO NOTHING RETURNING call_id").bind(Date.now(),input.call_id).first();
+    if(!row)return reply({error:"Review is not held or already dismissed"},409);
+    return reply({ok:true});
+  }catch{return reply({error:"Dismissal unavailable"},500);}
 }

@@ -139,12 +139,16 @@ replaceChecked(
   1
 );
 
+// Store the owner's preferred mode without changing the active engine.
+// Runtime activation is deliberately separate until transition tests pass.
+replaceChecked('const SETTINGS = [', 'const SETTINGS = [\n  stg("BC_REQUESTED_PROCESSING_MODE", "Bot rules", "enum", "Preferred processing mode", "Saved preference only until Initial Dispatch integration is activated. Does not change the running engine or auto-post switch.", { def: "legacy", options: ["legacy", "initial"] }),', 1);
+
 // Restrict dashboard overrides to explicitly approved presentation and bot settings.
 // Apply the same lock set to the UI, writes, and effective environment.
 replaceChecked(
   'function settingsLocked(env) { return new Set(String(env.SETTINGS_LOCK || "").split(",").map((x) => x.trim().toUpperCase()).filter(Boolean)); }',
   `function settingsLocked(env) {
-  const allowed = new Set(["AUTO_POST", "IMAGE_MAP", "IMAGE_SHAPE", "IMAGES", "STORM_MODE", "STORM_ROUNDUP", "STORM_THRESHOLD", "STORM_END_HOURS", "ROAD_BLOCK_POST"]);
+  const allowed = new Set(["BC_REQUESTED_PROCESSING_MODE", "AUTO_POST", "IMAGE_MAP", "IMAGE_SHAPE", "IMAGES", "STORM_MODE", "STORM_ROUNDUP", "STORM_THRESHOLD", "STORM_END_HOURS", "ROAD_BLOCK_POST"]);
   const locked = new Set(String(env.SETTINGS_LOCK || "").split(",").map((x) => x.trim().toUpperCase()).filter(Boolean));
   for (const key of ["STRUCTURE_FIRE","VEHICLE_FIRE","BRUSH_FIRE","OUTDOOR_BURN","SMOKE_INVESTIGATION","GAS_LEAK_HAZMAT","WIRES_TREES_DOWN","TRANSFORMER_ARCING","CRASH_INJURY","CRASH_FIRE_EMS","CRASH_LAW_ONLY","TRAIN_COLLISION","RESCUE","MISSING_SEARCH","LANDING_ZONE","FIGHT_DISTURBANCE","BURGLARY_BREAKIN","ROBBERY","SHOOTING_STABBING","WEAPONS_COMPLAINT","PURSUIT","ROAD_CLOSURE","PUBLIC_ALERT","AIRPORT_ALERT","MEDICAL","DOMESTIC","OVERDOSE","MENTAL_HEALTH","DEATH_INVESTIGATION","RUNAWAY"]) allowed.add("CATEGORY_" + key);
   for (const key of ["AUTO_POST_DELAY_MINUTES","AUTO_POST_MAX_PER_HOUR","AUTO_POST_MAX_PER_DAY","AUTO_POST_MAX_AGE_MINUTES","STALE_DRAFT_HOURS","CRASH_AUTO_POST_DELAY_MINUTES","FB_PAGE_ID","FB_PAGE_TOKEN","FB_PAGE_TITLE"]) allowed.add(key);
@@ -318,7 +322,7 @@ async function withSettings(env) {`,1);
 // Private, read-only alert queue: keep upstream files unchanged.
 replaceChecked(
   '  const db = await postsDb(env);\n  const body = request.method === "POST" ? safeParse(await request.text()) || {} : {};',
-  '  if (route === "alert-queue") return bcAlertQueue(request, url, env);\n  if (route === "ai-cost") return bcAiCost(request, env);\n  if (route === "initial-review") return bcInitialReview(request, env);\n  const db = await postsDb(env);\n  const body = request.method === "POST" ? safeParse(await request.text()) || {} : {};',
+  '  if (route === "alert-queue") return bcAlertQueue(request, url, env);\n  if (route === "ai-cost") return bcAiCost(request, env);\n  if (route === "initial-review") return bcInitialReview(request, env, auth);\n  if (route === "initial-review/dismiss") return bcDismissInitialReview(request, env, auth);\n  const db = await postsDb(env);\n  const body = request.method === "POST" ? safeParse(await request.text()) || {} : {};',
   1
 );
 replaceChecked('async function handleReview(request, url, env, ctx) {',
