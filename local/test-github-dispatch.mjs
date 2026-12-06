@@ -80,7 +80,7 @@ test("HTTP and ambiguous network failures do not retry same slot; D1 failure sen
   assert.equal((await f.run(f.event,f.env,{fetcher:async()=>new Response(null,{status:403})})).status,403);
   assert.equal((await f.run()).attempted,false);
   const next = {...f.event,scheduledTime:f.event.scheduledTime+300_000};
-  assert.equal((await f.run(next,f.env,{fetcher:async()=>{throw Error("secret must not leak");}})).status,"network error (not retried)");
+  assert.equal((await f.run(next,f.env,{fetcher:async()=>{throw Error("secret must not leak");}})).status,"network error (fetch: Error; not retried)");
   assert.equal((await f.run(next)).attempted,false);
   await assert.rejects(f.run({...next,scheduledTime:next.scheduledTime+300_000},{...f.env,DB:{prepare(){throw Error("D1 unavailable");}}}));
   assert.equal(f.calls.length,0);
@@ -97,4 +97,50 @@ test("workflow keeps manual and automatic gates, concurrency, and budget wiring"
   assert.match(y,/cancel-in-progress: false/);
   assert.ok(y.includes("AI_BUDGET_SECRET:"));
   assert.ok(y.includes("run: python local/openai_runner.py"));
+});
+
+test("default fetch preserves the native global receiver", async () => {
+  const f = fixture();
+  const original = globalThis.fetch;
+  let count = 0;
+  try {
+    globalThis.fetch = async function(url, opts) {
+      if (this !== globalThis) throw new TypeError("Illegal invocation");
+      count++;
+      assert.equal(opts.headers.Authorization, "Bearer " + f.token);
+      assert.equal(opts.signal.aborted, false);
+      return new Response(null, {status: 204});
+    };
+    assert.deepEqual(await dispatchGitHub(f.event, f.env, {now:f.event.scheduledTime}), {attempted:true,status:204});
+    assert.equal(count,1);
+  } finally {
+    globalThis.fetch = original;
+    f.sql.close();
+  }
+});
+test("diagnostics use fixed labels, never exception contents, and do not retry", async () => {
+  const f = fixture();
+  try {
+    const errors = [
+      [new TypeError("Illegal invocation " + f.token), "illegal invocation"],
+      [new TypeError(f.token), "TypeError"],
+      [new DOMException(f.token, "TimeoutError"), "TimeoutError"],
+      [new DOMException(f.token, "AbortError"), "AbortError"],
+      [Object.assign(new Error(f.token), {name:f.token}), "other"]
+    ];
+    for (const [i, [error, kind]] of errors.entries()) {
+      const event = {...f.event, scheduledTime:f.event.scheduledTime+i*300_000};
+      const result = await f.run(event,f.env,{fetcher:async()=>{throw error;}});
+      assert.deepEqual(result,{attempted:true,status:"network error (fetch: "+kind+"; not retried)"});
+      assert.ok(!JSON.stringify(result).includes(f.token));
+      assert.equal((await f.run(event)).attempted,false);
+    }
+  } finally { f.sql.close(); }
+});
+test("HTTP status survives response cleanup failure", async () => {
+  const f = fixture();
+  try {
+    assert.deepEqual(await f.run(f.event,f.env,{fetcher:async()=>({status:403,body:{cancel(){throw Error(f.token);}}})}),{attempted:true,status:403});
+    assert.equal((await f.run()).attempted,false);
+  } finally { f.sql.close(); }
 });

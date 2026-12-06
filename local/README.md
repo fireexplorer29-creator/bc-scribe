@@ -65,4 +65,4 @@ network requests are made by the regression tests. Monitor Worker logs for
 The whole scheduled minute is eligible at :02, :07, etc., including
 nonzero seconds/milliseconds. Eligible skipped attempts log a fixed reason
 (e.g. not configured, already claimed, stale or future schedule); ordinary
-non-dispatch minutes stay quiet. No token or response body is logged.
+non-dispatch minutes stay quiet. The native fetch adapter preserves the Worker global receiver. Network failures report only a fixed stage and error category (including illegal invocation or timeout), never raw exception messages. An HTTP status remains available even if response cleanup fails. No token or response body is logged.

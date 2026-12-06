@@ -4,7 +4,7 @@ const SLOT_MS = 5 * 60_000;
 const OFFSET_MS = 2 * 60_000;
 const MAX_LAG_MS = 2 * 60_000;
 
-export async function dispatchGitHub(event, env, { now = Date.now(), fetcher = fetch } = {}) {
+export async function dispatchGitHub(event, env, { now = Date.now(), fetcher = (...args) => globalThis.fetch(...args) } = {}) {
   const skip = status => ({ attempted: false, status });
   if (env.BC_GITHUB_DISPATCH_ENABLED !== "on") return skip("disabled");
   const scheduled = event?.scheduledTime;
@@ -24,11 +24,16 @@ export async function dispatchGitHub(event, env, { now = Date.now(), fetcher = f
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS bc_github_dispatch (id INTEGER PRIMARY KEY CHECK(id=1), slot INTEGER NOT NULL)").run();
   const claim = await env.DB.prepare("INSERT INTO bc_github_dispatch(id,slot) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET slot=excluded.slot WHERE bc_github_dispatch.slot < excluded.slot RETURNING slot").bind(slot).all();
   if (!claim.results || claim.results.length !== 1) return skip("already claimed");
+  let stage = "timeout setup";
   try {
+    const signal = AbortSignal.timeout(10_000);
+    stage = "fetch";
+    // Workers' native fetch needs its global receiver. The default adapter
+    // above preserves it while keeping injected test fetchers supported.
     const response = await fetcher(ENDPOINT, {
       method: "POST",
       redirect: "error",
-      signal: AbortSignal.timeout(10_000),
+      signal,
       headers: {
         Authorization: "Bearer " + token.trim(),
         Accept: "application/vnd.github+json",
@@ -37,10 +42,17 @@ export async function dispatchGitHub(event, env, { now = Date.now(), fetcher = f
       },
       body: JSON.stringify({ ref: "main", inputs: { trigger_source: "cloudflare" } })
     });
-    // Only status is logged; response contents and credentials are never logged.
-    if (response.body) await response.body.cancel().catch(() => {});
-    return { attempted: true, status: response.status };
-  } catch {
-    return { attempted: true, status: "network error (not retried)" };
+    // Once an HTTP response exists, cleanup failure must not obscure its status.
+    const status = response.status;
+    try { if (response.body) await response.body.cancel(); } catch {}
+    return { attempted: true, status };
+  } catch (error) {
+    // Fixed labels only: never log arbitrary exception text, URLs, headers,
+    // response bodies or credentials. No retry after an ambiguous failure.
+    const kind = error?.name === "TypeError" && /illegal invocation/i.test(String(error?.message))
+      ? "illegal invocation"
+      : ["TypeError", "TimeoutError", "AbortError", "Error"].includes(error?.name)
+        ? error.name : "other";
+    return { attempted: true, status: `network error (${stage}: ${kind}; not retried)` };
   }
 }
