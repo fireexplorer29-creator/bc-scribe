@@ -69,6 +69,10 @@ The generated Worker now recognizes the Cloudflare-only BC_PROCESSING_MODE=initi
 
 Added the per-call Durable Object class and exported it from the Worker entry point. The object stores only the call identity in its own storage; D1 holds the temporary intake payload and atomic state. A recovery alarm is armed before enqueue; alarms are scoped to that call, use the original receipt deadline, and stop retrieval on readiness. A single deadline watchdog remains for abandoned work. Serialized object events and the D1 single-use claim prevent duplicate downstream invocations. Switching out of initial mode cancels pending work and clears payloads; interrupted publication is marked uncertain. The class accepts injected completeness and ready-work handlers for tests. The exported production class deliberately returns 503 until those handlers are implemented and connected; it is not a usable production intake yet. No namespace binding or migration is added to the live configuration. Mocked lifecycle tests cover restart, duplicate delivery, three retrievals, early completion, expired intake and mode cancellation.
 
+## AI cost monitor
+
+The private review dashboard has a manual-refresh AI Costs tab using the existing budget ledger. It separates settled conservative estimates from outstanding reservations, shows today's remaining $0.25 budget, month-to-date totals, daily history and average per settled request. It makes no AI calls and performs no database writes. Historical ledger rows lack token counts and alert attribution; the monitor explicitly reports these as unavailable rather than inferring them. Add usage telemetry to the new formatter's settlement path before showing actual token totals or per-alert averages. This is not a provider invoice or billing cap.
+
 ## Next stages
 
 1. Integrate mode selection, webhook authentication/allowlist, exact-call scheduler, retention, and no legacy poller/AI dispatch in initial mode. Verify actual webhook and single-call API behavior on the installed ThinLine version with a redacted fixture.

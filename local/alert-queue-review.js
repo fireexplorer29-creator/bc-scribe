@@ -31,3 +31,28 @@ async function showAlerts() {
   $("#bcAlertLatest").onclick = ()=>{state.alertBefore=null;route();};
   if (r.next_before) $("#bcAlertOlder").onclick = ()=>{state.alertBefore=r.next_before;route();};
 }
+
+// Private, manual refresh. Historical reservations are not provider invoices.
+async function showAiCost() {
+  setHeader("AI Costs",false,true);
+  const r=await api("ai-cost");
+  if(state.tab!=="ai-cost"||location.hash)return;
+  if(!r.available){$("#main").innerHTML='<div class="box">'+esc(r.reason||"Budget ledger unavailable")+'</div>';return;}
+  const usd=n=>"$"+(n/1000000).toFixed(4);
+  const stat=(label,n)=>'<div class="box" style="gap:3px"><span class="small">'+esc(label)+'</span><strong style="font-size:24px">'+esc(n)+'</strong></div>';
+  const today=r.today,m=r.month_to_date;
+  const used=today.settled_micros+today.reserved_micros;
+  const pct=100*used/r.daily_limit_micros;
+  const daily=r.days.map(x=>'<div class="box"><div class="row"><b>'+esc(x.day)+'</b><span>'+esc(usd(x.settled_micros))+'</span></div><div class="small">'+esc(x.settled_requests)+' settled of '+esc(x.requests)+' reserved requests · '+esc(usd(x.reserved_micros))+' unsettled</div></div>').join("");
+  $("#main").innerHTML='<div class="row">'+stat("Today · settled estimate",usd(today.settled_micros))+stat("Month to date · settled estimate",usd(m.settled_micros))+'</div>'+
+    '<div class="row">'+stat("Remaining daily budget",usd(r.remaining_micros))+stat("Today · unsettled reservations",usd(today.reserved_micros))+'</div>'+
+    '<div class="box"><b>Daily budget utilization: '+esc(pct.toFixed(1))+'%</b><progress aria-label="Daily budget utilization" max="100" value="'+Math.min(100,pct)+'" style="width:100%"></progress>'+
+    '<div class="small">'+esc(usd(used))+' of '+esc(usd(r.daily_limit_micros))+' accounted for today · Central time</div>'+
+    '<div>Today: '+esc(today.settled_requests)+' settled of '+esc(today.requests)+' reserved requests</div>'+
+    '<div>Month: '+esc(m.settled_requests)+' settled of '+esc(m.requests)+' reserved requests · '+esc(usd(m.reserved_micros))+' unsettled</div>'+
+    '<div>Average per settled request this month: '+esc(m.settled_requests?usd(m.settled_micros/m.settled_requests):"Unavailable")+'</div>'+
+    '<div class="small">Conservative internal ledger estimates, not provider invoices. Unsettled reservations count against the budget but may not represent billed usage. Token totals and per-alert averages are unavailable until usage and alert attribution are recorded. Requests outside this ledger and non-AI expenses are excluded.</div>'+
+    '<div class="small">Checked '+esc(r.checked_at)+' · Refresh manually.</div><button class="btn" id="bcCostRefresh">Refresh</button></div>'+
+    '<h3>Daily ledger · '+esc(r.month)+'</h3>'+(daily||'<div class="empty">No recorded requests this month.</div>');
+  $("#bcCostRefresh").onclick=()=>route();
+}

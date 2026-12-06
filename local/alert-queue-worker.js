@@ -45,3 +45,29 @@ async function bcAlertQueue(request, url, env) {
     return reply({error:"Alert queue unavailable"}, 500);
   }
 }
+
+// Read-only aggregate of the existing conservative budget ledger.
+// No AI calls, secrets, request IDs, transcripts, writes or schema migration.
+async function bcAiCost(request, env) {
+  const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"Content-Type":"application/json","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
+  if(request.method!=="GET")return reply({error:"Read-only AI cost monitor"},405);
+  try {
+    const db=dbOf(env);
+    if(!db)return reply({error:"Budget ledger unavailable"},503);
+    const now=new Date();
+    const p=Object.fromEntries(new Intl.DateTimeFormat("en-CA",{timeZone:"America/Chicago",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(now).map(x=>[x.type,x.value]));
+    const day=p.year+"-"+p.month+"-"+p.day,month=day.slice(0,7);
+    const exists=await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='ai_budget_requests'").first();
+    if(!exists)return reply({available:false,day,month,reason:"Budget ledger not installed"});
+    const rows=(await db.prepare("SELECT budget_day AS day,COUNT(*) AS requests,COUNT(actual_micros) AS settled_requests,COALESCE(SUM(actual_micros),0) AS settled_micros,COALESCE(SUM(CASE WHEN actual_micros IS NULL THEN reserved_micros ELSE 0 END),0) AS reserved_micros FROM ai_budget_requests WHERE budget_day>=? AND budget_day<=? GROUP BY budget_day ORDER BY budget_day DESC").bind(month+"-01",day).all()).results||[];
+    const fields=["requests","settled_requests","settled_micros","reserved_micros"];
+    const zero=()=>Object.fromEntries(fields.map(k=>[k,0]));
+    const total=zero();
+    for(const row of rows)for(const k of fields)total[k]+=row[k];
+    const today=rows.find(r=>r.day===day)||zero();
+    const limit=250000; // Matches ai-budget-schema.sql and ai-budget.mjs.
+    return reply({available:true,day,month,time_zone:"America/Chicago",checked_at:now.toISOString(),daily_limit_micros:limit,
+      today,month_to_date:total,remaining_micros:Math.max(0,limit-today.settled_micros-today.reserved_micros),
+      days:rows,token_usage_available:false,per_alert_cost_available:false});
+  } catch {return reply({error:"Budget ledger unavailable"},503);}
+}
