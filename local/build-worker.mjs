@@ -142,7 +142,9 @@ replaceChecked(
   `function settingsLocked(env) {
   const allowed = new Set(["AUTO_POST", "IMAGE_MAP", "IMAGE_SHAPE", "IMAGES", "STORM_MODE", "STORM_ROUNDUP", "STORM_THRESHOLD", "STORM_END_HOURS", "ROAD_BLOCK_POST"]);
   const locked = new Set(String(env.SETTINGS_LOCK || "").split(",").map((x) => x.trim().toUpperCase()).filter(Boolean));
-  for (const key of ["MEDICAL", "DOMESTIC", "OVERDOSE", "MENTAL_HEALTH", "DEATH_INVESTIGATION", "RUNAWAY"]) allowed.add("CATEGORY_" + key);
+  for (const key of ["STRUCTURE_FIRE","VEHICLE_FIRE","BRUSH_FIRE","OUTDOOR_BURN","SMOKE_INVESTIGATION","GAS_LEAK_HAZMAT","WIRES_TREES_DOWN","TRANSFORMER_ARCING","CRASH_INJURY","CRASH_FIRE_EMS","CRASH_LAW_ONLY","TRAIN_COLLISION","RESCUE","MISSING_SEARCH","LANDING_ZONE","FIGHT_DISTURBANCE","BURGLARY_BREAKIN","ROBBERY","SHOOTING_STABBING","WEAPONS_COMPLAINT","PURSUIT","ROAD_CLOSURE","PUBLIC_ALERT","AIRPORT_ALERT","MEDICAL","DOMESTIC","OVERDOSE","MENTAL_HEALTH","DEATH_INVESTIGATION","RUNAWAY"]) allowed.add("CATEGORY_" + key);
+  for (const key of ["AUTO_POST_DELAY_MINUTES","AUTO_POST_MAX_PER_HOUR","AUTO_POST_MAX_PER_DAY","AUTO_POST_MAX_AGE_MINUTES","STALE_DRAFT_HOURS","CRASH_AUTO_POST_DELAY_MINUTES","FB_PAGE_ID","FB_PAGE_TOKEN","FB_PAGE_TITLE"]) allowed.add(key);
+  for (const key of ["FB_PAGE_COUNTIES","FB_PAGES"]) locked.add(key);
   for (const def of SETTINGS) if (!allowed.has(def.key)) locked.add(def.key);
   return locked;
 }`,
@@ -150,7 +152,7 @@ replaceChecked(
 );
 replaceChecked(
   'function panelAllowed(env, key) { return !CLOUDFLARE_ONLY.includes(key) && !!settingDef(key) && !settingsLocked(env).has(key); }',
-  'function panelAllowed(env, key) { return SETTINGS.some((def) => def.key === key) && !CLOUDFLARE_ONLY.includes(key) && !settingsLocked(env).has(key); }',
+  'function panelAllowed(env, key) { return (SETTINGS.some((def) => def.key === key) || ["FB_PAGE_ID","FB_PAGE_TOKEN","FB_PAGE_TITLE"].includes(key)) && !CLOUDFLARE_ONLY.includes(key) && !settingsLocked(env).has(key); }',
   1
 );
 
@@ -167,14 +169,27 @@ replaceChecked("    const note = String(a.note || \"\").trim().slice(0, 300);\n 
 
 
 // BC classification gate: preserve upstream caps, content and map safeguards.
-replaceChecked("function autoPostHold(env, text) {", "function bcCategoryHold(category) {\n  return typeof category === \"string\" && /^(?:structure_fire|vehicle_fire|brush_fire|outdoor_burn|smoke_investigation|gas_leak_hazmat|wires_trees_down|transformer_arcing|crash_injury|crash_fire_ems|crash_law_only|rescue|missing_search|fight_disturbance|burglary_breakin|robbery|shooting_stabbing|weapons_complaint|pursuit|road_closure|public_alert|airport_alert|train_collision|landing_zone)$/.test(category) ? null : \"incident category requires owner approval\";\n}\nasync function bcStoredCategoryHold(db, row) {\n  const c = await db.prepare(\"SELECT category, post_version FROM bc_post_classification WHERE post_id = ?1\").bind(row.id).first();\n  if (!c || c.post_version !== row.version) return \"missing or stale incident classification\";\n  return bcCategoryHold(c.category);\n}\nfunction autoPostHold(env, text) {", 1);
-replaceChecked("let held = scheduled ? autoPostHold(env, text) : null;", "let held = scheduled ? (bcCategoryHold(a.category) || autoPostHold(env, text)) : null;", 1);
+replaceChecked("function autoPostHold(env, text) {", "function bcCategoryHold(env, category) {\n  return typeof category === \"string\" && /^(?:structure_fire|vehicle_fire|brush_fire|outdoor_burn|smoke_investigation|gas_leak_hazmat|wires_trees_down|transformer_arcing|crash_injury|crash_fire_ems|crash_law_only|rescue|missing_search|fight_disturbance|burglary_breakin|robbery|shooting_stabbing|weapons_complaint|pursuit|road_closure|public_alert|airport_alert|train_collision|landing_zone)$/.test(category) ? (String(env[\"CATEGORY_\" + category.toUpperCase()] || \"post\") === \"auto\" ? null : \"category is not enabled for automatic publishing\") : \"incident category requires owner approval\";\n}\nasync function bcStoredCategoryHold(env, db, row) {\n  const c = await db.prepare(\"SELECT category, post_version FROM bc_post_classification WHERE post_id = ?1\").bind(row.id).first();\n  if (!c || c.post_version !== row.version) return \"missing or stale incident classification\";\n  return bcCategoryHold(env, c.category);\n}\nfunction autoPostHold(env, text) {", 1);
+replaceChecked("let held = scheduled ? autoPostHold(env, text) : null;", "let held = scheduled ? (bcCategoryHold(env, a.category) || autoPostHold(env, text)) : null;", 1);
 replaceChecked("SELECT id, text, image FROM posts WHERE state = 'scheduled' AND auto_post_at <= ?1 ORDER BY id LIMIT 5", "SELECT id, text, image, version FROM posts WHERE state = 'scheduled' AND auto_post_at <= ?1 ORDER BY id LIMIT 5", 1);
-replaceChecked("const held = autoPostHold(env, r.text) || mapHold(env, r.image);", "const held = (await bcStoredCategoryHold(db, r)) || autoPostHold(env, r.text) || mapHold(env, r.image);", 1);
+replaceChecked("const held = autoPostHold(env, r.text) || mapHold(env, r.image);", "const held = (await bcStoredCategoryHold(env, db, r)) || autoPostHold(env, r.text) || mapHold(env, r.image);", 1);
 replaceChecked("try { await publishPost(env, r.id, \"worker\"); console.log(\"auto-post published\", r.id); }", "try { await publishPost(env, r.id, \"worker\", r.version); console.log(\"auto-post published\", r.id); }", 1);
-replaceChecked("  // Claim it so two publishes can't race (cron + button).", "  if (by !== \"owner\") {\n    if (cur.state !== \"scheduled\") throw new Error(\"automatic publication requires a scheduled post\");\n    const held = String(env.AUTO_POST || \"off\").toLowerCase() !== \"on\" ? \"AUTO_POST is off\" : (await bcStoredCategoryHold(db, cur)) || autoPostHold(env, cur.text) || mapHold(env, cur.image);\n    if (held) {\n      await changePost(env, cur.id, \"worker\", cur.version, { state: \"draft\", auto_post_at: null }, \"held: \" + held);\n      throw new Error(\"auto-post held: \" + held);\n    }\n  }\n  // Claim it so two publishes can't race (cron + button).", 1);
+replaceChecked("  // Claim it so two publishes can't race (cron + button).", "  if (by !== \"owner\") {\n    if (cur.state !== \"scheduled\") throw new Error(\"automatic publication requires a scheduled post\");\n    const held = String(env.AUTO_POST || \"off\").toLowerCase() !== \"on\" ? \"AUTO_POST is off\" : (await bcStoredCategoryHold(env, db, cur)) || autoPostHold(env, cur.text) || mapHold(env, cur.image);\n    if (held) {\n      await changePost(env, cur.id, \"worker\", cur.version, { state: \"draft\", auto_post_at: null }, \"held: \" + held);\n      throw new Error(\"auto-post held: \" + held);\n    }\n  }\n  // Claim it so two publishes can't race (cron + button).", 1);
 replaceChecked("WHERE id = ?2 AND state = ?3 RETURNING id\").bind(Date.now(), cur.id, cur.state).first();", "WHERE id = ?2 AND state = ?3 AND version = ?4 RETURNING id\").bind(Date.now(), cur.id, cur.state, cur.version).first();", 1);
 replaceChecked("  const next = { ...cur, ...fields };", "  if (cur.state === \"scheduled\" && fields.text != null && fields.text !== cur.text) {\n    fields = { ...fields, state: \"draft\", auto_post_at: null };\n  }\n  const next = { ...cur, ...fields };", 1);
+
+
+// Show actual main Page settings even before credentials have been entered.
+replaceChecked('const pageKeys = rows.map((r) => r.key).filter((k) => !SETTING_BY_KEY.has(k) && settingDef(k));',
+  'const pageKeys = [...new Set(["FB_PAGE_ID","FB_PAGE_TOKEN","FB_PAGE_TITLE","FB_PAGE_COUNTIES", ...rows.map((r) => r.key).filter((k) => !SETTING_BY_KEY.has(k) && settingDef(k))])];', 1);
+replaceChecked('locked: locked.has(def.key),', 'locked: !panelAllowed(base, def.key),', 1);
+// BC uses GitHub Actions, not the optional upstream Claude wake mechanism.
+replaceChecked('sec("Claude", [', 'sec("Processing", [', 1);
+replaceChecked('env.CLAUDE_FIRE_URL && env.CLAUDE_FIRE_TOKEN ? row("ok", "Main task trigger", "set") : row("bad", "Main task trigger", "missing", "⚙️ Settings → Wakes: the main task trigger address and token, from the scheduled task\'s API trigger."),',
+  'row("info", "Processing engine", "OpenAI via GitHub Actions", "Check the TLR Scribe workflow and its processing, scheduling and budget variables in GitHub; this Worker cannot verify them."),', 1);
+replaceChecked('env.CLAUDE_FIRE_URL_LIGHT && env.CLAUDE_FIRE_TOKEN_LIGHT ? row("ok", "Light task trigger", "set") : row("info", "Light task trigger", "not set (optional: routine traffic goes to the main task)"),',
+  'row("info", "Claude task triggers", "not required for BC Scribe"),', 1);
+replaceChecked('row("info", "Last wake", ago(await kv("wake:last"))),', 'row("info", "GitHub runner status", "verify in GitHub Actions"),', 1);
 
 writeFileSync(output, code, "utf8");
 

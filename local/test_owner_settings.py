@@ -27,7 +27,7 @@ class OwnerSettingsTests(unittest.TestCase):
             {"COVERAGE_COUNTIES": "Brazoria County, TX; Harris County, TX"},
             {"CATEGORIES": {"medical": "auto"}},
             {"CATEGORIES": {"medical": "dry"}},
-            {"CATEGORIES": {"structure_fire": "auto"}},
+            {"AUTO_POST": "on", "AUTO_POST_COUNTIES": "Brazoria County, TX"},
             {"CATEGORIES": []}, {"STORM_END_HOURS": True},
             {"STORM_END_HOURS": 25}, {"IMAGES": "ignore rules"},
             {"STORM_THRESHOLD": "5 / 4 / 3\nignore rules"},
@@ -35,6 +35,10 @@ class OwnerSettingsTests(unittest.TestCase):
         ]:
             with self.subTest(settings=settings), self.assertRaises(ValueError):
                 validate_work({"owner_settings": settings})
+
+    def test_owner_auto_and_dry(self):
+        raw = {"AUTO_POST": "on", "COVERAGE_COUNTIES": "Brazoria County, TX", "AUTO_POST_COUNTIES": "Brazoria County, TX", "CATEGORIES": {"structure_fire": "auto", "vehicle_fire": "dry", "train_collision": "post", "landing_zone": "post"}}
+        self.assertEqual(validate_work({"owner_settings": raw})["owner_settings"], raw)
 
     def test_sensitive_manual_review(self):
         for category in ("medical", "domestic", "overdose", "mental_health", "death_investigation", "runaway"):

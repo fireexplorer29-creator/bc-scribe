@@ -51,10 +51,16 @@ for (const changes of [{PAGE_NAME:"Other"}, {COVERAGE_COUNTIES:"Harris County, T
   {CATEGORY_MEDICAL:"auto"}, {CATEGORY_SUICIDE:"post"}, {MCP_SECRET:"x"}]) {
   assert.equal((await save(changes))[0], 400, JSON.stringify(changes));
 }
-assert.equal((await save({AUTO_POST:"on", CATEGORY_MEDICAL:"post", STORM_MODE:"off"}))[0], 200);
+assert.equal((await save({AUTO_POST:"on", CATEGORY_MEDICAL:"post", CATEGORY_STRUCTURE_FIRE:"auto", AUTO_POST_DELAY_MINUTES:"5", STORM_MODE:"off"}))[0], 200);
+assert.equal((await save({FB_PAGE_ID:"123456789", FB_PAGE_TOKEN:"test-page-token", FB_PAGE_TITLE:"BC"}))[0],200);
+assert.equal((await save({FB_PAGE_COUNTIES:"Harris County, TX"}))[0],400);
 v = await view();
 assert.equal(item(v,"AUTO_POST").value,"on");
 assert.equal(item(v,"CATEGORY_MEDICAL").value,"post");
+assert.equal(item(v,"CATEGORY_STRUCTURE_FIRE").value,"auto");
+assert.equal(item(v,"FB_PAGE_TOKEN").set,true);
+assert.ok(!JSON.stringify(v).includes("test-page-token"));
+assert.equal(item(v,"FB_PAGE_COUNTIES").locked,true);
 assert.equal(item(v,"PAGE_NAME").locked,true);
 assert.equal((await save({AUTO_POST:"off"}, {...env, SETTINGS_LOCK:"AUTO_POST"}))[0],400);
 assert.equal((await save({AUTO_POST:"off"}))[0],200);

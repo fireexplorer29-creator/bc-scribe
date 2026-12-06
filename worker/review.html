@@ -239,7 +239,25 @@ function sxField(it) {
   return `<div class="box sxrow" style="gap:6px"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><b>${esc(it.label || key)}</b><span>${badge}</span></div>
     ${it.help ? `<div class="small">${esc(it.help)}</div>` : ""}${it.unreadable ? `<div class="small" style="color:var(--red)">⚠️ Saved, but it can't be decrypted (SETTINGS_KEY changed). Enter it again.${it.cloudflare_set ? " Until then Cloudflare's value is used." : ""}</div>` : ""}${input}${clear}${key in state.sx.changes ? `<div class="small" style="color:var(--crash)">Not saved yet${state.sx.changes[key] == null ? " · will be cleared" : ""}</div>` : ""}</div>`;
 }
-function sxRedraw() { const y = window.scrollY; drawSettings(); window.scrollTo(0, y); }
+function sxRedraw() {
+  const y = window.scrollY;
+  const opened = [...document.querySelectorAll("details.sxg")].map(d => d.open);
+  drawSettings();
+  document.querySelectorAll("details.sxg").forEach((d,i) => { if (opened[i] !== undefined) d.open = opened[i]; });
+  window.scrollTo(0, y);
+}
+function sxExpandAll(open) {
+  for (const g of state.sx.d.groups) state.sx.adv[g] = open;
+  drawSettings();
+  document.querySelectorAll("details.sxg").forEach(d => { d.open = open; });
+}
+function sxExport() {
+  const d = state.sx.d;
+  const safe = (it) => ({key:it.key, group:it.group, source:it.source, locked:it.locked, ...(it.type === "secret" ? {configured:!!it.set} : ["enum","int","counties","wxcounties"].includes(it.type) ? {value:it.value ?? it.def ?? null} : {configured:!!it.value})});
+  const data = {exported_at:new Date().toISOString(), panel_off:d.panel_off, encryption:d.encryption, settings:[...d.items,...d.pages].map(safe), cloudflare_only:d.cloudflare_only.map(x=>({key:x.key,configured:!!x.set}))};
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));
+  const a = document.createElement("a"); a.href=url; a.download="bc-scribe-settings.json"; a.click(); setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
 function drawSettings() {
   const { d } = state.sx;
   const top = [];
@@ -264,7 +282,7 @@ function drawSettings() {
         : `<button class="rbtn" onclick="state.sx.adv['${g}']=true;state.sx.open='${g}';sxRedraw()">Show ${adv.length} advanced</button>`) : ""}
     </div></details>`;
   }).join("");
-  $("#main").innerHTML = top.join("") + `
+  $("#main").innerHTML = top.join("") + `<div class="row" style="flex-wrap:wrap"><button class="btn" type="button" onclick="sxExpandAll(true)">Expand all</button><button class="btn" type="button" onclick="sxExpandAll(false)">Collapse all</button><button class="btn" type="button" onclick="sxExport()">Export settings (redacted)</button></div>
     <details class="sxg" ${state.sx.open === "Pages" ? "open" : ""} ontoggle="if(this.open)state.sx.open='Pages'"><summary><h2 style="display:inline">Facebook Pages</h2></summary><div id="sxpages" style="display:flex;flex-direction:column;gap:10px;margin-top:10px">${pagesManager()}</div></details>
     ${groups}
     <details class="sxg" ontoggle="if(this.open)sxHistory()"><summary><h2 style="display:inline">Change history</h2></summary><div id="sxhist" class="small" style="margin-top:10px">Loading…</div></details>
@@ -355,7 +373,7 @@ function pagesManager() {
       <div class="row"><button class="btn" type="button" onclick="testPage('${k}')">Test connection</button>${k !== "main" && !ro ? `<button class="btn danger" type="button" onclick="removePage('${k}')">Remove</button>` : ""}</div>
       <div class="small" id="pt_${k}"></div></div>`;
   };
-  return ["main", ...pageKeys()].map(card).join("") + (ro ? "" : `<button class="btn" type="button" onclick="addPage()">Add a Page</button>`)
+  return ["main", ...pageKeys()].map(card).join("") + (ro || sxItem("FB_PAGE_COUNTIES").locked ? "" : `<button class="btn" type="button" onclick="addPage()">Add a Page</button>`)
     + `<button class="btn" type="button" onclick="previewPages()">Check where each county's posts go</button><div id="sxprev"></div>`;
 }
 function addPage() {
