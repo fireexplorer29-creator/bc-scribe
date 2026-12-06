@@ -73,3 +73,23 @@ async function bcAiCost(request, env) {
       days:rows,initial_usage:usage?.alerts?usage:null,token_usage_available:!!usage?.alerts,per_alert_cost_available:!!usage?.alerts});
   } catch {return reply({error:"Budget ledger unavailable"},503);}
 }
+
+
+// Read-only Initial Dispatch review and publication status. Never expose
+// raw payload, exact address evidence, tokens, or private provider errors.
+async function bcInitialReview(request, env) {
+  const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"Content-Type":"application/json","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
+  if(request.method!=="GET")return reply({error:"Read-only Initial Dispatch review"},405);
+  try{
+    const db=dbOf(env);
+    if(!db)return reply({error:"Database unavailable"},503);
+    const tables=new Set((await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('bc_initial_calls','bc_initial_reviews','bc_initial_publications','bc_initial_second_tones')").all()).results.map(r=>r.name));
+    const mode=env.BC_PROCESSING_MODE==="initial"?"initial":"legacy";
+    const result={mode,auto_post:env.AUTO_POST==="on",binding_ready:!!env.BC_INITIAL_DISPATCH,counts:[],reviews:[],publications:[],comments:[]};
+    if(tables.has("bc_initial_calls"))result.counts=(await db.prepare("SELECT state,COUNT(*) AS count FROM bc_initial_calls GROUP BY state").all()).results;
+    if(tables.has("bc_initial_reviews"))result.reviews=(await db.prepare("SELECT call_id,created_at,reason,category,text FROM bc_initial_reviews ORDER BY created_at DESC,call_id DESC LIMIT 50").all()).results;
+    if(tables.has("bc_initial_publications"))result.publications=(await db.prepare("SELECT call_id,reserved_at,state,fb_id,text FROM bc_initial_publications ORDER BY reserved_at DESC LIMIT 50").all()).results;
+    if(tables.has("bc_initial_second_tones"))result.comments=(await db.prepare("SELECT call_id,original_call_id,reserved_at,state,comment_id FROM bc_initial_second_tones ORDER BY reserved_at DESC LIMIT 50").all()).results;
+    return reply(result);
+  }catch{return reply({error:"Initial Dispatch review unavailable"},500);}
+}

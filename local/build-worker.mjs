@@ -295,10 +295,30 @@ replaceChecked(
   1
 );
 
+// Strict Initial Dispatch settings adapter; never fall back to stale or
+// base values when a permitted dashboard override cannot be read.
+replaceChecked("async function withSettings(env) {", `export async function bcInitialSettings(env) {
+  const base=env?.__base || env;
+  if(!base || !dbOf(base)) throw Error("settings database unavailable");
+  if(panelOff(base)) return base;
+  const rows=await panelRows(base,true);
+  const out={...base};
+  for(const r of rows){
+    if(!panelAllowed(base,r.key)) continue;
+    const def=settingDef(r.key);
+    if(!def || Boolean(r.secret)!==(def.type==="secret")) throw Error("invalid setting type");
+    const value=r.secret?(await secretOf(base,r)).v:r.value;
+    if(typeof value!=="string") throw Error("setting unavailable");
+    out[r.key]=cleanSetting(base,def,value);
+  }
+  return out;
+}
+async function withSettings(env) {`,1);
+
 // Private, read-only alert queue: keep upstream files unchanged.
 replaceChecked(
   '  const db = await postsDb(env);\n  const body = request.method === "POST" ? safeParse(await request.text()) || {} : {};',
-  '  if (route === "alert-queue") return bcAlertQueue(request, url, env);\n  if (route === "ai-cost") return bcAiCost(request, env);\n  const db = await postsDb(env);\n  const body = request.method === "POST" ? safeParse(await request.text()) || {} : {};',
+  '  if (route === "alert-queue") return bcAlertQueue(request, url, env);\n  if (route === "ai-cost") return bcAiCost(request, env);\n  if (route === "initial-review") return bcInitialReview(request, env);\n  const db = await postsDb(env);\n  const body = request.method === "POST" ? safeParse(await request.text()) || {} : {};',
   1
 );
 replaceChecked('async function handleReview(request, url, env, ctx) {',
@@ -326,9 +346,9 @@ for (const [from, to] of [
   html = html.replace(from, () => to);
 }
 for (const [from,to] of [
-  ['const TABS = [["draft", "Drafts"],', 'const TABS = [["draft", "Drafts"], ["alerts", "Alerts"], ["ai-cost", "AI Costs"],'],
-  ['    if (state.tab === "logs") return await showLogs();', '    if (state.tab === "alerts") return await showAlerts();\n    if (state.tab === "ai-cost") return await showAiCost();\n    if (state.tab === "logs") return await showLogs();'],
-  ['["fixes", "radios", "settings"].includes(state.tab)', '["fixes", "radios", "settings", "alerts", "ai-cost"].includes(state.tab)'],
+  ['const TABS = [["draft", "Drafts"],', 'const TABS = [["draft", "Drafts"], ["alerts", "Alerts"], ["ai-cost", "AI Costs"], ["initial-review", "Initial Dispatch"],'],
+  ['    if (state.tab === "logs") return await showLogs();', '    if (state.tab === "alerts") return await showAlerts();\n    if (state.tab === "ai-cost") return await showAiCost();\n    if (state.tab === "initial-review") return await showInitialReview();\n    if (state.tab === "logs") return await showLogs();'],
+  ['["fixes", "radios", "settings"].includes(state.tab)', '["fixes", "radios", "settings", "alerts", "ai-cost", "initial-review"].includes(state.tab)'],
   ['async function showLogs(quiet) {', readFileSync(new URL("./alert-queue-review.js", import.meta.url), "utf8") + '\nasync function showLogs(quiet) {']
 ]) {
   if (html.split(from).length !== 2) throw new Error("Alert queue UI compatibility check failed");

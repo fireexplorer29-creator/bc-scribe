@@ -57,3 +57,18 @@ async function showAiCost() {
     '<h3>Daily ledger · '+esc(r.month)+'</h3>'+(daily||'<div class="empty">No recorded requests this month.</div>');
   $("#bcCostRefresh").onclick=()=>route();
 }
+
+
+async function showInitialReview(){
+  setHeader("Initial Dispatch",false,true);
+  const r=await api("initial-review");
+  if(state.tab!=="initial-review"||location.hash)return;
+  const date=n=>new Intl.DateTimeFormat("en-US",{timeZone:"America/Chicago",dateStyle:"medium",timeStyle:"short"}).format(n);
+  const entries=(items,render)=>items.map(render).join("")||'<div class="empty">No records.</div>';
+  $("#main").innerHTML='<div class="box"><b>Processing mode: '+esc(r.mode==="initial"?"Initial Dispatch":"Legacy tracking")+'</b><div>Automatic publishing: '+(r.auto_post?"On":"Off")+' · Event binding: '+(r.binding_ready?"Present":"Not configured")+'</div><div class="small">Read-only status. No automatic retry or scheduling. Refresh manually. Mode selection is not enabled here yet.</div><button class="btn" id="bcInitialRefresh">Refresh</button></div>'+
+    '<div class="box"><b>Retained call states</b>'+entries(r.counts,a=>'<div>'+esc(a.state)+': '+esc(a.count)+'</div>')+'</div>'+
+    '<h3>Owner review · latest 50</h3>'+entries(r.reviews,a=>'<div class="box"><b>Call '+esc(a.call_id)+'</b><div class="small">'+esc(date(a.created_at))+'</div><div>'+esc(a.reason)+'</div>'+(a.text?'<div class="log">'+esc(a.text)+'</div>':'<div class="small">No verified public draft.</div>')+'</div>')+
+    '<h3>Photo publication attempts · latest 50</h3>'+entries(r.publications,a=>'<div class="box"><b>'+esc(a.state)+' · Call '+esc(a.call_id)+'</b><div class="small">'+esc(date(a.reserved_at))+'</div><div class="log">'+esc(a.text)+'</div>'+(a.fb_id?'<div>Facebook ID: '+esc(a.fb_id)+'</div>':'<div class="small">No confirmed Facebook ID. Check Facebook before manual action.</div>')+'</div>')+
+    '<h3>Second-tone attempts · latest 50</h3>'+entries(r.comments,a=>'<div class="box"><b>'+esc(a.state)+' · Call '+esc(a.call_id)+'</b><div>Original call '+esc(a.original_call_id)+'</div><div class="small">'+esc(date(a.reserved_at))+'</div></div>');
+  $("#bcInitialRefresh").onclick=()=>route();
+}
