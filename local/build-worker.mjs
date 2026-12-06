@@ -180,6 +180,22 @@ replaceChecked("WHERE id = ?2 AND state = ?3 RETURNING id\").bind(Date.now(), cu
 replaceChecked("  const next = { ...cur, ...fields };", "  if (cur.state === \"scheduled\" && fields.text != null && fields.text !== cur.text) {\n    fields = { ...fields, state: \"draft\", auto_post_at: null };\n  }\n  const next = { ...cur, ...fields };", 1);
 
 
+// Fail closed for automatic publishing if either protected county setting or the
+// actual place field is absent, ambiguous, or outside the approved coverage.
+// New auto-posts must use the current one-line header; legacy posts remain drafts.
+replaceChecked("function autoPostHold(env, text) {", String.raw`function bcCountyHold(env, text) {
+  if (env.COVERAGE_COUNTIES !== "Brazoria County, TX" || env.AUTO_POST_COUNTIES !== "Brazoria County, TX") return "Brazoria County publishing limits are not explicitly configured";
+  const parts = String(text || "").split("\n", 1)[0].split(" · ").map(p => p.trim());
+  if (parts.length !== 3 && parts.length !== 4) return "missing or ambiguous incident place";
+  const place = parts[parts.length - 2], date = parts[parts.length - 1];
+  if (!/^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}, \d{4}, \d{1,2}:\d{2} (?:AM|PM)$/.test(date)) return "missing or ambiguous incident date";
+  if (!/^(?:[^,·]+, )?Brazoria County, TX$/i.test(place) || /\bcounty\b/i.test(place.slice(0, - "Brazoria County, TX".length)) || parts.slice(0, -2).some(p => /\bcounty,\s*[A-Z]{2}\b/i.test(p))) return "incident place is not unambiguously Brazoria County, TX";
+  return null;
+}
+function autoPostHold(env, text) {
+  const countyHold = bcCountyHold(env, text);
+  if (countyHold) return countyHold;`, 1);
+
 // Show actual main Page settings even before credentials have been entered.
 replaceChecked('const source = p && !locked.has(def.key) ? "panel" : cf != null ? "cloudflare" : "default";', 'const source = p && panelAllowed(base, def.key) ? "panel" : cf != null ? "cloudflare" : "default";', 1);
 replaceChecked('const pageKeys = rows.map((r) => r.key).filter((k) => !SETTING_BY_KEY.has(k) && settingDef(k));',

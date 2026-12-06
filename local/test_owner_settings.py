@@ -42,12 +42,12 @@ class OwnerSettingsTests(unittest.TestCase):
 
     def test_schedule_guard(self):
         settings = {"AUTO_POST": "on", "COVERAGE_COUNTIES": "Brazoria County, TX", "AUTO_POST_COUNTIES": "Brazoria County, TX", "CATEGORIES": {"structure_fire": "auto", "medical": "post"}}
-        args = {"text": "Structure Fire · Brazoria County, TX\nDetails", "category": "structure_fire", "auto_post_minutes": 5}
+        args = {"text": "Structure Fire · Brazoria County, TX · Dec 6, 2026, 10:00 AM\nDetails", "category": "structure_fire", "auto_post_minutes": 5}
         self.assertEqual(guard_post_schedule(dict(args), settings), args)
         for override in ({}, {"AUTO_POST": "off"}, {"CATEGORIES": {"structure_fire": "dry"}}):
             config = {**settings, **override} if override else {}
             self.assertNotIn("auto_post_minutes", guard_post_schedule(dict(args), config))
-        for change in ({"category": "medical"}, {"category": "unknown"}, {"text": "Fire · Harris County, TX\nBrazoria County, TX"}):
+        for change in ({"category": "medical"}, {"category": "unknown"}, {"text": "Fire · Harris County, TX\nBrazoria County, TX"}, {"text": "Fire · Brazoria County, TX · Harris County, TX · Dec 6, 2026, 10:00 AM"}, {"text": "Fire · Brazoria County, TX and Harris County, TX · Dec 6, 2026, 10:00 AM"}, {"text": "Fire · Brazoria County, TX"}, {"text": "Fire · Alvin, Brazoria County, TX · unknown date"}):
             self.assertNotIn("auto_post_minutes", guard_post_schedule({**args, **change}, settings))
 
     def test_sensitive_manual_review(self):
