@@ -25,13 +25,13 @@ Acceptance tests for the live integration: complete webhook (zero lookups), miss
 
 ## End-to-end deadline (owner requirement)
 
-Supersedes the initial 30/60-second retrieval proposal and five-minute pending expiry for live Initial Dispatch Mode. Target automatic Facebook publication with attached map within 60 seconds of the original webhook receipt. The deadline is not reset by a duplicate webhook, transcript retrieval, scheduler retry, or formatter start.
+The owner revised the earlier 60-second deadline to 120 seconds. This supersedes the five-minute pending expiry for live Initial Dispatch Mode. Target automatic Facebook publication with attached map within 120 seconds of the original webhook receipt. The deadline is not reset by a duplicate webhook, transcript retrieval, scheduler retry, or formatter start.
 
-- Proposed timing: first lookup at +15s, second at +30s, only when needed. Begin processing immediately when sufficient context/location is available. Reserve the remaining time for one bounded AI request if necessary, map creation, and publication.
-- Existing one-minute cron and five-minute GitHub dispatch cannot reliably satisfy this deadline. Design and test event-driven orchestration (for example a per-call Durable Object alarm, subject to plan/limits and cost verification) before enabling the mode. Do not use long CPU-bound waits or continuous transcript polling.
+- Proposed timing: first lookup at +30s, second at +60s, only when needed. Begin processing immediately when sufficient context/location is available. Reserve the remaining time for one bounded AI request if necessary, map creation, and publication. Aim to finish formatting/map by +90s, leaving up to 30s for publication checks and Facebook.
+- Existing one-minute cron and five-minute GitHub dispatch cannot reliably satisfy this deadline, especially the second retrieval plus processing. Design and test event-driven orchestration (for example a per-call Durable Object alarm, subject to plan/limits and cost verification) before enabling the mode. Do not use long CPU-bound waits or continuous transcript polling.
 - Carry an absolute deadline through every stage, enforce timeouts within remaining time, and never initiate an automatic Facebook publish after expiry. A third-party request accepted before the deadline can still complete late or have an ambiguous outcome; do not promise an externally guaranteed completion time or retry an uncertain publish automatically.
 - If information, map, budget, privacy checks or owner approval are not ready within the deadline, hold/skip rather than bypass safeguards. Owner-reviewed posts are explicitly outside the automatic publication deadline. Existing configurable automatic posting delays must be reconciled with this mode without overriding safety holds.
-- Stage 1 code still uses the earlier isolated test timings. Change those together with the event-driven integration and deadline regression tests before live use. Test delayed delivery, slow dependencies, duplicate deliveries, expired work, and uncertain Facebook outcomes with a fake clock and mocked services.
+- Stage 1 code already uses the proposed 30/60-second retrieval intervals but still has a five-minute pending expiry and no end-to-end publishing deadline. Implement the 120-second absolute deadline together with event-driven integration and regression tests before live use. Test delayed delivery, slow dependencies, duplicate deliveries, expired work, and uncertain Facebook outcomes with a fake clock and mocked services.
 
 ## Next stages
 
