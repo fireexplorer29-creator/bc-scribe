@@ -1,5 +1,5 @@
 import unittest
-from owner_settings import validate_work
+from owner_settings import validate_work, guard_post_schedule
 
 
 class OwnerSettingsTests(unittest.TestCase):
@@ -39,6 +39,16 @@ class OwnerSettingsTests(unittest.TestCase):
     def test_owner_auto_and_dry(self):
         raw = {"AUTO_POST": "on", "COVERAGE_COUNTIES": "Brazoria County, TX", "AUTO_POST_COUNTIES": "Brazoria County, TX", "CATEGORIES": {"structure_fire": "auto", "vehicle_fire": "dry", "train_collision": "post", "landing_zone": "post"}}
         self.assertEqual(validate_work({"owner_settings": raw})["owner_settings"], raw)
+
+    def test_schedule_guard(self):
+        settings = {"AUTO_POST": "on", "COVERAGE_COUNTIES": "Brazoria County, TX", "AUTO_POST_COUNTIES": "Brazoria County, TX", "CATEGORIES": {"structure_fire": "auto", "medical": "post"}}
+        args = {"text": "Structure Fire · Brazoria County, TX\nDetails", "category": "structure_fire", "auto_post_minutes": 5}
+        self.assertEqual(guard_post_schedule(dict(args), settings), args)
+        for override in ({}, {"AUTO_POST": "off"}, {"CATEGORIES": {"structure_fire": "dry"}}):
+            config = {**settings, **override} if override else {}
+            self.assertNotIn("auto_post_minutes", guard_post_schedule(dict(args), config))
+        for change in ({"category": "medical"}, {"category": "unknown"}, {"text": "Fire · Harris County, TX\nBrazoria County, TX"}):
+            self.assertNotIn("auto_post_minutes", guard_post_schedule({**args, **change}, settings))
 
     def test_sensitive_manual_review(self):
         for category in ("medical", "domestic", "overdose", "mental_health", "death_investigation", "runaway"):

@@ -45,7 +45,7 @@ try {
   );
 
   copyFileSync(
-    join(root, "worker/review.html"),
+    join(root, "local/generated/review.html"),
     join(temporary, "worker/review.html")
   );
   cpSync(

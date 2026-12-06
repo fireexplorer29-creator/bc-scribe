@@ -74,3 +74,20 @@ def validate_work(work):
             cats[key] = value
         clean["CATEGORIES"] = cats
     return {**work, "owner_settings": clean}
+
+
+def guard_post_schedule(args, settings):
+    """Fail closed before forwarding a model-requested automatic schedule."""
+    if "auto_post_minutes" not in args:
+        return args
+    category = args.get("category")
+    header = str(args.get("text", "")).split("\n", 1)[0].casefold()
+    allowed = (isinstance(category, str) and category in CATEGORIES
+               and settings.get("AUTO_POST") == "on"
+               and settings.get("COVERAGE_COUNTIES") == "Brazoria County, TX"
+               and settings.get("AUTO_POST_COUNTIES") == "Brazoria County, TX"
+               and settings.get("CATEGORIES", {}).get(category) == "auto"
+               and "brazoria county, tx" in header)
+    if not allowed:
+        args.pop("auto_post_minutes", None)
+    return args

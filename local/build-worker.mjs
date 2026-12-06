@@ -6,6 +6,7 @@ const output = new URL("./generated/worker.mjs", import.meta.url);
 
 mkdirSync(directory, { recursive: true });
 rmSync(output, { force: true });
+rmSync(new URL("review.html", directory), { force: true });
 
 let code = readFileSync(source, "utf8").replace(/\r\n/g, "\n");
 
@@ -180,6 +181,7 @@ replaceChecked("  const next = { ...cur, ...fields };", "  if (cur.state === \"s
 
 
 // Show actual main Page settings even before credentials have been entered.
+replaceChecked('const source = p && !locked.has(def.key) ? "panel" : cf != null ? "cloudflare" : "default";', 'const source = p && panelAllowed(base, def.key) ? "panel" : cf != null ? "cloudflare" : "default";', 1);
 replaceChecked('const pageKeys = rows.map((r) => r.key).filter((k) => !SETTING_BY_KEY.has(k) && settingDef(k));',
   'const pageKeys = [...new Set(["FB_PAGE_ID","FB_PAGE_TOKEN","FB_PAGE_TITLE","FB_PAGE_COUNTIES", ...rows.map((r) => r.key).filter((k) => !SETTING_BY_KEY.has(k) && settingDef(k))])];', 1);
 replaceChecked('locked: locked.has(def.key),', 'locked: !panelAllowed(base, def.key),', 1);
@@ -191,6 +193,29 @@ replaceChecked('env.CLAUDE_FIRE_URL_LIGHT && env.CLAUDE_FIRE_TOKEN_LIGHT ? row("
   'row("info", "Claude task triggers", "not required for BC Scribe"),', 1);
 replaceChecked('row("info", "Last wake", ago(await kv("wake:last"))),', 'row("info", "GitHub runner status", "verify in GitHub Actions"),', 1);
 
+// Patch only the generated review UI; keep the upstream source and its embedded HTML in sync.
+const htmlLine = code.match(/^const REVIEW_HTML = (".*");$/m);
+if (!htmlLine) throw new Error("Missing upstream embedded review HTML");
+let html = JSON.parse(htmlLine[1]);
+for (const [from, to] of [
+  [
+    "function sxRedraw() { const y = window.scrollY; drawSettings(); window.scrollTo(0, y); }\n",
+    "function sxRedraw() {\n  const y = window.scrollY;\n  const opened = [...document.querySelectorAll(\"details.sxg\")].map(d => d.open);\n  drawSettings();\n  document.querySelectorAll(\"details.sxg\").forEach((d,i) => { if (opened[i] !== undefined) d.open = opened[i]; });\n  window.scrollTo(0, y);\n}\nfunction sxExpandAll(open) {\n  for (const g of state.sx.d.groups) state.sx.adv[g] = open;\n  drawSettings();\n  document.querySelectorAll(\"details.sxg\").forEach(d => { d.open = open; });\n}\nfunction sxExport() {\n  const d = state.sx.d;\n  const safe = (it) => ({key:it.key, group:it.group, source:it.source, locked:it.locked, ...(it.type === \"secret\" ? {configured:!!it.set} : [\"enum\",\"int\",\"counties\",\"wxcounties\"].includes(it.type) ? {value:it.value ?? it.def ?? null} : {configured:!!it.value})});\n  const data = {exported_at:new Date().toISOString(), panel_off:d.panel_off, encryption:d.encryption, settings:[...d.items,...d.pages].map(safe), cloudflare_only:d.cloudflare_only.map(x=>({key:x.key,configured:!!x.set}))};\n  const url = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:\"application/json\"}));\n  const a = document.createElement(\"a\"); a.href=url; a.download=\"bc-scribe-settings.json\"; a.click(); setTimeout(()=>URL.revokeObjectURL(url),1000);\n}\n"
+  ],
+  [
+    "  $(\"#main\").innerHTML = top.join(\"\") + `\n",
+    "  $(\"#main\").innerHTML = top.join(\"\") + `<div class=\"row\" style=\"flex-wrap:wrap\"><button class=\"btn\" type=\"button\" onclick=\"sxExpandAll(true)\">Expand all</button><button class=\"btn\" type=\"button\" onclick=\"sxExpandAll(false)\">Collapse all</button><button class=\"btn\" type=\"button\" onclick=\"sxExport()\">Export settings (redacted)</button></div>\n"
+  ],
+  [
+    "(ro ? \"\" : `<button class=\"btn\" type=\"button\" onclick=\"addPage()\">Add a Page</button>`)",
+    "(ro || sxItem(\"FB_PAGE_COUNTIES\").locked ? \"\" : `<button class=\"btn\" type=\"button\" onclick=\"addPage()\">Add a Page</button>`)"
+  ]
+]) {
+  if (html.split(from).length !== 2) throw new Error("Upstream review HTML compatibility check failed");
+  html = html.replace(from, () => to);
+}
+code = code.replace(htmlLine[0], () => "const REVIEW_HTML = " + JSON.stringify(html) + ";");
+writeFileSync(new URL("review.html", directory), html, "utf8");
 writeFileSync(output, code, "utf8");
 
 console.log("BC Scribe Worker generated successfully.");
