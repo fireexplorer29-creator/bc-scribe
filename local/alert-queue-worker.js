@@ -88,6 +88,8 @@ async function bcInitialReview(request, env, auth) {
     const base=env.__base||env;
     const canWrite=auth.via==="access"||(auth.via==="token"&&!(base.ACCESS_TEAM&&base.ACCESS_AUD));
     const result={mode,preferred_mode:env.BC_REQUESTED_PROCESSING_MODE==="initial"?"initial":"legacy",auto_post:env.AUTO_POST==="on",binding_ready:!!env.BC_INITIAL_DISPATCH,can_dismiss:canWrite,can_change_mode:canWrite&&!panelOff(base)&&panelAllowed(base,"BC_REQUESTED_PROCESSING_MODE"),counts:[],reviews:[],publications:[],comments:[]};
+    try{result.transition=await bcModeReadiness(db,await bcInitialSettings(env));}
+    catch{result.transition={counts:{},blockers:["Fresh transition settings unavailable"],local_clear:false,external_drain_verified:false};}
     if(tables.has("bc_initial_calls"))result.counts=(await db.prepare("SELECT state,COUNT(*) AS count FROM bc_initial_calls GROUP BY state").all()).results;
     if(tables.has("bc_initial_reviews")&&tables.has("bc_initial_calls")){
       const actions=tables.has("bc_initial_review_actions");
@@ -122,4 +124,45 @@ async function bcDismissInitialReview(request,env,auth){
     if(!row)return reply({error:"Review is not held or already dismissed"},409);
     return reply({ok:true});
   }catch{return reply({error:"Dismissal unavailable"},500);}
+}
+
+
+// Durable reverse deduplication, independent of the runtime enable flag.
+// Read only; a database failure propagates rather than replaying the call.
+// Batch poll identities so this is not a D1 request per transcript.
+export async function bcInitialHistory(env,callIds){
+  const found=new Set(),db=dbOf(env);
+  if(!db)return found;
+  const ids=[...new Set(callIds.filter(v=>(typeof v==="string"||typeof v==="number")&&/^[1-9]\d*$/.test(String(v))&&Number.isSafeInteger(Number(v))).map(String))];
+  if(!ids.length)return found;
+  if(!await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='bc_initial_calls'").first())return found;
+  for(let i=0;i<ids.length;i+=80){
+    const batch=ids.slice(i,i+80);
+    const rows=await db.prepare("SELECT call_id FROM bc_initial_calls WHERE call_id IN ("+batch.map(()=>"?").join(",")+")").bind(...batch).all();
+    for(const r of rows.results||[])found.add(r.call_id);
+  }
+  return found;
+}
+
+// Read-only transition preflight. A clean snapshot is NOT a lock or proof
+// that a previous deployment, external runner, or Facebook request drained.
+async function bcModeReadiness(db,settings){
+  const names=new Set((await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('items','posts','post_pages','bc_initial_calls','bc_initial_publications','bc_initial_second_tones')").all()).results.map(r=>r.name));
+  const count=async(table,where)=>names.has(table)?Number((await db.prepare("SELECT COUNT(*) AS n FROM "+table+" WHERE "+where).first()).n):0;
+  const counts={
+    legacy_queue:await count("items","status IN ('new','claimed')"),
+    legacy_scheduled:await count("posts","state='scheduled'"),
+    legacy_publishing:await count("posts","state='publishing'"),
+    legacy_failed:await count("posts","state='failed'"),
+    legacy_copy_pending:await count("post_pages","fb_id IS NULL AND tries<3"),
+    initial_active:await count("bc_initial_calls","state IN ('pending','retrieving','ready','processing','publishing')"),
+    initial_uncertain:await count("bc_initial_calls","state='uncertain'"),
+    photo_unresolved:await count("bc_initial_publications","state IN ('reserved','uncertain')"),
+    comment_unresolved:await count("bc_initial_second_tones","state IN ('reserved','uncertain')")
+  };
+  const blockers=[];
+  if(String(settings.AUTO_POST||"off").toLowerCase()!=="off")blockers.push("Turn automatic publishing off");
+  if(settings.BC_GITHUB_DISPATCH_ENABLED==="on")blockers.push("Pause Cloudflare GitHub dispatch");
+  for(const [key,n] of Object.entries(counts))if(n)blockers.push(key.replaceAll("_"," ")+": "+n);
+  return {counts,blockers,local_clear:blockers.length===0,external_drain_verified:false};
 }

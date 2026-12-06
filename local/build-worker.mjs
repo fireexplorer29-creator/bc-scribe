@@ -232,6 +232,12 @@ replaceChecked(
   1
 );
 
+// Never replay a call already admitted to Initial Dispatch when returning
+// to legacy mode. Filter the entire poll result before context collection.
+replaceChecked('  // Oldest first, so items are saved in time order.\n  results.sort', '  const initialSeen = await bcInitialHistory(env, results.map(r=>r.callId));\n  for(let i=results.length-1;i>=0;i--) if(initialSeen.has(String(results[i].callId))) results.splice(i,1);\n  // Oldest first, so items are saved in time order.\n  results.sort',1);
+replaceChecked('  if (await alreadySeen(env, callId)) {\n    console.log("webhook:', '  if ((await bcInitialHistory(env,[callId])).has(String(callId))) return json({ok:true,skipped:"call already admitted to Initial Dispatch"});\n  if (await alreadySeen(env, callId)) {\n    console.log("webhook:',1);
+replaceChecked('  // Claim it so two publishes can\'t race (cron + button).', '  if (by !== "owner" && env.BC_PROCESSING_MODE === "initial") throw new Error("legacy automatic publication disabled in Initial Dispatch Mode");\n  // Claim it so two publishes can\'t race (cron + button).',1);
+
 // Initial Dispatch mode boundary: opt-in, fail closed until its internal
 // event-driven binding is installed. Legacy remains the default.
 replaceChecked(

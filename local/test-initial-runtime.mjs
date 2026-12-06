@@ -27,4 +27,15 @@ assert.equal((await send(102,"")).status,200);assert.equal(row(102).state,"pendi
 env.BC_INITIAL_RUNTIME_ENABLED="off";await objects.get("102").alarm();
 assert.equal(row(102).state,"skipped");assert.equal(row(102).payload,"{}");assert.equal(stores.get("102").at,null);
 assert.equal(network,0);assert.equal(sq.prepare("SELECT COUNT(*) n FROM items").get().n,0);
+// A rollback must not reopen any previously admitted call, even with
+// runtime disabled. New calls still follow the normal legacy path.
+env.BC_PROCESSING_MODE="legacy";
+assert.equal((await send(100,"vehicle fire at 1456 Example Road")).status,200);
+assert.equal((await send(101,"vehicle fire at 1456 Example Road")).status,200);
+assert.equal((await send(102,"vehicle fire at 1456 Example Road")).status,200);
+assert.equal(sq.prepare("SELECT COUNT(*) n FROM items").get().n,0);
+const {bcInitialHistory}=await import("./generated/worker.mjs");
+assert.deepEqual([...await bcInitialHistory(env,[100,"101",102,999,100])].sort(),["100","101","102"]);
+assert.equal((await bcInitialHistory(env,Array.from({length:200},(_,i)=>i+1))).size,3);
+assert.equal(network,0);
 sq.close();console.log("Initial Dispatch gated Worker integration tests passed (no external requests)");

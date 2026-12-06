@@ -78,6 +78,10 @@ assert.equal((await request("api/initial-review",{headers:{...headers,Origin:"ht
 assert.equal((await request("api/initial-review",{method:"POST",headers:{...headers,"Content-Type":"application/json"},body:"{}"})).status,405);
 const initial=await (await request("api/initial-review")).json();
 assert.equal(initial.mode,"legacy");assert.equal(initial.binding_ready,false);assert.deepEqual(initial.reviews,[]);assert.equal(initial.can_change_mode,true);
+assert.equal(initial.transition.external_drain_verified,false);
+assert.ok(initial.transition.counts.legacy_queue>0);
+assert.equal(initial.transition.local_clear,false);
+assert.ok(initial.transition.blockers.some(x=>x.startsWith("legacy queue:")));
 for(const lockedEnv of [{...env,SETTINGS_LOCK:"BC_REQUESTED_PROCESSING_MODE"},{...env,SETTINGS_PANEL:"off"}]){
  const locked=await W.fetch(new Request("https://test.invalid/review/api/initial-review",{headers}),lockedEnv,{});
  assert.equal(locked.status,200);assert.equal((await locked.json()).can_change_mode,false);
@@ -95,7 +99,7 @@ await enqueueInitial(DB,{timestamp:receipt,transcription:"private 1456 Example R
 await claimInitialReady(DB,"123",receipt);
 await saveInitialReview({db:DB,callId:"123",reason:"verified map unavailable",post:null});
 const review=await (await request("api/initial-review")).json();
-assert.equal(review.reviews.length,1);assert.equal(review.reviews[0].reason,"verified map unavailable");assert.ok(!JSON.stringify(review).includes("1456"));
+assert.equal(review.transition.counts.initial_active,1);assert.equal(review.reviews.length,1);assert.equal(review.reviews[0].reason,"verified map unavailable");assert.ok(!JSON.stringify(review).includes("1456"));
 assert.match(html,/\["initial-review", "Initial Dispatch"\]/);
 const dismiss=(id,opts={})=>request("api/initial-review/dismiss",{method:"POST",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify({call_id:id}),...opts});
 assert.equal((await dismiss("123")).status,409); // still processing
