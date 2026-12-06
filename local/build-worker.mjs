@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
+import { compileInitialReferences } from "./initial-reference-build.mjs";
 
 const source = new URL("../worker/worker.js", import.meta.url);
 const directory = new URL("./generated/", import.meta.url);
@@ -7,6 +8,8 @@ const output = new URL("./generated/worker.mjs", import.meta.url);
 mkdirSync(directory, { recursive: true });
 rmSync(output, { force: true });
 rmSync(new URL("review.html", directory), { force: true });
+rmSync(new URL("initial-references.mjs", directory), { force: true });
+const initialReferences = compileInitialReferences(readFileSync(new URL("./channels.csv", import.meta.url), "utf8"), readFileSync(new URL("./listen_links.csv", import.meta.url), "utf8"));
 
 let code = readFileSync(source, "utf8").replace(/\r\n/g, "\n");
 
@@ -333,6 +336,7 @@ for (const [from,to] of [
 }
 code = code.replace(htmlLine[0], () => "const REVIEW_HTML = " + JSON.stringify(html) + ";");
 writeFileSync(new URL("review.html", directory), html, "utf8");
+writeFileSync(new URL("initial-references.mjs", directory), "export const initialReferences = " + JSON.stringify(initialReferences) + ";\n", "utf8");
 writeFileSync(output, code, "utf8");
 
 console.log("BC Scribe Worker generated successfully.");

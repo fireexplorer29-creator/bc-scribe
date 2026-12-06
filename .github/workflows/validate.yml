@@ -53,6 +53,9 @@ jobs:
       - name: Initial Dispatch single-request formatter tests
         run: node --no-warnings local/test-initial-formatter.mjs
 
+      - name: Initial Dispatch local reference and preflight tests
+        run: node local/test-initial-preflight.mjs
+
       - name: Private alert queue regression tests
         run: node --no-warnings local/test-alert-queue.mjs
 

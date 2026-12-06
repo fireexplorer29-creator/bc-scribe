@@ -21,7 +21,7 @@ try {
   mkdirSync(join(temp, "worker"));
 
   // Copy the generator and its required local UI/Worker source fragments.
-  for (const name of ["build-worker.mjs", "alert-queue-worker.js", "alert-queue-review.js"]) {
+  for (const name of ["build-worker.mjs", "alert-queue-worker.js", "alert-queue-review.js", "initial-reference-build.mjs", "channels.csv", "listen_links.csv"]) {
     copyFileSync(join(root, "local", name), join(temp, "local", name));
   }
 
