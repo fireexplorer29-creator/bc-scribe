@@ -1,0 +1,74 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
+import { dispatchGitHub } from "./github-dispatch.mjs";
+
+function fixture() {
+  const sql = new DatabaseSync(":memory:");
+  let dbCalls = 0;
+  function stmt(q, args = []) {
+    return { bind: (...a) => stmt(q, a),
+      async run() { dbCalls++; return sql.prepare(q).run(...args); },
+      async all() { dbCalls++; return { results: sql.prepare(q).all(...args) }; } };
+  }
+  const token = "test-token-not-real-" + "x".repeat(32);
+  const env = { DB: { prepare: stmt }, BC_GITHUB_DISPATCH_ENABLED: "on", BC_GITHUB_DISPATCH_TOKEN: token };
+  const scheduledTime = Date.parse("2026-12-06T17:47:00Z");
+  const event = { cron: "* * * * *", scheduledTime };
+  const calls = [];
+  const fetcher = async (url, opts) => { calls.push({ url, opts }); return new Response(null, {status: 204}); };
+  const run = (e = event, v = env, options = {}) => dispatchGitHub(e, v, {now: e.scheduledTime, fetcher, ...options});
+  return {sql, env, token, event, calls, run, dbCalls: () => dbCalls};
+}
+test("disabled, unconfigured, wrong minute, stale and future events never touch storage or network", async () => {
+  const f = fixture();
+  for (const env of [{...f.env, BC_GITHUB_DISPATCH_ENABLED:"off"}, {...f.env, BC_GITHUB_DISPATCH_TOKEN:""}, {...f.env, DB:null}]) {
+    assert.equal((await f.run(f.event, env)).attempted, false);
+  }
+  assert.equal((await f.run({...f.event, scheduledTime:f.event.scheduledTime+60_000})).attempted,false);
+  assert.equal((await f.run({...f.event, cron:"*/5 * * * *"})).attempted,false);
+  assert.equal((await f.run(f.event,f.env,{now:f.event.scheduledTime+120_000})).attempted,false);
+  assert.equal((await f.run(f.event,f.env,{now:f.event.scheduledTime-1})).attempted,false);
+  assert.equal(f.dbCalls(),0); assert.equal(f.calls.length,0);
+  f.sql.close();
+});
+test("atomic slot claim prevents simultaneous, duplicate and older dispatches; next slot allowed", async () => {
+  const f = fixture();
+  const results = await Promise.all([f.run(),f.run(),f.run()]);
+  assert.equal(results.filter(r=>r.attempted).length,1);
+  assert.equal(f.calls.length,1);
+  const {url,opts} = f.calls[0];
+  assert.equal(url,"https://api.github.com/repos/fireexplorer29-creator/bc-scribe/actions/workflows/tlr-scribe.yml/dispatches");
+  assert.equal(opts.method,"POST"); assert.equal(opts.redirect,"error");
+  assert.equal(opts.headers.Authorization,"Bearer "+f.token);
+  assert.deepEqual(JSON.parse(opts.body),{ref:"main",inputs:{trigger_source:"cloudflare"}});
+  assert.equal((await f.run({...f.event,scheduledTime:f.event.scheduledTime+300_000})).status,204);
+  assert.equal((await f.run()).attempted,false);
+  assert.equal(f.calls.length,2);
+  assert.equal(f.sql.prepare("SELECT count(*) AS n FROM bc_github_dispatch").get().n,1);
+  f.sql.close();
+});
+test("HTTP and ambiguous network failures do not retry same slot; D1 failure sends nothing", async () => {
+  const f = fixture();
+  assert.equal((await f.run(f.event,f.env,{fetcher:async()=>new Response(null,{status:403})})).status,403);
+  assert.equal((await f.run()).attempted,false);
+  const next = {...f.event,scheduledTime:f.event.scheduledTime+300_000};
+  assert.equal((await f.run(next,f.env,{fetcher:async()=>{throw Error("secret must not leak");}})).status,"network error (not retried)");
+  assert.equal((await f.run(next)).attempted,false);
+  await assert.rejects(f.run({...next,scheduledTime:next.scheduledTime+300_000},{...f.env,DB:{prepare(){throw Error("D1 unavailable");}}}));
+  assert.equal(f.calls.length,0);
+  f.sql.close();
+});
+test("workflow keeps manual and automatic gates, concurrency, and budget wiring", () => {
+  const y = readFileSync(new URL("../.github/workflows/tlr-scribe.yml",import.meta.url),"utf8");
+  assert.match(y,/default: manual/);
+  assert.ok(y.includes("vars.AI_PROCESSING_ENABLED == 'true'"));
+  assert.ok(y.includes("vars.AI_SCHEDULED_ENABLED == 'true'"));
+  assert.ok(y.includes("github.event_name == 'workflow_dispatch' && inputs.trigger_source == 'manual'"));
+  assert.ok(y.includes("github.event_name == 'schedule' && (vars.AI_SCHEDULE_SOURCE == '' || vars.AI_SCHEDULE_SOURCE == 'github')"));
+  assert.ok(y.includes("github.event_name == 'workflow_dispatch' && inputs.trigger_source == 'cloudflare' && vars.AI_SCHEDULE_SOURCE == 'cloudflare'"));
+  assert.match(y,/cancel-in-progress: false/);
+  assert.ok(y.includes("AI_BUDGET_SECRET:"));
+  assert.ok(y.includes("run: python local/openai_runner.py"));
+});

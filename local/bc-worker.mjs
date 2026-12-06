@@ -1,6 +1,7 @@
 import upstream from "./generated/worker.mjs";
 import { budgetOperation } from "./ai-budget.mjs";
 import { evidenceOperation } from "./listen-evidence.mjs";
+import { dispatchGitHub } from "./github-dispatch.mjs";
 
 async function matches(request, secret) {
   if (typeof secret !== "string" || secret.length < 32) return false;
@@ -17,6 +18,14 @@ function reply(data, status = 200) {
 }
 export default {
   ...upstream,
+  async scheduled(event, env, ctx) {
+    if (env.BC_GITHUB_DISPATCH_ENABLED === "on") {
+      ctx.waitUntil(dispatchGitHub(event, env).then(result => {
+        if (result.attempted) console.log("BC GitHub dispatch", result.status);
+      }).catch(() => console.error("BC GitHub dispatch: failed closed")));
+    }
+    return upstream.scheduled(event, env, ctx);
+  },
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
     if (path.startsWith("/listen-evidence/")) {

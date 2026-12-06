@@ -30,3 +30,35 @@ exit: I 64 191 = US 23; Catlettsburg            a missing interstate exit
 After editing only a manual file: `py tools\fetch_roads.py --manual-only` re-merges without downloading.
 
 Road data © OpenStreetMap contributors, ODbL.
+
+## Optional Cloudflare-triggered GitHub Actions (BC Scribe)
+
+Default behavior is unchanged: GitHub's native schedule runs at :02, :07, etc.
+Cloudflare dispatch is off unless explicitly enabled. The workflow retains
+`AI_PROCESSING_ENABLED`, `AI_SCHEDULED_ENABLED`, the existing concurrency group,
+preflight and budget safeguards. Manual owner runs are independent of the
+automatic source and still require the master processing switch.
+
+Activation (only after validation and owner approval):
+
+1. Create a fine-grained GitHub token restricted to the bc-scribe repository,
+   Actions read/write only, with an expiration. Store it as the Cloudflare
+   Worker secret `BC_GITHUB_DISPATCH_TOKEN`; never commit or paste the token.
+2. Deploy the customized Worker with dispatch still disabled. Keep the existing
+   every-minute cron.
+3. Set repository Actions variable `AI_SCHEDULE_SOURCE=cloudflare` (native
+   scheduled jobs will skip). Then set Worker variable
+   `BC_GITHUB_DISPATCH_ENABLED=on`. Verify a Cloudflare-tagged workflow run
+   and its runner output. Leave `AI_SCHEDULED_ENABLED=true` for automatic runs.
+4. To pause, set `AI_SCHEDULED_ENABLED=false`. To roll back, disable the
+   Worker dispatch first, then set `AI_SCHEDULE_SOURCE=github` or remove it.
+   Revoke the token when no longer needed.
+
+The Worker claims a single persistent D1 slot before dispatching, no KV writes.
+One attempt per five-minute slot, including on ambiguous network failures;
+the next slot may recover. GitHub concurrency prevents simultaneous jobs but
+does not guarantee every queued run executes. Native scheduled events may still
+appear as skipped runs in Cloudflare mode. The runner still performs its
+existing no-work checks; dispatching is not itself an OpenAI call. No external
+network requests are made by the regression tests. Monitor Worker logs for
+"BC GitHub dispatch" status (204/2xx accepted, not proof of job completion).
