@@ -350,7 +350,8 @@ for (const [from, to] of [
   html = html.replace(from, () => to);
 }
 for (const [from,to] of [
-  ['const TABS = [["draft", "Drafts"],', 'const TABS = [["draft", "Drafts"], ["alerts", "Alerts"], ["ai-cost", "AI Costs"], ["initial-review", "Initial Dispatch"],'],
+  ['const TABS = [["draft", "Drafts"],', 'const TABS = [["initial-review", "Initial Dispatch"], ["draft", "Drafts"], ["alerts", "Alerts"], ["ai-cost", "AI Costs"],'],
+  ['let state = { tab: "draft", list: null, post: null };', 'let state = { tab: "initial-review", list: null, post: null };'],
   ['    if (state.tab === "logs") return await showLogs();', '    if (state.tab === "alerts") return await showAlerts();\n    if (state.tab === "ai-cost") return await showAiCost();\n    if (state.tab === "initial-review") return await showInitialReview();\n    if (state.tab === "logs") return await showLogs();'],
   ['["fixes", "radios", "settings"].includes(state.tab)', '["fixes", "radios", "settings", "alerts", "ai-cost", "initial-review"].includes(state.tab)'],
   ['async function showLogs(quiet) {', readFileSync(new URL("./alert-queue-review.js", import.meta.url), "utf8") + '\nasync function showLogs(quiet) {']

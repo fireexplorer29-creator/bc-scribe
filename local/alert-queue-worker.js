@@ -87,7 +87,7 @@ async function bcInitialReview(request, env, auth) {
     const mode=env.BC_PROCESSING_MODE==="initial"?"initial":"legacy";
     const base=env.__base||env;
     const canWrite=auth.via==="access"||(auth.via==="token"&&!(base.ACCESS_TEAM&&base.ACCESS_AUD));
-    const result={mode,preferred_mode:env.BC_REQUESTED_PROCESSING_MODE==="initial"?"initial":"legacy",auto_post:env.AUTO_POST==="on",binding_ready:!!env.BC_INITIAL_DISPATCH,can_dismiss:canWrite,counts:[],reviews:[],publications:[],comments:[]};
+    const result={mode,preferred_mode:env.BC_REQUESTED_PROCESSING_MODE==="initial"?"initial":"legacy",auto_post:env.AUTO_POST==="on",binding_ready:!!env.BC_INITIAL_DISPATCH,can_dismiss:canWrite,can_change_mode:canWrite&&!panelOff(base)&&panelAllowed(base,"BC_REQUESTED_PROCESSING_MODE"),counts:[],reviews:[],publications:[],comments:[]};
     if(tables.has("bc_initial_calls"))result.counts=(await db.prepare("SELECT state,COUNT(*) AS count FROM bc_initial_calls GROUP BY state").all()).results;
     if(tables.has("bc_initial_reviews")&&tables.has("bc_initial_calls")){
       const actions=tables.has("bc_initial_review_actions");

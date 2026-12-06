@@ -77,7 +77,16 @@ assert.equal((await request("api/initial-review",{headers:{"X-Scribe":"1"}})).st
 assert.equal((await request("api/initial-review",{headers:{...headers,Origin:"https://other.invalid"}})).status,403);
 assert.equal((await request("api/initial-review",{method:"POST",headers:{...headers,"Content-Type":"application/json"},body:"{}"})).status,405);
 const initial=await (await request("api/initial-review")).json();
-assert.equal(initial.mode,"legacy");assert.equal(initial.binding_ready,false);assert.deepEqual(initial.reviews,[]);
+assert.equal(initial.mode,"legacy");assert.equal(initial.binding_ready,false);assert.deepEqual(initial.reviews,[]);assert.equal(initial.can_change_mode,true);
+for(const lockedEnv of [{...env,SETTINGS_LOCK:"BC_REQUESTED_PROCESSING_MODE"},{...env,SETTINGS_PANEL:"off"}]){
+ const locked=await W.fetch(new Request("https://test.invalid/review/api/initial-review",{headers}),lockedEnv,{});
+ assert.equal(locked.status,200);assert.equal((await locked.json()).can_change_mode,false);
+}
+assert.match(html,/const TABS = \[\["initial-review", "Initial Dispatch"\]/);
+assert.match(html,/let state = \{ tab: "initial-review"/);
+assert.match(html,/id="bcModeSelect"/);
+assert.match(html,/api\("settings\/save",\{changes:\{BC_REQUESTED_PROCESSING_MODE:mode\}\}\)/);
+assert.ok(html.indexOf('id="bcModeSelect"')<html.indexOf("Retained call states"));
 const {initialSchema,enqueueInitial,claimInitialReady,finishInitialCall}=await import("./initial-dispatch.mjs");
 const {saveInitialReview}=await import("./initial-review.mjs");
 await initialSchema(DB);

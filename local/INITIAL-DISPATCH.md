@@ -125,6 +125,10 @@ The generated Worker exports a strict Initial Dispatch settings reader using fre
 
 Settings → Bot rules includes a validated preferred processing mode (legacy or initial). It uses the existing owner settings authentication, lock and history mechanism. This is intentionally only a saved preference; the effective engine remains controlled by Cloudflare until the live binding and safe transition rules are tested. The Initial Dispatch tab displays both active and preferred modes. Held reviews can be dismissed through a same-origin owner-only POST with an atomic, idempotency-protected audit row; dismissal does not delete evidence, reopen a call, schedule or publish anything. A review still processing, missing or already dismissed cannot be dismissed again. Approval/publication controls remain unavailable until a verified map can be safely retained and manually published with explicit safeguards. No live engine change or external request is made by either control.
 
+## Dashboard placement refinement
+
+At the owner's request, Initial Dispatch is the first review-dashboard tab and the default landing view. Its first panel contains the preferred-mode selector, explicit Save mode preference button, current active engine and auto-publish status. No Settings submenu is required. The save uses the existing authenticated settings endpoint and changes only the preferred-mode key; locked, read-only or panel-off configurations disable the shortcut. Legacy tabs remain accessible. This does not activate the engine, change automatic publishing, or add background polling. Tests check placement, lock behavior and the existing preference save path.
+
 ## Next stages
 
 1. Integrate mode selection, webhook authentication/allowlist, exact-call scheduler, retention, and no legacy poller/AI dispatch in initial mode. Verify actual webhook and single-call API behavior on the installed ThinLine version with a redacted fixture.
