@@ -79,7 +79,10 @@ export async function prepareInitialMap({payload,refs,candidate,env,deadline,clo
   const [e,l1]=labels[checked.category];
   const image={e,l1,l2:block.road.length<=32?block.road:"Dispatch reported",l3:"Brazoria Co, TX",mode:block.mapMode,lat:lat.toFixed(5),lon:lon.toFixed(5)};
   for(const [k,v] of Object.entries(image))imageUrl.searchParams.set(k,v);
-  if(String(env.IMAGE_SHAPE||"").toLowerCase()==="tall")imageUrl.searchParams.set("shape","tall");
+  // Initial Dispatch uses the owner-approved square graphic: map above
+ // the existing color-coded information band and logo. Legacy shape
+ // settings remain untouched.
+ imageUrl.searchParams.set("shape","square");
   imageUrl.searchParams.set("sig",await sign(env.IMAGE_KEY,imageUrl.searchParams));
   if(remaining()<1000)return hold("dispatch deadline");
   // Service binding only. No public image URL fallback, no map=off,

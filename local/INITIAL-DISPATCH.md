@@ -93,6 +93,22 @@ The isolated public formatter uses fixed incident labels, reported-not-confirmed
 
 An isolated publication ledger reserves a single call atomically with a D1 trigger, counts outstanding/uncertain attempts and legacy automatic posts against the configured rolling hourly/daily limits (defaults 6/30), and suppresses same-category, same-normalized-block automatic attempts for ten minutes across talkgroups. This deliberately conservative provisional duplicate window may hold distinct incidents on the same block; it does not prove incident identity. The ledger stores only the safe public text/image, hashed incident key, Page ID, timestamps and confirmed Facebook post ID, never the token or raw transcript. Fresh strict settings are required before reservation and again immediately before upload; changes cancel rather than redirect the post. The only network side effect is a multipart photo upload to the main Facebook Page, with the existing map bytes and a timeout bounded by the original deadline. No text fallback, retries, extra Pages, permalink request or comment. Only a valid returned Page post ID confirms success; all ambiguous outcomes remain uncertain and count against limits. A crash may leave a reserved ledger row, which also counts and cannot be retried. Existing posts schema must be initialized by integration. Future review integration must reconcile reserved/uncertain rows, avoid double-counting mirrored posts, enforce retention, and provide owner review for held cases. No live wiring, deployment or external calls; synthetic tests only.
 
+## Owner-approved Initial Dispatch presentation
+
+Use the existing square branded graphic (map occupying the top, incident title and supporting information in the bottom color-coded band, logo at lower right). Initial mode explicitly requests square shape; the legacy image settings are unchanged. The gray area in the owner's offline structure-fire example was a placeholder, not an acceptable production map. A real verified map remains mandatory. The graphic and caption must describe the same incident category, with no implication of a confirmed working fire on initial dispatch alone.
+
+The caption consists of the following paragraphs, separated by exactly one blank line, with no extra dispatch-summary sentence:
+
+    🔥 Possible Vehicle Fire · 1000 block of Example Road · Brazoria County, TX · Dec 6, 2026, 12:00 PM
+
+    🎧 Listen live — Alvin Public Safety: https://radio.bc-scanner.org/l/d4tqSg2jLe
+
+    Information is from live scanner transcriptions and may not be complete or accurate.
+
+    🎧 Listen to live scanner traffic and receive alerts ➜ https://radio.bc-scanner.org
+
+The incident-specific listening paragraph is omitted when disabled or no unique verified feed matches. The footer wording and site link are unchanged; a blank line separates its two sentences. The map is at the top of the attached graphic, but Facebook controls whether the photo or its caption appears first in its native feed. Verify actual feed presentation before enabling automatic publishing. No live post was made to test it.
+
 ## Next stages
 
 1. Integrate mode selection, webhook authentication/allowlist, exact-call scheduler, retention, and no legacy poller/AI dispatch in initial mode. Verify actual webhook and single-call API behavior on the installed ThinLine version with a redacted fixture.

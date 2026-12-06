@@ -11,7 +11,13 @@ const run=(e=env,c=claim,m=map,k=candidate,clock=()=>now)=>prepareInitialPost({c
 const good=run();
 assert.equal(good.state,"auto_candidate");
 assert.equal(good.text.split("\n")[0],"🔥 Possible Vehicle Fire · 1000 block of Example Road · Brazoria County, TX · Dec 6, 2026, 12:00 PM");
-assert.ok(good.text.includes("Dispatch reported a possible vehicle fire."));
+assert.equal(good.text,[
+ "🔥 Possible Vehicle Fire · 1000 block of Example Road · Brazoria County, TX · Dec 6, 2026, 12:00 PM",
+ "🎧 Listen live — Alvin Public Safety: https://radio.bc-scanner.org/l/d4tqSg2jLe",
+ "Information is from live scanner transcriptions and may not be complete or accurate.",
+ "🎧 Listen to live scanner traffic and receive alerts ➜ https://radio.bc-scanner.org"
+].join("\n\n"));
+assert.ok(!good.text.includes("Dispatch reported"));
 assert.ok(good.text.includes("Alvin Public Safety: https://radio.bc-scanner.org/l/"));
 assert.ok(good.text.endsWith(INITIAL_FOOTER));
 assert.ok(!good.text.includes("1456"));assert.ok(!good.text.includes("Untrusted"));
@@ -23,7 +29,11 @@ assert.equal(run({...env,AUTO_POST_COUNTIES:"Harris County, TX"}).state,"draft_c
 assert.equal(run({...env,FB_PAGE_COUNTIES:""}).state,"draft_candidate");
 assert.equal(run({...env,AUTO_POST_DRAFT_ONLY_COUNTIES:"Brazoria County, TX"}).state,"draft_candidate");
 assert.equal(run({...env,IMAGE_MAP:"none"}).state,"draft_candidate");
-assert.ok(!run({...env,LISTEN_LINKS_ENABLED:"false"}).text.includes("Listen live —"));
+assert.equal(run({...env,LISTEN_LINKS_ENABLED:"false"}).text,[
+ "🔥 Possible Vehicle Fire · 1000 block of Example Road · Brazoria County, TX · Dec 6, 2026, 12:00 PM",
+ "Information is from live scanner transcriptions and may not be complete or accurate.",
+ "🎧 Listen to live scanner traffic and receive alerts ➜ https://radio.bc-scanner.org"
+].join("\n\n"));
 assert.equal(run(env,claim,{...map,publicLocation:"1456 Example Road"}).state,"hold");
 assert.equal(run(env,claim,{...map,image:{...map.image,mode:"pin"}}).state,"hold");
 assert.equal(run(env,claim,{...map,png:new Uint8Array(0)}).state,"hold");

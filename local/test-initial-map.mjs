@@ -13,7 +13,7 @@ const env={COVERAGE_COUNTIES:"Brazoria County, TX",IMAGE_BASE:"https://image.exa
 const run=(p=payload,c=candidate,e=env,deadline=now+120000)=>prepareInitialMap({payload:p,refs,candidate:c,env:e,deadline,clock:()=>now,fetcher});
 const good=await run();assert.equal(good.state,"map_ready");assert.equal(good.publicLocation,"100 block of Example Road");assert.equal(good.image.mode,"block");assert.equal(good.image.l1,"POSSIBLE VEHICLE FIRE");assert.equal(good.png.length,45);
 assert.equal(new URL(geoCalls[0]).searchParams.get("address"),"100 Example Road, Brazoria County, TX");
-const u=new URL(mapCalls[0]);assert.equal(u.searchParams.get("mode"),"block");assert.equal(u.searchParams.get("q"),null);assert.equal(u.searchParams.get("map"),null);assert.match(u.searchParams.get("sig"),/^[a-f0-9]{40}$/);
+const u=new URL(mapCalls[0]);assert.equal(u.searchParams.get("mode"),"block");assert.equal(u.searchParams.get("q"),null);assert.equal(u.searchParams.get("map"),null);assert.equal(u.searchParams.get("shape"),"square");assert.match(u.searchParams.get("sig"),/^[a-f0-9]{40}$/);
 assert.ok(!JSON.stringify(good).includes("123 Example Road"));
 assert.equal((await run(payload,candidate,{...env,IMAGE_MAP:"none"})).state,"hold");
 assert.equal((await run(payload,candidate,{...env,IMAGE_WORKER:null})).state,"hold");
@@ -49,4 +49,7 @@ for(const [house,block,mode] of [[27,20,"block"],[99,90,"block"],[100,100,"block
 const before=geoCalls.length;
 assert.equal((await run({...payload,transcription:"Vehicle fire at 7 Example Road"},{...candidate,location:"7 Example Road",evidence:"Vehicle fire"})).state,"hold");
 assert.equal(geoCalls.length,before);
+matches=[match];
+assert.equal((await run(payload,candidate,{...env,IMAGE_SHAPE:"tall"})).state,"map_ready");
+assert.equal(new URL(mapCalls.at(-1)).searchParams.get("shape"),"square");
 console.log("Initial Dispatch strict block verification and map preparation tests passed");

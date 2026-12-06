@@ -5,16 +5,16 @@ import { blockOf,validPng } from "./initial-map.mjs";
 import { checkPrivateCandidate,initialListeningLink } from "./initial-preflight.mjs";
 import { INITIAL_DEADLINE_MS } from "./initial-dispatch.mjs";
 const COUNTY="Brazoria County, TX";
-export const INITIAL_FOOTER="Information is from live scanner transcriptions and may not be complete or accurate.\n🎧 Listen to live scanner traffic and receive alerts ➜ https://radio.bc-scanner.org";
+export const INITIAL_FOOTER="Information is from live scanner transcriptions and may not be complete or accurate.\n\n🎧 Listen to live scanner traffic and receive alerts ➜ https://radio.bc-scanner.org";
 // Narrow initial automatic scope: do not imply confirmation, patient
 // condition, road blockage, crash mechanism or rescue outcome from a label.
 const kinds={
- structure_fire:["🔥","Possible Structure Fire","a possible structure fire"],
- vehicle_fire:["🔥","Possible Vehicle Fire","a possible vehicle fire"],
- brush_fire:["🔥","Possible Brush Fire","a possible brush fire"],
- smoke_investigation:["🔥","Smoke Investigation","a report of smoke"],
- gas_leak_hazmat:["⚠️","Possible Gas Leak / Hazmat","a possible hazardous-materials incident"],
- transformer_arcing:["⚠️","Reported Transformer Arcing","reported transformer or power line arcing"]
+ structure_fire:["🔥","Possible Structure Fire"],
+ vehicle_fire:["🔥","Possible Vehicle Fire"],
+ brush_fire:["🔥","Possible Brush Fire"],
+ smoke_investigation:["🔥","Smoke Investigation"],
+ gas_leak_hazmat:["⚠️","Possible Gas Leak / Hazmat"],
+ transformer_arcing:["⚠️","Reported Transformer Arcing"]
 };
 const locked=/\b(?:suicid\w*|self[- ]harm|sexual(?:ly)? (?:assault|abuse|offen\w+)|rape[ds]?|molest\w*|child abuse|juveniles? (?:suspects?|offenders?|delinquen\w*)|juveniles? (?:\w+ ){0,3}(?:arrested|charged|detained|cited|apprehended|in custody|taken into custody|fled|ran from|wanted)|(?:arrested|charged|detained|apprehended|cited|custody of|chasing|pursuing) (?:\w+ ){0,2}juveniles?)\b/i;
 const serious=/\b(?:red patient|black patient|red tag|black tag|DOA|DOS|deceased|fatal\w*|died|dies|killed|dead on arrival|code 900|CPR|cardiac arrest|in (?:full )?arrest|code blue|working a code|pulseless|not breathing|AED|obvious death|unattended death|medical examiner|coroner|(?:accident|KSP) reconstruction)\b/i;
@@ -48,10 +48,10 @@ export function prepareInitialPost({claim,refs,candidate,map,env,clock=Date.now}
  if(!Number.isSafeInteger(ts)||ts<=0||ts>now||!Number.isFinite(age)||age<=0||now-ts>age*60000)return hold("dispatch time unavailable or stale");
  const block=blockOf(checked.location);
  if(!block||map?.state!=="map_ready"||map.category!==category||map.place!==COUNTY||map.publicLocation!==block.publicLocation||map.image?.mode!==block.mapMode||map.image?.q!=null||!(map.png instanceof Uint8Array)||!validPng(map.png))return hold("verified privacy-safe map required");
- const [emoji,title,summary]=kinds[category];
+ const [emoji,title]=kinds[category];
  // No AI prose, raw transcript, raw evidence, house number, unit, patient,
  // arbitrary metadata label or inferred city enters the public text.
- let text=emoji+" "+title+" · "+block.publicLocation+" · "+COUNTY+" · "+stamp(ts)+"\n\nDispatch reported "+summary+".";
+ let text=emoji+" "+title+" · "+block.publicLocation+" · "+COUNTY+" · "+stamp(ts);
  const link=initialListeningLink(payload,refs,["true","on"].includes(String(env.LISTEN_LINKS_ENABLED||"").toLowerCase()));
  if(link&&/^[A-Za-z0-9 /&'-]{1,80}$/.test(link.name)&&/^https:\/\/radio\.bc-scanner\.org\/l\/[A-Za-z0-9_-]+$/.test(link.url))text+="\n\n🎧 Listen live — "+link.name+": "+link.url;
  text+="\n\n"+INITIAL_FOOTER;
