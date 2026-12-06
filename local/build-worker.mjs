@@ -225,6 +225,15 @@ replaceChecked(
   1
 );
 
+// Private, read-only alert queue: keep upstream files unchanged.
+replaceChecked(
+  '  const db = await postsDb(env);\n  const body = request.method === "POST" ? safeParse(await request.text()) || {} : {};',
+  '  if (route === "alert-queue") return bcAlertQueue(request, url, env);\n  const db = await postsDb(env);\n  const body = request.method === "POST" ? safeParse(await request.text()) || {} : {};',
+  1
+);
+replaceChecked('async function handleReview(request, url, env, ctx) {',
+  readFileSync(new URL("./alert-queue-worker.js", import.meta.url), "utf8") + '\nasync function handleReview(request, url, env, ctx) {', 1);
+
 // Patch only the generated review UI; keep the upstream source and its embedded HTML in sync.
 const htmlLine = code.match(/^const REVIEW_HTML = (".*");$/m);
 if (!htmlLine) throw new Error("Missing upstream embedded review HTML");
@@ -244,6 +253,15 @@ for (const [from, to] of [
   ]
 ]) {
   if (html.split(from).length !== 2) throw new Error("Upstream review HTML compatibility check failed");
+  html = html.replace(from, () => to);
+}
+for (const [from,to] of [
+  ['const TABS = [["draft", "Drafts"],', 'const TABS = [["draft", "Drafts"], ["alerts", "Alerts"],'],
+  ['    if (state.tab === "logs") return await showLogs();', '    if (state.tab === "alerts") return await showAlerts();\n    if (state.tab === "logs") return await showLogs();'],
+  ['["fixes", "radios", "settings"].includes(state.tab)', '["fixes", "radios", "settings", "alerts"].includes(state.tab)'],
+  ['async function showLogs(quiet) {', readFileSync(new URL("./alert-queue-review.js", import.meta.url), "utf8") + '\nasync function showLogs(quiet) {']
+]) {
+  if (html.split(from).length !== 2) throw new Error("Alert queue UI compatibility check failed");
   html = html.replace(from, () => to);
 }
 code = code.replace(htmlLine[0], () => "const REVIEW_HTML = " + JSON.stringify(html) + ";");

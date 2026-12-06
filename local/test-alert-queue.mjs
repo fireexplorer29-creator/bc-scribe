@@ -1,0 +1,53 @@
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
+import { Script } from "node:vm";
+const W=(await import("./generated/worker.mjs")).default;
+const sq=new DatabaseSync(":memory:");
+function stmt(sql,args=[]) { return {bind:(...a)=>stmt(sql,a),_sql:sql,_args:args,
+ async first(){return sq.prepare(sql).get(...args)??null;},
+ async all(){return {results:sq.prepare(sql).all(...args)};},
+ async run(){return sq.prepare(sql).run(...args);} }; }
+const DB={prepare:stmt,async batch(list){return list.map(s=>sq.prepare(s._sql).run(...s._args));}};
+const env={DB,REVIEW_TOKEN:"test-owner-token",TIMEZONE:"America/Chicago",BC_GITHUB_DISPATCH_ENABLED:"on",AUTO_POST:"off"};
+globalThis.fetch=async()=>{throw Error("Unexpected external network");};
+const headers={Cookie:"scribe_review=test-owner-token","X-Scribe":"1"};
+const request=(path,options={})=>W.fetch(new Request("https://test.invalid/review/"+path,{headers,...options}),env,{});
+assert.equal((await request("api/alert-queue",{headers:{"X-Scribe":"1"}})).status,403);
+assert.equal((await request("api/alert-queue",{headers:{Cookie:headers.Cookie}})).status,403);
+assert.equal((await request("api/alert-queue",{headers:{...headers,Origin:"https://other.invalid"}})).status,403);
+assert.equal((await request("api/alert-queue",{method:"POST",headers:{...headers,"Content-Type":"application/json"},body:"{}"})).status,405);
+assert.equal((await request("api/alert-queue?status=bad")).status,400);
+assert.equal((await request("api/alert-queue?before=0")).status,400);
+const empty=await (await request("api/alert-queue")).json();
+assert.deepEqual(empty.counts,{total:0,waiting:0,claimed:0,stale_claims:0,processed:0});
+const now=Date.now(), fixed=Date.parse("2026-12-06T19:00:00Z");
+const ins=sq.prepare("INSERT INTO items(kind,created_at,body,status,claimed_at,done_at,outcome) VALUES(?,?,?,?,?,?,?)");
+for(let i=0;i<28;i++) ins.run("alert",fixed,"<script>untrusted transcript</script>","new",null,null,null);
+ins.run("alert",fixed,"held","claimed",now-1000,null,null);
+ins.run("alert",fixed,"expired","claimed",now-16*60000,null,null);
+ins.run("alert",fixed,"done","done",null,fixed,"Skipped: test");
+ins.run("context",fixed,"context","new",null,null,null);
+sq.prepare("INSERT INTO runlogs(created_at,run,text) VALUES(?,?,?)").run(fixed,"main","old");
+const res=await request("api/alert-queue");
+assert.equal(res.status,200);assert.match(res.headers.get("Cache-Control"),/no-store/);
+const data=await res.json();
+assert.deepEqual(data.counts,{total:31,waiting:28,claimed:2,stale_claims:1,processed:1});
+assert.equal(data.alerts.length,25);assert.equal(data.alerts[0].outcome,"Skipped: test");
+assert.equal(data.alerts[1].reclaimable,true);assert.equal(data.alerts[2].reclaimable,false);
+assert.match(data.latest_saved,/Dec 6, 2026.*1:00 PM CST/);
+assert.match(data.last_runlog,/Dec 6, 2026.*1:00 PM CST/);
+assert.equal(data.auto_post,false);assert.equal(data.dispatch_enabled,true);
+const older=await (await request("api/alert-queue?before="+data.next_before)).json();
+assert.equal(older.alerts.length,6);assert.equal(older.next_before,null);
+const waiting=await (await request("api/alert-queue?status=new")).json();
+assert.ok(waiting.alerts.every(a=>a.status==="new"));assert.equal(waiting.counts.total,31);
+assert.equal(sq.prepare("SELECT COUNT(*) AS n FROM items").get().n,32);
+const html=await (await request("")).text();
+assert.match(html,/\["alerts", "Alerts"\]/);
+assert.match(html,/state.tab === "alerts"\) return await showAlerts/);
+assert.match(html,/esc\(a.body\)/);
+assert.match(html,/\["fixes", "radios", "settings", "alerts"\]/);
+new Script(readFileSync(new URL("./generated/review.html",import.meta.url),"utf8").match(/<script>([\s\S]*?)<\/script>/)[1]);
+sq.close();
+console.log("Private read-only alert queue tests passed.");
