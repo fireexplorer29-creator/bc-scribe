@@ -41,6 +41,9 @@ jobs:
       - name: Worker timezone regression tests
         run: node --no-warnings local/test-worker-timezone.mjs
 
+      - name: Initial Dispatch intake regression tests
+        run: node --no-warnings local/test-initial-dispatch.mjs
+
       - name: Private alert queue regression tests
         run: node --no-warnings local/test-alert-queue.mjs
 
