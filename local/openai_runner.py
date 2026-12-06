@@ -19,6 +19,7 @@ from typing import Any
 
 from openai import OpenAI
 from ai_preflight import get_work, maintenance_needed
+from reference_batch import search_batch
 from owner_settings import validate_work, guard_post_schedule
 from ai_mcp_client import MCPClient
 from ai_budget_client import BudgetClient
@@ -244,6 +245,38 @@ def road_match(county: str, transcript_lines: str) -> dict[str, Any]:
 FUNCTIONS = [
     {
         "type": "function",
+        "name": "local_reference_batch",
+        "description": (
+            "Batch up to eight independent channel, department, or road searches "
+            "in one call. Prefer this when multiple lookups are already known. "
+            "Each lookup uses the same exact-reference-first and sanitization "
+            "rules as local_reference_search. Dependent lookups remain sequential."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "lookups": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 8,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "kind": {"type": "string", "enum": ["channels", "departments", "roads"]},
+                            "query": {"type": "string"},
+                        },
+                        "required": ["kind", "query"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            "required": ["lookups"],
+            "additionalProperties": False,
+        },
+        "strict": True,
+    },
+    {
+        "type": "function",
         "name": "local_reference_search",
         "description": (
             "Search only the approved local channel, department, or road "
@@ -330,6 +363,9 @@ def call_local_function(
     try:
         if name == "local_reference_search":
             result = local_reference_search(args["kind"], args["query"])
+        elif name == "local_reference_batch":
+            result = search_batch(args, lambda lookup: call_local_function(
+                "local_reference_search", json.dumps(lookup, ensure_ascii=False), cache))
         elif name == "read_public_safety_module":
             result = read_module(args["module"])
         elif name == "match_brazoria_road":
@@ -408,7 +444,9 @@ require that correction/update and the exact existing post/version has been
 verified through post_list. Do not broaden permissions beyond the written
 rules.
 
-Use local_reference_search for channel, department, and road checks. Search
+Use local_reference_batch for independent channel, department, and road checks
+when multiple lookups are known; use local_reference_search for a single lookup.
+Do not speculate about dependent queries. Search
 channels by exact reference first; if no reference is available, search by
 label. Reuse completed lookup results throughout this run. Do not repeat an
 identical lookup for the same kind and query. If a lookup returns no match,
@@ -510,6 +548,7 @@ Repository instructions and local references for this run:
                 if item.get("type") == "function_call"
                 and (item.get("name", "").startswith("mcp_") or item.get("name") in {
                     "local_reference_search",
+                    "local_reference_batch",
                     "read_public_safety_module",
                     "match_brazoria_road",
                 })
