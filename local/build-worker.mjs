@@ -266,7 +266,7 @@ replaceChecked(
   1
 );
 replaceChecked(
-  '  const callId = meta.callId;\n  if (await alreadySeen(env, callId)) {',
+  '  const callId = meta.callId;\n  if ((await bcInitialHistory(env,[callId])).has(String(callId))) return json({ok:true,skipped:"call already admitted to Initial Dispatch"});\n  if (await alreadySeen(env, callId)) {',
   '  const callId = meta.callId;\n  if (env.BC_PROCESSING_MODE === "initial") {\n    if (!talkgroups.length) return json({ok:false,error:"Initial Dispatch requires an explicit talkgroup allowlist"},503);\n    return bcInitialIntake(alert,env,receivedAt);\n  }\n  if (await alreadySeen(env, callId)) {',
   1
 );
