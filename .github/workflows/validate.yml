@@ -41,6 +41,39 @@ jobs:
       - name: Worker timezone regression tests
         run: node --no-warnings local/test-worker-timezone.mjs
 
+      - name: Initial Dispatch intake regression tests
+        run: node --no-warnings local/test-initial-dispatch.mjs
+
+      - name: Initial Dispatch mode boundary tests
+        run: node --no-warnings local/test-initial-mode.mjs
+
+      - name: Initial Dispatch Durable Object lifecycle tests
+        run: node --no-warnings local/test-initial-dispatch-object.mjs
+
+      - name: Initial Dispatch single-request formatter tests
+        run: node --no-warnings local/test-initial-formatter.mjs
+
+      - name: Initial Dispatch local reference and preflight tests
+        run: node local/test-initial-preflight.mjs
+
+      - name: Initial Dispatch strict location and map tests
+        run: node local/test-initial-map.mjs
+
+      - name: Initial Dispatch public text and policy tests
+        run: node local/test-initial-post.mjs
+
+      - name: Initial Dispatch atomic publication and mocked photo upload tests
+        run: node local/test-initial-publish.mjs
+
+      - name: Initial Dispatch second-tone comment tests
+        run: node local/test-initial-second-tone.mjs
+
+      - name: Initial Dispatch isolated pipeline tests
+        run: node local/test-initial-pipeline.mjs
+
+      - name: Initial Dispatch gated Worker integration tests
+        run: node local/test-initial-runtime.mjs
+
       - name: Private alert queue regression tests
         run: node --no-warnings local/test-alert-queue.mjs
 

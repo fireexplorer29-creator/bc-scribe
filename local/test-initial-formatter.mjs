@@ -1,0 +1,38 @@
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
+import { formatInitial,INPUT_LIMIT,OUTPUT_LIMIT } from "./initial-formatter.mjs";
+const sq=new DatabaseSync(":memory:");
+sq.exec(readFileSync(new URL("./ai-budget-schema.sql",import.meta.url),"utf8"));
+function stmt(q,a=[]){return {q,a,bind:(...b)=>stmt(q,b),first:async()=>sq.prepare(q).get(...a)??null,run:async()=>({meta:{changes:Number(sq.prepare(q).run(...a).changes)}})};}
+const db={prepare:stmt,async batch(list){sq.exec("BEGIN");try{const results=[];for(const s of list)results.push(await s.run());sq.exec("COMMIT");return results;}catch(e){sq.exec("ROLLBACK");throw e;}}};
+const env={BC_INITIAL_AI_ENABLED:"on",AI_PRICED_MODEL:"gpt-6-luna",OPENAI_API_KEY:"synthetic-key",AI_INPUT_USD_PER_MILLION:"0.10",AI_MAX_INPUT_USD_PER_MILLION:"0.25",AI_OUTPUT_USD_PER_MILLION:"0.75"};
+let now=1800000000000,calls=[],count=3000,fail=false,late=false;
+const transcript="Dispatch for a reported vehicle fire at 123 Example Road.";
+let candidate={disposition:"candidate",category:"vehicle_fire",location:"123 Example Road",evidence:"vehicle fire"};
+const fetcher=async(url,opts)=>{
+  calls.push({url,body:JSON.parse(opts.body)});
+  assert.equal(opts.redirect,"error");
+  if(url.endsWith("/input_tokens"))return Response.json({input_tokens:count});
+  if(fail)throw Error("synthetic network failure");
+  if(late)now+=120000;
+  return Response.json({model:"gpt-6-luna",status:"completed",usage:{input_tokens:3000,output_tokens:500},output:[{type:"message",role:"assistant",content:[{type:"output_text",text:JSON.stringify(candidate)}]}]});
+};
+const run=(n,e=env)=>formatInitial({db,env:e,claim:{call_id:String(n),deadline:now+120000,payload:{transcription:transcript}},clock:()=>now,fetcher});
+assert.equal((await run(1,{...env,BC_INITIAL_AI_ENABLED:"off"})).status,"disabled");assert.equal(calls.length,0);
+assert.equal((await run(1)).status,"candidate");assert.equal(calls.length,2);
+assert.equal(calls[1].body.max_output_tokens,OUTPUT_LIMIT);assert.deepEqual(calls[1].body.tools,[]);assert.equal(calls[1].body.store,false);
+const row=n=>sq.prepare("SELECT * FROM ai_budget_requests WHERE request_id=?").get("initial-"+n);
+assert.equal(row(1).reserved_micros,2076);assert.equal(row(1).actual_micros,1125);
+assert.deepEqual({...sq.prepare("SELECT input_tokens,output_tokens FROM bc_initial_ai_usage WHERE request_id='initial-1'").get()},{input_tokens:3000,output_tokens:500});
+assert.equal((await run(1)).status,"budget_blocked");assert.equal(calls.length,2);
+count=INPUT_LIMIT+1;assert.equal((await run(2)).status,"input_limit");assert.equal(calls.length,3);assert.equal(row(2).actual_micros,0);
+count=3000;candidate={...candidate,location:"Invented Road"};assert.equal((await run(3)).status,"held");
+candidate={...candidate,category:"medical",location:"123 Example Road"};assert.equal((await run(4)).status,"held");
+fail=true;assert.equal((await run(5)).status,"uncertain");assert.equal(row(5).actual_micros,null);const before=calls.length;assert.equal((await run(5)).status,"budget_blocked");assert.equal(calls.length,before);
+fail=false;late=true;assert.equal((await run(6)).status,"expired");assert.equal(row(6).actual_micros,1125);
+const day=row(1).budget_day;
+const used=sq.prepare("SELECT SUM(COALESCE(actual_micros,reserved_micros)) AS n FROM ai_budget_requests WHERE budget_day=?").get(day).n;
+sq.prepare("INSERT INTO ai_budget_requests(request_id,budget_day,reserved_micros) VALUES(?,?,?)").run("other",day,250000-used);
+const n=calls.length;assert.equal((await run(7)).status,"budget_blocked");assert.equal(calls.length,n);
+sq.close();console.log("Single-request formatter and usage ledger tests passed");
