@@ -2,10 +2,10 @@
 // One record per ThinLine call. Only the exact-call API is permitted.
 const id = v => (typeof v === "number" || typeof v === "string") && /^[1-9]\d*$/.test(String(v)) && Number.isSafeInteger(Number(v)) ? String(v) : null;
 const text = (v,n) => typeof v === "string" ? v.trim().slice(0,n) : "";
-const FIRST = 30000, SECOND = 60000, LEASE = 20000, MAX_AGE = 300000;
+const FIRST = 30000, LEASE = 20000, MAX_AGE = 120000;
 export async function initialSchema(db) {
   await db.batch([
-    db.prepare("CREATE TABLE IF NOT EXISTS bc_initial_calls (call_id TEXT PRIMARY KEY, system_ref TEXT NOT NULL, talkgroup_ref TEXT NOT NULL, received_at INTEGER NOT NULL, due_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts BETWEEN 0 AND 2), state TEXT NOT NULL CHECK(state IN ('pending','retrieving','ready','skipped')), payload TEXT NOT NULL, reason TEXT)"),
+    db.prepare("CREATE TABLE IF NOT EXISTS bc_initial_calls (call_id TEXT PRIMARY KEY, system_ref TEXT NOT NULL, talkgroup_ref TEXT NOT NULL, received_at INTEGER NOT NULL, due_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts BETWEEN 0 AND 3), state TEXT NOT NULL CHECK(state IN ('pending','retrieving','ready','skipped')), payload TEXT NOT NULL, reason TEXT)"),
     db.prepare("CREATE INDEX IF NOT EXISTS bc_initial_due ON bc_initial_calls(state,due_at)")
   ]);
 }
@@ -41,19 +41,19 @@ async function exactTranscript(env,row,junkReason,fetcher) {
   return transcript ? {transcript} : {reason:"transcript missing or unreadable"};
 }
 // Reserve each attempt atomically BEFORE network access. Crashed reservations
-// consume their attempt; expired leases can never cause a third request.
+// consume their attempt; expired leases can never cause a fourth request.
 export async function recoverInitialDue(db,env,junkReason,{now=Date.now(),fetcher=(...a)=>globalThis.fetch(...a)}={}) {
-  await db.prepare("UPDATE bc_initial_calls SET state='skipped',reason='retrieval expired',payload='{}' WHERE (state='pending' OR state='retrieving') AND (received_at<=? OR (state='retrieving' AND attempts=2 AND due_at<=?))").bind(now-MAX_AGE,now).run();
-  const due = (await db.prepare("SELECT call_id FROM bc_initial_calls WHERE state IN ('pending','retrieving') AND attempts<2 AND due_at<=? ORDER BY due_at,call_id LIMIT 5").bind(now).all()).results || [];
+  await db.prepare("UPDATE bc_initial_calls SET state='skipped',reason='retrieval expired',payload='{}' WHERE (state='pending' OR state='retrieving') AND (received_at<=? OR (state='retrieving' AND attempts=3 AND due_at<=?))").bind(now-MAX_AGE,now).run();
+  const due = (await db.prepare("SELECT call_id FROM bc_initial_calls WHERE state IN ('pending','retrieving') AND attempts<3 AND due_at<=? ORDER BY due_at,call_id LIMIT 5").bind(now).all()).results || [];
   return Promise.all(due.map(async ({call_id})=>{
-    const row = await db.prepare("UPDATE bc_initial_calls SET state='retrieving',attempts=attempts+1,due_at=? WHERE call_id=? AND state IN ('pending','retrieving') AND attempts<2 AND due_at<=? RETURNING *").bind(now+LEASE,call_id,now).first();
+    const row = await db.prepare("UPDATE bc_initial_calls SET state='retrieving',attempts=attempts+1,due_at=? WHERE call_id=? AND state IN ('pending','retrieving') AND attempts<3 AND due_at<=? RETURNING *").bind(now+LEASE,call_id,now).first();
     if (!row) return {state:"not claimed"};
     let result;
     try { result=await exactTranscript(env,row,junkReason,fetcher); }
     catch { result={reason:"transcript retrieval failed"}; }
-    const state=result.transcript ? "ready" : row.attempts===2 ? "skipped" : "pending";
+    const state=result.transcript ? "ready" : row.attempts===3 ? "skipped" : "pending";
     const payload=state==="skipped" ? "{}" : result.transcript ? JSON.stringify({...JSON.parse(row.payload),transcription:result.transcript}) : row.payload;
-    const next=Math.max(row.received_at+SECOND,now+FIRST);
+    const next=Math.max(row.received_at+(row.attempts+1)*FIRST,now+FIRST);
     const saved=await db.prepare("UPDATE bc_initial_calls SET state=?,payload=?,reason=?,due_at=? WHERE call_id=? AND state='retrieving' AND attempts=? RETURNING call_id").bind(state,payload,result.reason||null,next,call_id,row.attempts).first();
     return {call_id,state:saved ? state : "superseded",attempts:row.attempts};
   }));
