@@ -44,6 +44,9 @@ jobs:
       - name: Initial Dispatch intake regression tests
         run: node --no-warnings local/test-initial-dispatch.mjs
 
+      - name: Initial Dispatch infrastructure configuration tests
+        run: python3 local/test-initial-infrastructure.py -v
+
       - name: Initial Dispatch mode boundary tests
         run: node --no-warnings local/test-initial-mode.mjs
 

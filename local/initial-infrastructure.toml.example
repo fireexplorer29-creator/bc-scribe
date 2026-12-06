@@ -1,0 +1,14 @@
+# Merge these entries into the ignored local/wrangler.toml; not a standalone config.
+# Confirm the deployed migration history before choosing a unique migration tag.
+# Add the following two keys to the existing [vars] table:
+[vars]
+BC_PROCESSING_MODE = "legacy"
+BC_INITIAL_RUNTIME_ENABLED = "off"
+
+[[durable_objects.bindings]]
+name = "BC_INITIAL_DISPATCH"
+class_name = "InitialDispatchCall"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["InitialDispatchCall"]
