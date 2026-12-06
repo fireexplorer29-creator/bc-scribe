@@ -37,6 +37,18 @@ const manual = await mcp("post_create",{text:bcText,category:"medical",auto_post
 const response = await W.fetch(new Request("https://x/review/api/publish",{method:"POST",headers:{Cookie:"scribe_review=rt","X-Scribe":"1","Content-Type":"application/json"},body:JSON.stringify({id:manual.id,version:manual.version})}),env,{});
 assert.equal(response.status,200,await response.text());
 assert.equal(st(manual.id),"published");
+for (const mode of ["post","dry","skip",undefined]) {
+  env.CATEGORY_CRASH_INJURY = mode;
+  const held = await mcp("post_create",{text:bcText,category:"crash_injury",auto_post_minutes:5});
+  assert.equal(held.state,"draft",String(mode));
+}
+env.CATEGORY_CRASH_INJURY = "auto";
+const changed = await mcp("post_create",{text:bcText,category:"crash_injury",auto_post_minutes:5});
+env.CATEGORY_CRASH_INJURY = "post";
+sq.prepare("UPDATE posts SET auto_post_at=0 WHERE id=?").run(changed.id);
+await bcCron();
+assert.equal(st(changed.id),"draft");
+env.CATEGORY_CRASH_INJURY = "auto";
 const normal = await mcp("post_create",{text:bcText,category:"crash_injury",auto_post_minutes:5});
 assert.equal(normal.state,"scheduled");
 sq.prepare("UPDATE posts SET auto_post_at=0 WHERE id=?").run(normal.id);

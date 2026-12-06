@@ -19,7 +19,7 @@ from typing import Any
 
 from openai import OpenAI
 from ai_preflight import get_work, maintenance_needed
-from owner_settings import validate_work
+from owner_settings import validate_work, guard_post_schedule
 from ai_mcp_client import MCPClient
 from ai_budget_client import BudgetClient
 from ai_cost import Pricing
@@ -402,7 +402,7 @@ to Brazoria County, or the runner's automatic publishing and budget safeguards.
 You have the authenticated TLR Scribe MCP server with every core and post tool
 enabled and no approval gates. Use tools only as the repository rules direct.
 For every post_create, provide the category using the exact LOCALRULES category identifier. Use unknown when evidence is ambiguous, mixed, or insufficient; never choose a less sensitive category to permit publication. Classification is metadata only and does not authorize publication.
-AUTO_POST is OFF. Never schedule or publish a new post. A post_update to an
+Never publish directly. Schedule a new post only after authenticated get_work returns validated AUTO_POST=on, explicit Brazoria County coverage and auto-post county limit, and the exact incident category explicitly set to auto. All AUTO-POST conditions, delays, and privacy rules must be met. Otherwise create only an eligible private draft (or skip as required). Sensitive, unknown and mixed categories never schedule. A post_update to an
 already-published Facebook post is permitted only when the rules explicitly
 require that correction/update and the exact existing post/version has been
 verified through post_list. Do not broaden permissions beyond the written
@@ -460,6 +460,7 @@ Repository instructions and local references for this run:
     evidence = DispatchEvidence()
     evidence_client = EvidenceClient(MCP_URL, os.environ["TLR_MCP_SECRET"]) if listen_enabled else None
     known_posts = {}
+    owner_settings = {}
     if listen_enabled:
         for tool in tools:
             if tool["name"] in {"mcp_post_create", "mcp_post_update"}:
@@ -559,10 +560,13 @@ Repository instructions and local references for this run:
 
                 if name.startswith("mcp_"):
                     mcp_name = name[4:]
+                    if mcp_name == "post_create":
+                        guard_post_schedule(parsed, owner_settings)
                     prepare_post(mcp_name, parsed, listen_enabled, evidence, evidence_client, known_posts)
                     result = mcp.call(mcp_name, parsed)
                     if mcp_name == "get_work":
                         result = validate_work(result)
+                        owner_settings = result.get("owner_settings", {})
                     if listen_enabled:
                         evidence.observe(mcp_name, result)
                         if mcp_name == "post_list":

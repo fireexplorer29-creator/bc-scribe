@@ -15,7 +15,7 @@ ENUMS = {
 BOUNDS = {"AUTO_POST_DELAY_MINUTES": (1, 120),
           "CRASH_AUTO_POST_DELAY_MINUTES": (1, 120),
           "STORM_END_HOURS": (1, 24)}
-CATEGORIES = set("structure_fire vehicle_fire brush_fire outdoor_burn smoke_investigation gas_leak_hazmat wires_trees_down transformer_arcing crash_injury crash_fire_ems crash_law_only rescue missing_search fight_disturbance burglary_breakin robbery shooting_stabbing weapons_complaint pursuit road_closure public_alert airport_alert".split())
+CATEGORIES = set("structure_fire vehicle_fire brush_fire outdoor_burn smoke_investigation gas_leak_hazmat wires_trees_down transformer_arcing crash_injury crash_fire_ems crash_law_only rescue missing_search fight_disturbance burglary_breakin robbery shooting_stabbing weapons_complaint pursuit road_closure public_alert airport_alert train_collision landing_zone".split())
 SENSITIVE = set("medical domestic overdose mental_health death_investigation runaway".split())
 
 
@@ -28,9 +28,16 @@ def validate_work(work):
     raw = work["owner_settings"]
     if not isinstance(raw, dict):
         raise ValueError("Invalid owner settings")
-    clean = {"AUTO_POST": "off"}
-    if raw.get("AUTO_POST", "off") != "off":
-        raise ValueError("Automatic publishing prohibited")
+    auto = raw.get("AUTO_POST", "off")
+    if auto not in ("off", "on"):
+        raise ValueError("Invalid automatic publishing switch")
+    clean = {"AUTO_POST": auto}
+    if "AUTO_POST_COUNTIES" in raw:
+        if raw["AUTO_POST_COUNTIES"] != "Brazoria County, TX":
+            raise ValueError("Automatic publishing outside approved county")
+        clean["AUTO_POST_COUNTIES"] = "Brazoria County, TX"
+    if auto == "on" and (raw.get("AUTO_POST_COUNTIES") != "Brazoria County, TX" or raw.get("COVERAGE_COUNTIES") != "Brazoria County, TX"):
+        raise ValueError("Automatic publishing requires explicit Brazoria County coverage and county limit")
     if "COVERAGE_COUNTIES" in raw:
         if raw["COVERAGE_COUNTIES"] != "Brazoria County, TX":
             raise ValueError("Coverage outside approved county or unsupported format")
@@ -61,9 +68,26 @@ def validate_work(work):
         for key, value in raw["CATEGORIES"].items():
             if key not in CATEGORIES | SENSITIVE:
                 continue
-            allowed = {"skip", "post"}
+            allowed = {"skip", "post"} if key in SENSITIVE else {"skip", "post", "auto", "dry"}
             if not isinstance(value, str) or value not in allowed:
                 raise ValueError("Invalid or restricted category: " + key)
             cats[key] = value
         clean["CATEGORIES"] = cats
     return {**work, "owner_settings": clean}
+
+
+def guard_post_schedule(args, settings):
+    """Fail closed before forwarding a model-requested automatic schedule."""
+    if "auto_post_minutes" not in args:
+        return args
+    category = args.get("category")
+    header = str(args.get("text", "")).split("\n", 1)[0].casefold()
+    allowed = (isinstance(category, str) and category in CATEGORIES
+               and settings.get("AUTO_POST") == "on"
+               and settings.get("COVERAGE_COUNTIES") == "Brazoria County, TX"
+               and settings.get("AUTO_POST_COUNTIES") == "Brazoria County, TX"
+               and settings.get("CATEGORIES", {}).get(category) == "auto"
+               and "brazoria county, tx" in header)
+    if not allowed:
+        args.pop("auto_post_minutes", None)
+    return args
