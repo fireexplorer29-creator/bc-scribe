@@ -53,7 +53,8 @@ new Script(readFileSync(new URL("./generated/review.html",import.meta.url),"utf8
 assert.equal((await request("api/ai-cost",{headers:{"X-Scribe":"1"}})).status,403);
 assert.equal((await request("api/ai-cost",{headers:{Cookie:headers.Cookie}})).status,403);
 assert.equal((await request("api/ai-cost",{headers:{...headers,Origin:"https://other.invalid"}})).status,403);
-assert.equal((await request("api/ai-cost",{method:"POST",body:"{}"})).status,405);
+assert.equal((await request("api/ai-cost",{method:"POST",body:"{}"})).status,403);
+assert.equal((await request("api/ai-cost",{method:"POST",headers:{...headers,"Content-Type":"application/json"},body:"{}"})).status,405);
 const absent=await (await request("api/ai-cost")).json();assert.equal(absent.available,false);
 sq.exec(readFileSync(new URL("./ai-budget-schema.sql",import.meta.url),"utf8"));
 const emptyCost=await (await request("api/ai-cost")).json();assert.equal(emptyCost.available,true);assert.equal(emptyCost.remaining_micros,250000);
