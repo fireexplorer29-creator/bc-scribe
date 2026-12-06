@@ -1,7 +1,7 @@
 // Appended to the customized upstream mapfill integration suite; uses its mocked network and DB.
 env.AUTO_POST_MAX_PER_HOUR = "100";
 env.AUTO_POST_MAX_PER_DAY = "100";
-const bcText = cases[0][0] + foot;
+const bcText = cases[0][0].replace("Kellysville, Mercer County, WV", "Alvin, Brazoria County, TX") + foot;
 const bcCron = () => new Promise((resolve, reject) => {
   const q = []; W.scheduled({}, { ...env, POLL: "off" }, { waitUntil: p => q.push(p) });
   Promise.all(q).then(resolve, reject);
@@ -54,4 +54,31 @@ assert.equal(normal.state,"scheduled");
 sq.prepare("UPDATE posts SET auto_post_at=0 WHERE id=?").run(normal.id);
 await bcCron();
 assert.equal(st(normal.id),"published");
-console.log("BC classification scheduling, queue and manual approval gates passed");
+// Missing/mismatched config and a county name in the wrong header field fail closed.
+for (const [key, value] of [["COVERAGE_COUNTIES", undefined], ["AUTO_POST_COUNTIES", undefined], ["AUTO_POST_COUNTIES", "Brazoria County, TX; Harris County, TX"]]) {
+  const prior = env[key]; env[key] = value;
+  const held = await mcp("post_create", {text:bcText,category:"crash_injury",auto_post_minutes:5});
+  assert.equal(held.state,"draft");
+  assert.match(held.held,/Brazoria County publishing limits/);
+  env[key] = prior;
+}
+for (const header of [
+  "🚗 Vehicle Crash · Harris County, TX · Dec 6, 2026, 10:00 AM",
+  "🚗 Vehicle Crash · Brazoria County, TX · Harris County, TX · Dec 6, 2026, 10:00 AM",
+  "🚗 Vehicle Crash · Harris County, TX · Brazoria County, TX · Dec 6, 2026, 10:00 AM",
+  "🚗 Vehicle Crash · Brazoria County, TX and Harris County, TX · Dec 6, 2026, 10:00 AM",
+  "🚗 Vehicle Crash · Brazoria County, TX",
+  "🚗 Vehicle Crash · Alvin, Brazoria County, TX · unknown date"
+]) {
+  const held = await mcp("post_create", {text:header+foot,category:"crash_injury",auto_post_minutes:5});
+  assert.equal(held.state,"draft",header);
+  assert.equal(bcRow(held.id).auto_post_at,null);
+}
+const countyQueued = await mcp("post_create", {text:bcText,category:"crash_injury",auto_post_minutes:5});
+assert.equal(countyQueued.state,"scheduled");
+sq.prepare("UPDATE posts SET auto_post_at=0 WHERE id=?").run(countyQueued.id);
+env.COVERAGE_COUNTIES = "";
+await bcCron();
+assert.equal(st(countyQueued.id),"draft");
+env.COVERAGE_COUNTIES = "Brazoria County, TX";
+console.log("BC classification, county scheduling, queue and manual approval gates passed");

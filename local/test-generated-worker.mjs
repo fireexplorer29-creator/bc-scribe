@@ -32,10 +32,37 @@ try {
   for (const [name, category] of [["posts", "structure_fire"], ["security", "crash_injury"], ["mapfill", "crash_injury"]]) {
     const path = join(temporary, "tests", name + ".mjs");
     const source = readFileSync(path, "utf8");
-    const updated = source.replace(/const (env|base) = \{ DB, SEEN,/, (_, key) => `const ${key} = { DB, SEEN, CATEGORY_${category.toUpperCase()}: "auto",`).replaceAll('mcp("post_create", {', 'mcp("post_create", { category: "' + category + '",');
+    let updated = source.replace(/const (env|base) = \{ DB, SEEN,/, (_, key) => `const ${key} = { DB, SEEN, CATEGORY_${category.toUpperCase()}: "auto",`).replaceAll('mcp("post_create", {', 'mcp("post_create", { category: "' + category + '",');
     if (source === updated) throw new Error("Missing upstream post_create fixtures: " + name);
+    // Only the customized smoke suite uses BC-specific automatic publishing
+    // fixtures; upstream tests and their generic map expectations stay intact.
+    updated = updated.replace(/const (env|base) = \{ DB, SEEN,/, (_, key) => `const ${key} = { DB, SEEN, COVERAGE_COUNTIES: "Brazoria County, TX", AUTO_POST_COUNTIES: "Brazoria County, TX",`);
+    if (name === "posts") {
+      updated = updated.replaceAll("Structure Fire · X\\nY · Z", "Structure Fire · X · Brazoria County, TX · Dec 6, 2026, 10:00 AM")
+        .replaceAll("Structure Fire · Q\\nY · Z", "Structure Fire · Q · Brazoria County, TX · Dec 6, 2026, 10:00 AM")
+        .replaceAll("Vehicle Crash · Q\\n\\n", "Vehicle Crash · Q · Brazoria County, TX · Dec 6, 2026, 10:00 AM\\n\\n");
+    }
+    if (name === "security") {
+      updated = updated.replace("Structure Fire · ${s}\\nMain Street · Nov 27, 2026, 3:00 AM", "Structure Fire · ${s} · Brazoria County, TX · Nov 27, 2026, 3:00 AM")
+        .replaceAll('C("Ashland, Boyd County, KY"', 'C("Alvin, Brazoria County, TX"')
+        .replace('AUTO_POST_COUNTIES: "Boyd County, KY; Scioto County, OH"', 'AUTO_POST_COUNTIES: "Brazoria County, TX"');
+    }
+    if (name === "mapfill") {
+      updated = updated.replace(/text: cases\[(0|4)\]\[0\] \+ foot, auto_post_minutes/g, (_, i) => `text: cases[${i}][0].replace(/(?:Kellysville, Mercer County, WV|Westwood, Boyd County, KY)/, "Alvin, Brazoria County, TX") + foot, auto_post_minutes`);
+    }
     writeFileSync(path, updated + (name === "mapfill" ? "\n" + readFileSync(join(root, "local/test-classification-gate.mjs"), "utf8") : ""));
   }
+
+  // The upstream train unit test directly calls autoPostHold. Give its temporary
+  // copy valid BC geography so it still exercises the original train safety rule.
+  const trainPath = join(temporary, "tests/train.mjs");
+  const trainSource = readFileSync(trainPath, "utf8");
+  const trainUpdated = trainSource
+    .replaceAll('autoPostHold({},', 'autoPostHold({ COVERAGE_COUNTIES: "Brazoria County, TX", AUTO_POST_COUNTIES: "Brazoria County, TX" },')
+    .replaceAll("Kenova, Wayne County, WV\\n\\n", "Alvin, Brazoria County, TX · Dec 6, 2026, 10:00 AM\\n\\n")
+    .replace("Vehicle Crash · Depot Road\\n\\n", "Vehicle Crash · Depot Road · Alvin, Brazoria County, TX · Dec 6, 2026, 10:00 AM\\n\\n");
+  if (trainUpdated === trainSource) throw new Error("Missing upstream train fixtures");
+  writeFileSync(trainPath, trainUpdated);
 
   mkdirSync(join(temporary, "worker"));
 

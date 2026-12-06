@@ -81,13 +81,20 @@ def guard_post_schedule(args, settings):
     if "auto_post_minutes" not in args:
         return args
     category = args.get("category")
-    header = str(args.get("text", "")).split("\n", 1)[0].casefold()
+    header = str(args.get("text", "")).split("\n", 1)[0]
+    parts = [part.strip() for part in header.split(" · ")]
+    place = parts[-2] if len(parts) in (3, 4) else ""
+    date = parts[-1] if len(parts) in (3, 4) else ""
+    county_ok = (re.fullmatch(r"(?:[^,·]+, )?Brazoria County, TX", place, re.I)
+                 and not re.search(r"\bcounty\b", place[:-len("Brazoria County, TX")], re.I)
+                 and not any(re.search(r"\bcounty,\s*[A-Z]{2}\b", p, re.I) for p in parts[:-2])
+                 and re.fullmatch(r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}, \d{4}, \d{1,2}:\d{2} (?:AM|PM)", date))
     allowed = (isinstance(category, str) and category in CATEGORIES
                and settings.get("AUTO_POST") == "on"
                and settings.get("COVERAGE_COUNTIES") == "Brazoria County, TX"
                and settings.get("AUTO_POST_COUNTIES") == "Brazoria County, TX"
                and settings.get("CATEGORIES", {}).get(category) == "auto"
-               and "brazoria county, tx" in header)
+               and county_ok)
     if not allowed:
         args.pop("auto_post_minutes", None)
     return args
