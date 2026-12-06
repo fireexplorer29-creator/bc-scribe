@@ -41,6 +41,18 @@ The owner revised the earlier 60-second deadline to 120 seconds. This supersedes
 - Distinguish missing information (discard) from a usable but ambiguous/sensitive incident or map failure (existing owner review/exclusion policy). No automatic publication after +120s. Do not bypass safety gates to meet the deadline.
 - Stage 1 already skips failed second retrievals and clears their payloads; live deadline enforcement, semantic completeness, immediate formatting/publishing and retention still require implementation and tests.
 
+## Explicit second-tone comment exception (owner requirement)
+
+The owner authorizes exactly one kind of automatic follow-up in Initial Dispatch Mode: a second-tone comment on the original published Facebook post. This supersedes the blanket no-follow-up rule only for this exception.
+
+- Trigger only from a new authenticated, allowlisted webhook on the same system and TGID as an original incident. Require an explicit second-tone announcement in usable dispatch evidence, not merely a repeated tone, second webhook, or matching channel. If transcript is missing, use the same bounded retrieval policy (at most two exact-call requests at +30s/+60s, within the new webhook's 120-second deadline).
+- Match to a recent, unambiguously identified original published incident with a stored Facebook post ID. System/TGID alone is not proof when there are multiple possible incidents; require compatible dispatch evidence and fail closed on uncertainty. Establish and test a bounded matching window before live activation; do not assume indefinite association.
+- Add exactly the plain-text comment `**second tone**` (literal asterisks; Facebook comments do not render Markdown bold). No new post, map, general incident update, continuous polling, or repeated AI tool loop. Do not create a new initial notification for a recognized second-tone event when no safe original-post match exists.
+- Preserve the owner automatic publishing toggle, privacy exclusions and applicable category/owner safeguards. Store minimal comment status and original post linkage. Atomically reserve the one permitted second-tone comment per original post before calling Facebook. Do not retry an ambiguous Facebook response or comment after the new webhook's deadline. No automatic comment on a draft, discarded alert, or unpublished post.
+- Test explicit second tone, ordinary repeated dispatch, different system or TGID, ambiguous candidate posts, missing original Facebook ID, duplicate deliveries, concurrent comment attempts, master toggle off, excluded incidents, expired candidates and uncertain Facebook outcomes with mocked services.
+
+This exception is specified only; implementation and live testing are pending.
+
 ## Next stages
 
 1. Integrate mode selection, webhook authentication/allowlist, exact-call scheduler, retention, and no legacy poller/AI dispatch in initial mode. Verify actual webhook and single-call API behavior on the installed ThinLine version with a redacted fixture.
