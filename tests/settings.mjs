@@ -138,6 +138,10 @@ assert.ok(html2.includes("Cloudflare Name · Review"));
 const accessEnv = { ...env, ACCESS_TEAM: "team", ACCESS_AUD: "aud", REVIEW_TOKEN_FALLBACK: "on" };
 v = await view(accessEnv);
 assert.equal(v.can_write, false);
+r = await rv("publish", { id: 1 }, accessEnv);
+assert.equal(r[0], 403, "token fallback cannot publish when Access is set up"); assert.match(r[1].error, /Read only/);
+r = await rv("discard", { id: 1 }, accessEnv);
+assert.equal(r[0], 403);
 r = await save({ PAGE_NAME: "Nope" }, accessEnv);
 assert.equal(r[0], 403);
 // Cross-site requests are refused as for every review API call.

@@ -54,5 +54,8 @@ console.log("work:", JSON.stringify({ open: w.open_incidents, storm: w.storm_tra
 console.log("end:", await tool("incident_end", { id: inc.id, note: "cleared" }), (await tool("get_work", {})).open_incidents.length);
 console.log("release:", await tool("release", { ids: [5] }));
 console.log("err:", await tool("incident_end", { id: 999 }));
-const st = await W.fetch(new Request("https://x/status?secret=t"), env, { waitUntil() {} });
+const st = await W.fetch(new Request("https://x/status", { headers: { "X-Status-Secret": "t" } }), env, { waitUntil() {} });
 const sj = await st.json(); console.log("status:", st.status, JSON.stringify(sj.store || sj).slice(0, 300));
+
+// /status takes its secret only in a header, never in the address.
+{ const r = await W.fetch(new Request("https://x/status?secret=t"), env, { waitUntil() {} }); if (r.status !== 403) throw new Error("status accepted ?secret= in the address"); }

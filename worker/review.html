@@ -242,7 +242,7 @@ function sxField(it) {
 function sxRedraw() { const y = window.scrollY; drawSettings(); window.scrollTo(0, y); }
 function drawSettings() {
   const { d } = state.sx;
-  const top = [];
+  const top = [`<div class="box small"><a href="/review/setup">⚙️ Status and setup check</a>: what's connected, recent wakes, the last hour of transcripts, talkgroup changes.</div>`];
   if (!d.can_write) top.push(`<div class="box small">Read only: settings can be changed when you are signed in through Cloudflare Access.</div>`);
   if (d.panel_off) top.push(`<div class="box small" style="color:var(--red)">SETTINGS_PANEL=off in Cloudflare: values saved here are ignored.</div>`);
   if (d.unreadable && d.unreadable.length) top.push(`<div class="box small" style="color:var(--red)">⚠️ ${d.unreadable.length} saved secret(s) can't be decrypted: ${esc(d.unreadable.join(", "))}. SETTINGS_KEY was changed or replaced. Enter them again below, or put the previous key back in Cloudflare as SETTINGS_KEY_OLD and they are moved to the new key automatically.</div>`);

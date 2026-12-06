@@ -134,3 +134,50 @@ console.log("off:", (await mcp.call(null, "post_list", {}, { ...env })) && "");
   }
   console.log("juvenile hold ok");
 }
+
+// Auto-posts with a link or web address are held as drafts; ordinary wording (St., Rt., a.m., Dr.) is not.
+{
+  const ap = async (body) => (await mcp("post_create", { text: "🚗 Vehicle Crash · Q\n\n" + body, auto_post_minutes: 10 }));
+  for (const ok of ["Crews responded to Main St. near Rt. 23 at 7 a.m.", "Dr. Smith Road is closed.", "The crash was at mile 3.5 on US 23."]) {
+    const r = await ap(ok);
+    if (r.state !== "scheduled") throw new Error("plain text held as a link: " + ok + " " + JSON.stringify(r));
+  }
+  for (const bad of ["Details at https://example.org/x", "See www.example.net for more.", "Donate at example.com today.", "Visit bit.ly/abc"]) {
+    const r = await ap(bad);
+    if (r.state !== "draft" || !/link/.test(r.held || "")) throw new Error("link not held: " + bad + " " + JSON.stringify(r));
+  }
+  console.log("link hold ok");
+}
+
+// Live-post limits over several bot edits: a phone notice for each, at most LIVE_EDIT_MAX_PER_HOUR an hour,
+// and a cap on how far the bot's edits together move the post from the text a person approved.
+{
+  const foot = "\n\nInformation is from live scanner transcriptions and may not be complete or accurate.";
+  const t0 = "🔥 Structure Fire · 100 block of Test Street · Ashland, Boyd County, KY · Dec 5, 2026, 1:00 PM\n\nAshland FD is responding." + foot;
+  const c = await mcp("post_create", { text: t0, image: { e: "🔥", l1: "STRUCTURE FIRE", l3: "Ashland, Boyd Co, KY", mode: "block", q: "100 Test Street, Ashland, KY" } });
+  const pv = (await rv("post?id=" + c.id))[1];
+  const pub = await rv("publish", { id: c.id, version: pv.version, text: pv.text });
+  if (pub[0] !== 200) throw new Error("publish failed " + JSON.stringify(pub));
+  const pushes = []; const realFetch = globalThis.fetch;
+  globalThis.fetch = async (u, init = {}) => { if (String(u).includes("pushover")) { pushes.push(new URLSearchParams(init.body).get("title")); return new Response("{}"); } return realFetch(u, init); };
+  env.PUSHOVER_TOKEN = "pt"; env.PUSHOVER_USER = "pu";
+  const edit = async (line) => { const cur = (await mcp("post_list", {})).posts.find((x) => x.id === c.id); return mcp("post_update", { id: c.id, version: cur.version, text: cur.text.replace(foot, `\n\n${line}` + foot) }); };
+  for (let i = 1; i <= 3; i++) { const r = await edit(`UPDATE 1:0${i} PM: Update number ${i}.`); if (typeof r === "string") throw new Error("edit " + i + " refused: " + r); }
+  if (pushes.filter((x) => /Bot edited live post/.test(x)).length !== 3) throw new Error("expected 3 live-edit pushes, got " + JSON.stringify(pushes));
+  const r4 = await edit("UPDATE 1:04 PM: Update number 4.");
+  if (typeof r4 !== "string" || !/edited 3 times by the bot in the last hour/.test(r4)) throw new Error("4th edit within the hour not refused: " + JSON.stringify(r4));
+  // drift: with the hourly limit raised, small edits still stop once they add up past LIVE_EDIT_TOTAL_ADD
+  env.LIVE_EDIT_MAX_PER_HOUR = "50"; env.LIVE_EDIT_TOTAL_ADD = "300";
+  let refused = null;
+  for (let i = 5; i <= 12 && !refused; i++) { const r = await edit(`UPDATE 1:${10 + i} PM: Another small detail about the scene, number ${i}.`); if (typeof r === "string") refused = r; }
+  if (!refused || !/since a person last approved it/.test(refused)) throw new Error("drift cap not enforced: " + refused);
+  // an owner edit resets the baseline
+  const cur = (await rv("post?id=" + c.id))[1];
+  const os = await rv("save", { id: c.id, version: cur.version, text: cur.text.replace("Ashland FD is responding.", "Ashland FD responded.") });
+  if (os[0] !== 200) throw new Error("owner save failed " + JSON.stringify(os));
+  const after = await edit("UPDATE 2:00 PM: The fire is out.");
+  if (typeof after === "string") throw new Error("edit after owner approval refused: " + after);
+  delete env.LIVE_EDIT_MAX_PER_HOUR; delete env.LIVE_EDIT_TOTAL_ADD; delete env.PUSHOVER_TOKEN; delete env.PUSHOVER_USER;
+  globalThis.fetch = realFetch;
+  console.log("live edit limits ok");
+}
