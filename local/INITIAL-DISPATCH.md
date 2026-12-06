@@ -109,6 +109,10 @@ The caption consists of the following paragraphs, separated by exactly one blank
 
 The incident-specific listening paragraph is omitted when disabled or no unique verified feed matches. The footer wording and site link are unchanged; a blank line separates its two sentences. The map is at the top of the attached graphic, but Facebook controls whether the photo or its caption appears first in its native feed. Verify actual feed presentation before enabling automatic publishing. No live post was made to test it.
 
+## Stage 3f: explicit second-tone comments
+
+An isolated handler supports a bare, explicit second-tone announcement only, with no AI or map request. It requires exactly one confirmed original publication on the same system and talkgroup within a provisional ten-minute window, with no competing recent publication or intervening call on that channel. Extra incident context, conflicting calls, unknown outcomes, stale events and changed owner settings hold rather than guess. The original category must still be automatic, the master switch on, and county/Page settings valid. An atomic ledger permits one comment attempt per original post and per incoming call, including uncertain attempts. The only public text is the literal `**second tone**` (Facebook may display the asterisks literally). No new post, retries, or extra Pages. This is intentionally narrow and may miss legitimate second tones; a future exact evidence matcher can expand coverage. Tests are mocked. No live integration. Also removed the remaining long-road graphic fallback wording "Dispatch reported"; the optional subtitle is omitted instead.
+
 ## Next stages
 
 1. Integrate mode selection, webhook authentication/allowlist, exact-call scheduler, retention, and no legacy poller/AI dispatch in initial mode. Verify actual webhook and single-call API behavior on the installed ThinLine version with a redacted fixture.

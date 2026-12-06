@@ -77,7 +77,7 @@ export async function prepareInitialMap({payload,refs,candidate,env,deadline,clo
   if(typeof lat!=="number"||typeof lon!=="number"||!Number.isFinite(lat)||!Number.isFinite(lon)||Math.abs(lat)>90||Math.abs(lon)>180||!lat||!lon)return hold("invalid map coordinates");
   if(remaining()<2000)return hold("dispatch deadline");
   const [e,l1]=labels[checked.category];
-  const image={e,l1,l2:block.road.length<=32?block.road:"Dispatch reported",l3:"Brazoria Co, TX",mode:block.mapMode,lat:lat.toFixed(5),lon:lon.toFixed(5)};
+  const image={e,l1,l2:block.road.length<=32?block.road:"",l3:"Brazoria Co, TX",mode:block.mapMode,lat:lat.toFixed(5),lon:lon.toFixed(5)};
   for(const [k,v] of Object.entries(image))imageUrl.searchParams.set(k,v);
   // Initial Dispatch uses the owner-approved square graphic: map above
  // the existing color-coded information band and logo. Legacy shape

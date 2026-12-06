@@ -65,6 +65,9 @@ jobs:
       - name: Initial Dispatch atomic publication and mocked photo upload tests
         run: node local/test-initial-publish.mjs
 
+      - name: Initial Dispatch second-tone comment tests
+        run: node local/test-initial-second-tone.mjs
+
       - name: Private alert queue regression tests
         run: node --no-warnings local/test-alert-queue.mjs
 

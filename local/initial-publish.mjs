@@ -20,7 +20,7 @@ export async function initialPublishSchema(db){
 async function digest(s){
  return [...new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s)))].map(x=>x.toString(16).padStart(2,"0")).join("");
 }
-function pageConfig(env){
+export function pageConfig(env){
  const page=String(env.FB_PAGE_ID||"").trim(),token=String(env.FB_PAGE_TOKEN||"").trim(),version=String(env.FB_API_VERSION||"v25.0");
  if(!id(page)||!token||/\s/.test(token)||!/^v\d{1,3}\.\d{1,2}$/.test(version)||String(env.PUBLISHER||"facebook").toLowerCase()!=="facebook"||String(env.FB_PAGES||"").trim())return null;
  return {page,token,version};
@@ -39,7 +39,7 @@ async function reserve(db,claim,post,page,env,now){
 async function finish(db,callId,state,fbId=null,confirmed=null){
  return db.prepare("UPDATE bc_initial_publications SET state=?,fb_id=?,confirmed_at=? WHERE call_id=? AND (state='reserved' OR (state='uncertain' AND ?='published')) RETURNING state").bind(state,fbId,confirmed,callId,state).first();
 }
-async function boundedJson(r){
+export async function boundedJson(r){
  if(!r.body||Number(r.headers.get("Content-Length")||0)>16384)throw Error("invalid response");
  const reader=r.body.getReader();let total=0,s="";const decoder=new TextDecoder();
  try{for(;;){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>16384){await reader.cancel();throw Error("response too large");}s+=decoder.decode(value,{stream:true});}s+=decoder.decode();return JSON.parse(s);}finally{reader.releaseLock();}
