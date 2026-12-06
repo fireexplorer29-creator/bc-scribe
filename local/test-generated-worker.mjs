@@ -53,6 +53,17 @@ try {
     writeFileSync(path, updated + (name === "mapfill" ? "\n" + readFileSync(join(root, "local/test-classification-gate.mjs"), "utf8") : ""));
   }
 
+  // The upstream train unit test directly calls autoPostHold. Give its temporary
+  // copy valid BC geography so it still exercises the original train safety rule.
+  const trainPath = join(temporary, "tests/train.mjs");
+  const trainSource = readFileSync(trainPath, "utf8");
+  const trainUpdated = trainSource
+    .replaceAll('autoPostHold({},', 'autoPostHold({ COVERAGE_COUNTIES: "Brazoria County, TX", AUTO_POST_COUNTIES: "Brazoria County, TX" },')
+    .replaceAll("Kenova, Wayne County, WV\\n\\n", "Alvin, Brazoria County, TX · Dec 6, 2026, 10:00 AM\\n\\n")
+    .replace("Vehicle Crash · Depot Road\\n\\n", "Vehicle Crash · Depot Road · Alvin, Brazoria County, TX · Dec 6, 2026, 10:00 AM\\n\\n");
+  if (trainUpdated === trainSource) throw new Error("Missing upstream train fixtures");
+  writeFileSync(trainPath, trainUpdated);
+
   mkdirSync(join(temporary, "worker"));
 
   copyFileSync(
