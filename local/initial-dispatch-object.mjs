@@ -43,6 +43,11 @@ export function makeInitialDispatchObject({isComplete,junkReason,onReady,clock=D
       if(key&&key!==m.callId)return reply({error:"call identity mismatch"},409);
       await this.init();
       if(!key)await this.storage.put("call_id",m.callId);
+      // Persist the first receipt before arming or inserting D1 work.
+      // A duplicate after a crash cannot extend the original deadline.
+      let first=await this.storage.get("received_at");
+      if(!Number.isSafeInteger(first)){first=received;await this.storage.put("received_at",first);}
+      if(clock()>=first+INITIAL_DEADLINE_MS)return reply({state:"skipped",reason:"deadline expired"});
       const existing=await this.env.DB.prepare("SELECT state FROM bc_initial_calls WHERE call_id=?").bind(m.callId).first();
       if(existing){
         // Do not reset the original deadline, attempts or terminal state.
@@ -51,8 +56,8 @@ export function makeInitialDispatchObject({isComplete,junkReason,onReady,clock=D
         return reply({state:"duplicate"});
       }
       // Arm before the D1 insert so a crash after insertion cannot orphan it.
-      await this.storage.setAlarm(Math.min(received+30000,received+INITIAL_DEADLINE_MS));
-      const result=await enqueueInitial(this.env.DB,a,junkReason,received,isComplete);
+      await this.storage.setAlarm(Math.min(first+30000,first+INITIAL_DEADLINE_MS));
+      const result=await enqueueInitial(this.env.DB,a,junkReason,first,isComplete);
       await this.advance();
       return reply({state:result.state});
     }

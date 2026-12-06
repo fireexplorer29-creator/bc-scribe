@@ -68,6 +68,9 @@ jobs:
       - name: Initial Dispatch second-tone comment tests
         run: node local/test-initial-second-tone.mjs
 
+      - name: Initial Dispatch isolated pipeline tests
+        run: node local/test-initial-pipeline.mjs
+
       - name: Private alert queue regression tests
         run: node --no-warnings local/test-alert-queue.mjs
 
