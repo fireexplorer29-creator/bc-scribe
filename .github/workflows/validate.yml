@@ -20,6 +20,9 @@ jobs:
       - name: Generate customized Worker
         run: node local/build-worker.mjs
 
+      - name: Resource optimization regression tests
+        run: node local/test-resource-optimization.mjs
+
       - name: Build safeguard tests
         run: node local/test-build-safeguards.mjs
 

@@ -209,6 +209,22 @@ replaceChecked('env.CLAUDE_FIRE_URL_LIGHT && env.CLAUDE_FIRE_TOKEN_LIGHT ? row("
   'row("info", "Claude task triggers", "not required for BC Scribe"),', 1);
 replaceChecked('row("info", "Last wake", ago(await kv("wake:last"))),', 'row("info", "GitHub runner status", "verify in GitHub Actions"),', 1);
 
+// Resource optimization: preserve the five-minute weather check, but avoid
+// rewriting the identical display value (this key has no expiration).
+replaceChecked(
+  '  await env.SEEN.put("wx:latest", lines.length ? lines.join("\\n") : "none");',
+  '  const latestWeather = lines.length ? lines.join("\\n") : "none";\n  if ((await env.SEEN.get("wx:latest")) !== latestWeather) await env.SEEN.put("wx:latest", latestWeather);',
+  1
+);
+// No notification consumer means no reason to scan six hours of run logs
+// every minute. D1 run logs and dashboard access are unchanged. If any
+// notification or Claude wake destination is configured, retain upstream behavior.
+replaceChecked(
+  'async function notifyRunlogs(env) {\n  if (!env.SEEN || !dbOf(env)) return;',
+  'async function notifyRunlogs(env) {\n  if (!env.SEEN || !dbOf(env)) return;\n  if (!(env.DISCORD_WEBHOOK_LOG || env.DISCORD_WEBHOOK_URL || env.DISCORD_WEBHOOK_POSTS || (env.PUSHOVER_TOKEN && env.PUSHOVER_USER) || (env.CLAUDE_FIRE_URL && env.CLAUDE_FIRE_TOKEN) || (env.CLAUDE_FIRE_URL_LIGHT && env.CLAUDE_FIRE_TOKEN_LIGHT))) return;',
+  1
+);
+
 // Patch only the generated review UI; keep the upstream source and its embedded HTML in sync.
 const htmlLine = code.match(/^const REVIEW_HTML = (".*");$/m);
 if (!htmlLine) throw new Error("Missing upstream embedded review HTML");
