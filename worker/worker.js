@@ -3195,12 +3195,15 @@ const AUTO_HOLD_TRAIN_PERSON = /\b(?:Person|Pedestrian) Struck by (?:a )?Train\b
 // A real post never carries a link or web address (the footer, cut off before these checks, is the only one), so one
 // in an auto-post is held: transcripts are untrusted, and a link is the likeliest thing an injected one would add.
 const AUTO_HOLD_LINK = /\bhttps?:\/\/|\bwww\.|\b[a-z0-9][a-z0-9-]*\.(?:com|net|org|gov|edu|us|io|co|info|biz|ly|me|tv|gg|link|site|online|xyz|app|page|live|shop|club|top)\b(?:[\/?#:]|\s|$)/i;
+// An accidental shooting is always a draft (RULES.md GUNFIRE LABELS): it can turn out self-inflicted, or a child-welfare case.
+const AUTO_HOLD_ACCIDENTAL = /\baccidental(?:ly)? (?:shooting|discharge|gunshot|shot|discharged)\b|\bhunting accident\b|\bcleaning (?:a|his|her|their|the) (?:gun|rifle|pistol|shotgun|handgun|firearm)\b/i;
 const AUTO_HOLD_PHONE = /(?<![\d.])\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}(?!\d)/;
 function autoPostHold(env, text) {
   const t = String(text || "").split(/\nInformation is from live scanner/)[0];
   if (AUTO_HOLD_DEATH.test(t)) return "death or patient-condition wording";
   if (AUTO_HOLD_LOCKED.test(t)) return "LOCKED-topic wording";
   if (AUTO_HOLD_TRAIN_PERSON.test(t)) return "person struck by a train (always a draft)";
+  if (AUTO_HOLD_ACCIDENTAL.test(t)) return "accidental shooting (always a draft)";
   if (AUTO_HOLD_PHONE.test(t)) return "phone number";
   if (AUTO_HOLD_LINK.test(t)) return "link or web address";
   const header = t.split("\n")[0].toLowerCase();

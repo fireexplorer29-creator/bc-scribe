@@ -149,6 +149,17 @@ console.log("off:", (await mcp.call(null, "post_list", {}, { ...env })) && "");
   console.log("link hold ok");
 }
 
+// Accidental shootings are always drafts.
+{
+  for (const bad of ["🚓 Accidental Shooting · Q\n\nA juvenile male was reported with a gunshot wound.", "🚓 Shooting · Q\n\nEMS responded to an accidental discharge.", "🚓 Shooting · Q\n\nA man was hurt in a hunting accident."]) {
+    const r = await mcp("post_create", { text: bad, auto_post_minutes: 10 });
+    if (r.state !== "draft" || !/accidental/.test(r.held || "")) throw new Error("accidental shooting not held: " + bad + " " + JSON.stringify(r));
+  }
+  const ok = await mcp("post_create", { text: "🚓 Shooting · Q\n\nAn adult male was reported with a gunshot wound.", auto_post_minutes: 10 });
+  if (ok.state !== "scheduled") throw new Error("plain shooting held: " + JSON.stringify(ok));
+  console.log("accidental hold ok");
+}
+
 // Live-post limits over several bot edits: a phone notice for each, at most LIVE_EDIT_MAX_PER_HOUR an hour,
 // and a cap on how far the bot's edits together move the post from the text a person approved.
 {
