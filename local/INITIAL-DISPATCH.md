@@ -33,6 +33,14 @@ The owner revised the earlier 60-second deadline to 120 seconds. This supersedes
 - If information, map, budget, privacy checks or owner approval are not ready within the deadline, hold/skip rather than bypass safeguards. Owner-reviewed posts are explicitly outside the automatic publication deadline. Existing configurable automatic posting delays must be reconciled with this mode without overriding safety holds.
 - Stage 1 code already uses the proposed 30/60-second retrieval intervals but still has a five-minute pending expiry and no end-to-end publishing deadline. Implement the 120-second absolute deadline together with event-driven integration and regression tests before live use. Test delayed delivery, slow dependencies, duplicate deliveries, expired work, and uncertain Facebook outcomes with a fake clock and mocked services.
 
+## Immediate processing and terminal discard (owner clarification)
+
+- If the original webhook contains sufficient supported incident context and location, begin formatting, map generation and publishing checks immediately. No mandatory waiting period, no transcript retrieval, and no ordinary scheduled auto-post delay in this mode. Existing master toggle, privacy exclusions, sensitive owner review, and other safety gates remain mandatory.
+- Missing/unreadable transcript: retrieve the exact original call at +30s and, if necessary, +60s. Stop retrieving as soon as sufficient information is available. Two requests maximum; no third lookup at +120s.
+- If no usable transcript or other sufficient dispatch information is obtained within the allowed attempts/time, terminally discard the candidate, rather than creating a review draft or retaining it for later processing. Discard earlier if both attempts fail. Keep only a minimal deduplication/status record (call identity, attempt count, timestamps, terminal reason); erase the payload. No late webhook or retry may reopen the same call.
+- Distinguish missing information (discard) from a usable but ambiguous/sensitive incident or map failure (existing owner review/exclusion policy). No automatic publication after +120s. Do not bypass safety gates to meet the deadline.
+- Stage 1 already skips failed second retrievals and clears their payloads; live deadline enforcement, semantic completeness, immediate formatting/publishing and retention still require implementation and tests.
+
 ## Next stages
 
 1. Integrate mode selection, webhook authentication/allowlist, exact-call scheduler, retention, and no legacy poller/AI dispatch in initial mode. Verify actual webhook and single-call API behavior on the installed ThinLine version with a redacted fixture.
