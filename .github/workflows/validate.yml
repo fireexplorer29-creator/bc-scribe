@@ -50,6 +50,9 @@ jobs:
       - name: Initial Dispatch Durable Object lifecycle tests
         run: node --no-warnings local/test-initial-dispatch-object.mjs
 
+      - name: Initial Dispatch single-request formatter tests
+        run: node --no-warnings local/test-initial-formatter.mjs
+
       - name: Private alert queue regression tests
         run: node --no-warnings local/test-alert-queue.mjs
 

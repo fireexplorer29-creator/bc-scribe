@@ -66,8 +66,10 @@ async function bcAiCost(request, env) {
     for(const row of rows)for(const k of fields)total[k]+=row[k];
     const today=rows.find(r=>r.day===day)||zero();
     const limit=250000; // Matches ai-budget-schema.sql and ai-budget.mjs.
+    const usageExists=await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='bc_initial_ai_usage'").first();
+    const usage=usageExists?await db.prepare("SELECT COUNT(*) AS alerts,COALESCE(SUM(u.input_tokens),0) AS input_tokens,COALESCE(SUM(u.output_tokens),0) AS output_tokens,COALESCE(SUM(b.actual_micros),0) AS settled_micros FROM bc_initial_ai_usage u JOIN ai_budget_requests b ON b.request_id=u.request_id WHERE b.budget_day>=? AND b.budget_day<=? AND b.actual_micros IS NOT NULL").bind(month+"-01",day).first():null;
     return reply({available:true,day,month,time_zone:"America/Chicago",checked_at:now.toISOString(),daily_limit_micros:limit,
       today,month_to_date:total,remaining_micros:Math.max(0,limit-today.settled_micros-today.reserved_micros),
-      days:rows,token_usage_available:false,per_alert_cost_available:false});
+      days:rows,initial_usage:usage?.alerts?usage:null,token_usage_available:!!usage?.alerts,per_alert_cost_available:!!usage?.alerts});
   } catch {return reply({error:"Budget ledger unavailable"},503);}
 }
