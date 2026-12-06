@@ -56,6 +56,9 @@ jobs:
       - name: Initial Dispatch local reference and preflight tests
         run: node local/test-initial-preflight.mjs
 
+      - name: Initial Dispatch strict location and map tests
+        run: node local/test-initial-map.mjs
+
       - name: Private alert queue regression tests
         run: node --no-warnings local/test-alert-queue.mjs
 
