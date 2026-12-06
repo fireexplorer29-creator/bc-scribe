@@ -10,6 +10,19 @@ Owner-approved direction: one initial notification with an attached map; no ongo
 - D1 primary key prevents duplicate intake; conditional updates reserve attempts before network access. No redirects, retry loops or AI calls. Five-minute pending expiry is a proposed fail-closed default. A late or unavailable transcript is skipped. The separate staging table is not yet connected to any live route or scheduler.
 - Ready records are temporary inputs for the next stage, not posts. Before production wiring, add bounded retention for ready/terminal rows, erase raw payloads on completion, enforce freshness on all paths, and expose status in the private dashboard. A call ID is not an incident ID; separate dispatches for the same event need additional conservative deduplication.
 
+## Required information before publishing
+
+Owner clarification: the webhook is a trigger, not permission to post. The notification must contain a supported incident type/context and a sufficiently specific, verified incident location for the map (address, named intersection, or other unambiguous dispatch location). Do not infer an address from a department, talkgroup, or caller identity.
+
+- If the initial webhook lacks a usable transcript, wait for the first scheduled retrieval. If it supplies sufficient incident information, avoid unnecessary retrievals.
+- If the first retrieval is missing or incomplete, allow the second retrieval at the configured delay. Never exceed two retrievals per original webhook/call. Do not start a continuing poller or reset the counter on duplicate delivery.
+- A readable transcript is not necessarily a complete dispatch. The stage-1 helper currently marks readable text ready for downstream processing; it does not assess semantic completeness or authorize publication. Before wiring it live, implement the incomplete-information retry decision without introducing a repeated paid AI tool loop. If completeness cannot be established cheaply, preserve the single-request budget and hold the result for owner review rather than guessing.
+- If the final permitted retrieval still lacks the required context/location, hold for review or skip. No generic automatic dispatch notice, invented location, or map based only on a city centroid.
+- A later transmission can have a different call ID. The exact-call endpoint does not retrieve such transmissions. Any future bounded correlation of additional calls must be explicitly designed and tested; never silently broaden the search to unrelated traffic.
+- After classification and location validation, generate the map, apply all existing privacy, category, coverage, age and owner controls, and attach the map to the same Facebook notification. No incident follow-up posts.
+
+Acceptance tests for the live integration: complete webhook (zero lookups), missing initial transcript then complete first lookup (one), missing or incomplete first lookup then complete second (two), incomplete final lookup (no automatic post), wrong call identity (no use), unknown or ambiguous location (hold), map failure (hold), sensitive incident (existing exclusion/review policy), duplicate webhook and overlapping scheduler runs (no duplicate publication).
+
 ## Next stages
 
 1. Integrate mode selection, webhook authentication/allowlist, exact-call scheduler, retention, and no legacy poller/AI dispatch in initial mode. Verify actual webhook and single-call API behavior on the installed ThinLine version with a redacted fixture.
