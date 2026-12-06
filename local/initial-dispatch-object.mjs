@@ -7,7 +7,7 @@ const active=new Set(["pending","retrieving","ready","processing","publishing"])
 // A plain Durable Object class (no platform import needed for unit tests).
 // Only the authenticated Worker intake may address this internal binding.
 // Injected handlers are code dependencies, never request data or env strings.
-export function makeInitialDispatchObject({isComplete,junkReason,onReady,clock=Date.now,fetcher=(...a)=>globalThis.fetch(...a)}={}) {
+export function makeInitialDispatchObject({isComplete,junkReason,onReady,loadSettings=async env=>env,runtimeEnabled=()=>true,clock=Date.now,fetcher=(...a)=>globalThis.fetch(...a)}={}) {
   const configured=[isComplete,junkReason,onReady].every(f=>typeof f==="function");
   return class {
     constructor(state,env) {
@@ -25,11 +25,12 @@ export function makeInitialDispatchObject({isComplete,junkReason,onReady,clock=D
       if(!this.schema)this.schema=initialSchema(this.env.DB).catch(e=>{this.schema=null;throw e;});
       await this.schema;
     }
+    enabled(){return configured&&this.env.BC_PROCESSING_MODE==="initial"&&runtimeEnabled(this.env);}
     fetch(request) { return this.serial(()=>this.intake(request)); }
     alarm() { return this.serial(()=>this.advance()); }
     async intake(request) {
       if(request.method!=="POST"||new URL(request.url).pathname!=="/intake")return reply({error:"not found"},404);
-      if(!configured||this.env.BC_PROCESSING_MODE!=="initial"||!this.env.DB)return reply({error:"Initial Dispatch not ready"},503);
+      if(!this.enabled()||!this.env.DB)return reply({error:"Initial Dispatch not ready"},503);
       let input;
       try {
         const raw=await request.text();
@@ -42,11 +43,11 @@ export function makeInitialDispatchObject({isComplete,junkReason,onReady,clock=D
       const key=await this.storage.get("call_id");
       if(key&&key!==m.callId)return reply({error:"call identity mismatch"},409);
       await this.init();
-      if(!key)await this.storage.put("call_id",m.callId);
-      // Persist the first receipt before arming or inserting D1 work.
-      // A duplicate after a crash cannot extend the original deadline.
+      // Store identity and original receipt atomically before D1 insertion.
+      // An interrupted insert or duplicate cannot extend the deadline.
       let first=await this.storage.get("received_at");
-      if(!Number.isSafeInteger(first)){first=received;await this.storage.put("received_at",first);}
+      if(!key){first=received;await this.storage.put({call_id:m.callId,received_at:first});}
+      else if(!Number.isSafeInteger(first))return reply({error:"original receipt unavailable"},503);
       if(clock()>=first+INITIAL_DEADLINE_MS)return reply({state:"skipped",reason:"deadline expired"});
       const existing=await this.env.DB.prepare("SELECT state FROM bc_initial_calls WHERE call_id=?").bind(m.callId).first();
       if(existing){
@@ -57,7 +58,10 @@ export function makeInitialDispatchObject({isComplete,junkReason,onReady,clock=D
       }
       // Arm before the D1 insert so a crash after insertion cannot orphan it.
       await this.storage.setAlarm(Math.min(first+30000,first+INITIAL_DEADLINE_MS));
-      const result=await enqueueInitial(this.env.DB,a,junkReason,first,isComplete);
+      let settings;
+      try{settings=await loadSettings(this.env);}catch{return reply({error:"Initial Dispatch settings unavailable"},503);}
+      if(!this.enabled()||settings.BC_PROCESSING_MODE!=="initial")return reply({error:"Initial Dispatch not ready"},503);
+      const result=await enqueueInitial(this.env.DB,a,s=>junkReason(s,settings),first,isComplete);
       await this.advance();
       return reply({state:result.state});
     }
@@ -66,12 +70,14 @@ export function makeInitialDispatchObject({isComplete,junkReason,onReady,clock=D
       if(!key){await this.storage.deleteAlarm();return;}
       if(!this.env.DB)throw Error("Initial Dispatch database unavailable");
       await this.init();
-      if(!configured||this.env.BC_PROCESSING_MODE!=="initial"){
-        await this.env.DB.prepare("UPDATE bc_initial_calls SET state=CASE WHEN state='publishing' THEN 'uncertain' ELSE 'skipped' END,reason='initial mode unavailable',payload='{}' WHERE call_id=? AND state IN ('pending','retrieving','ready','processing','publishing')").bind(key).run();
+      let settings;
+      if(this.enabled()){try{settings=await loadSettings(this.env);}catch{}}
+      if(!this.enabled()||settings?.BC_PROCESSING_MODE!=="initial"){
+        await this.env.DB.prepare("UPDATE bc_initial_calls SET state=CASE WHEN state='publishing' THEN 'uncertain' ELSE 'skipped' END,reason='initial mode or settings unavailable',payload='{}' WHERE call_id=? AND state IN ('pending','retrieving','ready','processing','publishing')").bind(key).run();
         await this.storage.deleteAlarm();
         return;
       }
-      const result=await advanceInitialCall(this.env.DB,this.env,junkReason,{callId:key,alarm:this.storage,isComplete,clock,fetcher});
+      const result=await advanceInitialCall(this.env.DB,settings,s=>junkReason(s,settings),{callId:key,alarm:this.storage,isComplete,clock,fetcher});
       if(result.state!=="ready")return;
       const claim=await claimInitialReady(this.env.DB,key,clock());
       if(!claim)return;
@@ -85,6 +91,6 @@ export function makeInitialDispatchObject({isComplete,junkReason,onReady,clock=D
   };
 }
 
-// Fail closed until real classification, formatting and publishing are wired.
-// Do not deploy a namespace or enable Initial Dispatch Mode at this stage.
+// Unconfigured factory export for isolated lifecycle regression tests.
+// The real gated class is exported by bc-worker.mjs.
 export const InitialDispatchCall=makeInitialDispatchObject();

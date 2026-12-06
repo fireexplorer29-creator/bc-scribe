@@ -299,6 +299,14 @@ replaceChecked(
   1
 );
 
+// Reuse upstream transcript quality checks with the current settings on
+// each synchronous invocation; no additional AI or network dependency.
+replaceChecked("function junkReason(text, env) {", `export function bcInitialJunkReason(text, env) {
+  loadJunkPhrases(env);
+  return junkReason(text, env);
+}
+function junkReason(text, env) {`, 1);
+
 // Strict Initial Dispatch settings adapter; never fall back to stale or
 // base values when a permitted dashboard override cannot be read.
 replaceChecked("async function withSettings(env) {", `export async function bcInitialSettings(env) {
@@ -318,6 +326,9 @@ replaceChecked("async function withSettings(env) {", `export async function bcIn
   return out;
 }
 async function withSettings(env) {`,1);
+
+// Initial intake must not use the legacy settings fallback for filters.
+replaceChecked('  const meta = alert.metadata || {};\n\n  // Filters', '  if (env.BC_PROCESSING_MODE === "initial") {\n    try { env = await bcInitialSettings(env); }\n    catch { return json({ok:false,error:"Initial Dispatch settings unavailable"},503); }\n  }\n  const meta = alert.metadata || {};\n\n  // Filters', 1);
 
 // Private, read-only alert queue: keep upstream files unchanged.
 replaceChecked(

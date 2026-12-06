@@ -7,7 +7,7 @@ function stmt(q,a=[]){return {q,a,bind:(...b)=>stmt(q,b),first:async()=>sq.prepa
 const DB={prepare:stmt,batch:async list=>list.map(s=>sq.prepare(s.q).run(...s.a))};
 const t=1800000000000;let now=t,lookups=[],ready=[];
 const env={DB,BC_PROCESSING_MODE:"initial",TLR_HOST:"https://scanner.invalid",TLR_API_KEY:"test-key"};
-const storage=()=>{const values=new Map();return {at:null,get:async k=>values.get(k),put:async(k,v)=>values.set(k,v),async setAlarm(n){this.at=n;},async deleteAlarm(){this.at=null;}};};
+const storage=()=>{const values=new Map();return {at:null,get:async k=>values.get(k),put:async(k,v)=>{if(typeof k==="object"){for(const [a,b] of Object.entries(k))values.set(a,b);}else values.set(k,v);},async setAlarm(n){this.at=n;},async deleteAlarm(){this.at=null;}};};
 const complete=p=>p.transcription==="Synthetic complete context and address";
 let answer=()=>new Response("{}",{status:404});
 const Klass=makeInitialDispatchObject({isComplete:complete,junkReason:()=>"",clock:()=>now,fetcher:async url=>{lookups.push(url);return answer();},onReady:async({db,claim})=>{ready.push(claim.call_id);await finishInitialCall(db,claim.call_id,"held");}});
@@ -33,4 +33,9 @@ for(const offset of [30000,60000,90000]){now=t+offset;await c.alarm();}
 assert.equal(row(3).state,"skipped");assert.equal(row(3).attempts,3);assert.equal(row(3).payload,"{}");assert.equal(s3.storage.at,null);
 now=t;const s4=state(),e=new Klass(s4,env);await e.fetch(req(4));env.BC_PROCESSING_MODE="legacy";now=t+30000;await e.alarm();assert.equal(row(4).state,"skipped");assert.equal(row(4).payload,"{}");assert.equal(s4.storage.at,null);
 env.BC_PROCESSING_MODE="initial";now=t+120000;const f=new Klass(state(),env);await f.fetch(req(5));assert.equal(row(5),undefined);assert.equal(lookups.length,5);
+// Interrupted insert: identity and receipt already exist, but D1 does not.
+now=t+10000;const s6=state();await s6.storage.put({call_id:"6",received_at:t});
+const g=new Klass(s6,env);await g.fetch(req(6,"",now));
+assert.equal(row(6).received_at,t);assert.equal(s6.storage.at,t+30000);
+now=t+120000;await g.alarm();assert.equal(row(6).state,"skipped");assert.equal(row(6).payload,"{}");
 sq.close();console.log("Initial Dispatch Durable Object lifecycle tests passed");

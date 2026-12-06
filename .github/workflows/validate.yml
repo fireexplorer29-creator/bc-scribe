@@ -71,6 +71,9 @@ jobs:
       - name: Initial Dispatch isolated pipeline tests
         run: node local/test-initial-pipeline.mjs
 
+      - name: Initial Dispatch gated Worker integration tests
+        run: node local/test-initial-runtime.mjs
+
       - name: Private alert queue regression tests
         run: node --no-warnings local/test-alert-queue.mjs
 
