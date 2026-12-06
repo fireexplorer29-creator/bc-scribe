@@ -41,6 +41,9 @@ jobs:
       - name: Worker timezone regression tests
         run: node --no-warnings local/test-worker-timezone.mjs
 
+      - name: Private alert queue regression tests
+        run: node --no-warnings local/test-alert-queue.mjs
+
       - name: Verify generated Worker is ignored
         run: git check-ignore -q local/generated/worker.mjs
 

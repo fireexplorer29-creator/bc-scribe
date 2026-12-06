@@ -20,10 +20,10 @@ try {
   mkdirSync(join(temp, "local"));
   mkdirSync(join(temp, "worker"));
 
-  copyFileSync(
-    join(root, "local/build-worker.mjs"),
-    join(temp, "local/build-worker.mjs")
-  );
+  // Copy the generator and its required local UI/Worker source fragments.
+  for (const name of ["build-worker.mjs", "alert-queue-worker.js", "alert-queue-review.js"]) {
+    copyFileSync(join(root, "local", name), join(temp, "local", name));
+  }
 
   copyFileSync(
     join(root, "worker/worker.js"),
