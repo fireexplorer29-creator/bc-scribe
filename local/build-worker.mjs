@@ -225,6 +225,73 @@ replaceChecked(
   1
 );
 
+// Initial Dispatch mode boundary: opt-in, fail closed until its internal
+// event-driven binding is installed. Legacy remains the default.
+replaceChecked(
+  '      loadJunkPhrases(env);\n      await Promise.all([',
+  '      loadJunkPhrases(env);\n      if (env.BC_PROCESSING_MODE === "initial") {\n        await Promise.all([d1Cleanup(env), rotateSettings(env)]);\n        return;\n      }\n      await Promise.all([',
+  1
+);
+replaceChecked(
+  '  async fetch(request, env, ctx) {\n    const url = new URL(request.url);',
+  '  async fetch(request, env, ctx) {\n    const receivedAt = Date.now();\n    const url = new URL(request.url);',
+  1
+);
+replaceChecked(
+  '        return await handleMcp(request, url, env);',
+  '        if (env.BC_PROCESSING_MODE === "initial") return json({ok:false,error:"legacy processing disabled in Initial Dispatch Mode"},503);\n        return await handleMcp(request, url, env);',
+  1
+);
+replaceChecked(
+  'return await handleAlert(request, url, env, ctx);',
+  'return await handleAlert(request, url, env, ctx, receivedAt);',
+  1
+);
+replaceChecked(
+  'async function handleAlert(request, url, env, ctx) {',
+  'async function handleAlert(request, url, env, ctx, receivedAt = Date.now()) {',
+  1
+);
+replaceChecked(
+  '  const callId = meta.callId;\n  if (await alreadySeen(env, callId)) {',
+  '  const callId = meta.callId;\n  if (env.BC_PROCESSING_MODE === "initial") {\n    if (!talkgroups.length) return json({ok:false,error:"Initial Dispatch requires an explicit talkgroup allowlist"},503);\n    return bcInitialIntake(alert,env,receivedAt);\n  }\n  if (await alreadySeen(env, callId)) {',
+  1
+);
+replaceChecked(
+  '// Builds the alert text and saves it in D1 for the next run.',
+  `// Internal binding only: no public Durable Object route or caller-supplied URL.
+async function bcInitialIntake(alert,env,receivedAt) {
+  const m=alert.metadata || {};
+  const valid=v=>(typeof v==="number"||typeof v==="string") && /^[1-9]\\d*$/.test(String(v)) && Number.isSafeInteger(Number(v));
+  if(!valid(m.callId)||!valid(m.systemRef)||!valid(m.talkgroupRef)) return json({ok:true,skipped:"invalid call identity"});
+  const ns=env.BC_INITIAL_DISPATCH;
+  if(!ns||typeof ns.idFromName!=="function"||typeof ns.get!=="function"||!dbOf(env)||!env.SEEN) return json({ok:false,error:"Initial Dispatch binding not ready"},503);
+  if(await alreadySeen(env,m.callId)) return json({ok:true,skipped:"legacy call already saved"});
+  const db=await store(env);
+  if(await db.prepare("SELECT id FROM items WHERE kind='alert' AND call_id=?").bind(String(m.callId)).first()) return json({ok:true,skipped:"legacy call already saved"});
+  if(Date.now()>=receivedAt+120000) return json({ok:true,skipped:"dispatch deadline expired"});
+  const short=(v,n)=>typeof v==="string"?v.slice(0,n):"";
+  const safe={timestamp:Number.isSafeInteger(alert.timestamp)?alert.timestamp:null,
+    message:short(alert.message,500),transcription:short(alert.transcription,8000),
+    metadata:{callId:String(m.callId),systemRef:String(m.systemRef),talkgroupRef:String(m.talkgroupRef),
+      systemLabel:short(m.systemLabel,150),talkgroupLabel:short(m.talkgroupLabel,150),
+      toneSetName:short(m.toneSetName,150),alertType:short(m.alertType,50)}};
+  try {
+    const stub=ns.get(ns.idFromName(String(m.callId)));
+    const response=await stub.fetch("https://initial-dispatch.invalid/intake",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({received_at:receivedAt,alert:safe})});
+    if(!response.ok) return json({ok:false,error:"Initial Dispatch intake unavailable"},503);
+    return json({ok:true,accepted:"initial dispatch"});
+  } catch { return json({ok:false,error:"Initial Dispatch intake unavailable"},503); }
+}
+// Builds the alert text and saves it in D1 for the next run.`,
+  1
+);
+replaceChecked(
+  '  // ThinLine transcripts\n  if (env.TLR_HOST && env.TLR_API_KEY) {',
+  '  // ThinLine transcripts\n  if (env.BC_PROCESSING_MODE === "initial") out.thinline = "initial dispatch: exact-call retrieval only";\n  else if (env.TLR_HOST && env.TLR_API_KEY) {',
+  1
+);
+
 // Private, read-only alert queue: keep upstream files unchanged.
 replaceChecked(
   '  const db = await postsDb(env);\n  const body = request.method === "POST" ? safeParse(await request.text()) || {} : {};',
