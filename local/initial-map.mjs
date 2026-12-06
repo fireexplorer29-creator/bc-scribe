@@ -14,7 +14,7 @@ const suffix={ROAD:"RD",STREET:"ST",AVENUE:"AVE",DRIVE:"DR",LANE:"LN",BOULEVARD:
 const norm=s=>String(s).toUpperCase().trim().replace(/\s+/g," ").split(" ").map(w=>suffix[w]||w).join(" ");
 const hold=reason=>({state:"hold",reason});
 const addr=/^([1-9]\d{0,5}) ((?:[A-Za-z][A-Za-z0-9' -]{0,55} (?:Road|Rd|Street|St|Avenue|Ave|Drive|Dr|Lane|Ln|Boulevard|Blvd|Court|Ct|Way|Parkway|Pkwy|Circle|Cir|Trail|Trl|Highway|Hwy))|(?:(?:FM|CR|SH|US|IH|I|State Highway|County Road|Highway|Hwy|Farm to Market) ?-? ?\d{1,5}))$/i;
-function blockOf(location){
+export function blockOf(location){
  const m=addr.exec(location);
  if(!m)return null;
  const house=Number(m[1]);
@@ -42,7 +42,7 @@ async function sign(key,params){
  const k=await crypto.subtle.importKey("raw",new TextEncoder().encode(key.trim()),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
  return [...new Uint8Array(await crypto.subtle.sign("HMAC",k,new TextEncoder().encode(canon)))].map(x=>x.toString(16).padStart(2,"0")).join("").slice(0,40);
 }
-function validPng(bytes){
+export function validPng(bytes){
  if(bytes.length<45||![137,80,78,71,13,10,26,10].every((n,i)=>bytes[i]===n))return false;
  const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
  return view.getUint32(8)===13&&view.getUint32(12)===0x49484452&&view.getUint32(16)>0&&view.getUint32(16)<=4096&&view.getUint32(20)>0&&view.getUint32(20)<=4096&&view.getUint32(bytes.length-12)===0&&view.getUint32(bytes.length-8)===0x49454e44;

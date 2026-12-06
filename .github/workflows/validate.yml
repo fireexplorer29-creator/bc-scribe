@@ -59,6 +59,9 @@ jobs:
       - name: Initial Dispatch strict location and map tests
         run: node local/test-initial-map.mjs
 
+      - name: Initial Dispatch public text and policy tests
+        run: node local/test-initial-post.mjs
+
       - name: Private alert queue regression tests
         run: node --no-warnings local/test-alert-queue.mjs
 
