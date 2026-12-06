@@ -1957,10 +1957,31 @@ async function d1Counts(env) {
 // in the path) that the Claude tasks use.
 // Add it in claude.ai as a custom connector: https://<worker>/mcp/<MCP_SECRET>
 // ---------------------------------------------------------------------------
+// MODULE HINTS: get_work tags an item whose text looks like it needs a rules module the bot loads only on
+// demand, so the code, not the bot's judgment, decides when that module is read. "mile marker" = a mile
+// marker, exit, interstate, radio marker shorthand ("64 eastbound at the 181", "the 172 marker", "181 yard")
+// or a distance along a road ("2 miles up Ritter Hollow"): RULES.md LOCATION 8, modules/mile-markers.md.
+const HINT_MILE = new RegExp([
+  "\\bmile ?(?:markers?|marks?|posts?|points?)\\b", "\\bmm ?\\d", "\\bm\\.m\\.", "\\bmarker\\b", "\\bexits?\\b", "\\bramps?\\b",
+  "\\binterstates?\\b", "\\bi[- ]?(?:64|77|79|70|71|73|74|75|81|275|470|564)\\b", "\\bturnpike\\b",
+  "\\b(?:64|77|79)\\s+(?:east|west|north|south)",
+  "\\b(?:east|west|north|south)(?:bound)?\\s+(?:at|near|by|close to)\\s+(?:the\\s+)?\\d{1,3}\\b",
+  "\\b(?:at|near|past|close to|between) the \\d{1,3}(?:\\s+(?:and|to) (?:the )?\\d{1,3})?\\b(?!\\s*(?:block|street|st|road|rd|avenue|ave|drive|dr|lane|ln))",
+  "\\b\\d{1,3} yard\\b",
+  "\\b(?:\\d+(?:\\.\\d+)?|a|one|two|three|four|five|six|seven|eight|nine|ten|half a|a half|a quarter|quarter)(?: and a half)?(?: or so)? miles? (?:up|out|down|in|past|from|off|on|beyond|east|west|north|south|before|after)\\b",
+].join("|"), "i");
+function itemHints(text) {
+  const t = String(text || "");
+  const h = [];
+  if (HINT_MILE.test(t)) h.push("mile marker");
+  return h;
+}
+function withHints(o, text) { const h = itemHints(text); if (h.length) o.hints = h; return o; }
+
 const MCP_TOOLS = [
   {
     name: "get_work",
-    description: "Everything a run needs to start: new alerts and new radio-traffic batches (oldest first), items another run has claimed, open incidents with their tracking notes, the latest weather levels, the storm tracker and the last run log. Read-only.",
+    description: "Everything a run needs to start: new alerts and new radio-traffic batches (oldest first; an item may carry hints: the rules modules its text calls for), items another run has claimed, open incidents with their tracking notes, the latest weather levels, the storm tracker and the last run log. Read-only.",
     inputSchema: { type: "object", properties: { max_items: { type: "integer", description: "Most alerts plus batches to return (default RUN_MAX_ITEMS, 15). Urgent items come first." } } },
   },
   {
@@ -2308,8 +2329,8 @@ async function mcpTool(name, a, env) {
     const rows = fresh.results || [];
     return {
       now: localTime(now),
-      new_alerts: rows.filter((r) => r.kind === "alert").map((r) => ({ id: r.id, saved: localTime(r.created_at), text: r.body })),
-      new_context: rows.filter((r) => r.kind === "context").map((r) => ({ id: r.id, saved: localTime(r.created_at), urgent: !!r.urgent, text: r.body })),
+      new_alerts: rows.filter((r) => r.kind === "alert").map((r) => withHints({ id: r.id, saved: localTime(r.created_at), text: r.body }, r.body)),
+      new_context: rows.filter((r) => r.kind === "context").map((r) => withHints({ id: r.id, saved: localTime(r.created_at), urgent: !!r.urgent, text: r.body }, r.body)),
       more_waiting: rows.length < pool.length,
       claimed_by_another_run: (held.results || []).map((r) => ({ id: r.id, kind: r.kind, run: r.claimed_by, since: localTime(r.claimed_at) })),
       open_incidents: (inc.results || []).map((r) => ({ id: r.id, title: r.title, post_ref: r.post_ref, track: r.track, started: localTime(r.created_at), updated: localTime(r.updated_at) })),
@@ -2352,7 +2373,7 @@ async function mcpTool(name, a, env) {
     if (kind) { where.push("kind = ?"); args.push(kind); }
     if (contains) { where.push("instr(lower(body), lower(?)) > 0"); args.push(contains); }
     const rows = await db.prepare(`SELECT id, kind, created_at, done_at, outcome, body FROM items WHERE ${where.join(" AND ")} ORDER BY id DESC LIMIT 60`).bind(...args).all();
-    return { items: (rows.results || []).map((r) => ({ id: r.id, kind: r.kind, saved: localTime(r.created_at), outcome: r.outcome, text: r.kind === "alert" ? r.body : r.body.slice(0, 3000) })) };
+    return { items: (rows.results || []).map((r) => withHints({ id: r.id, kind: r.kind, saved: localTime(r.created_at), outcome: r.outcome, text: r.kind === "alert" ? r.body : r.body.slice(0, 3000) }, r.body)) };
   }
   if (name === "incident_save") {
     const title = String(a.title || "").trim().slice(0, 300);
