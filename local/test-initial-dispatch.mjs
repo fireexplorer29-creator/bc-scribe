@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { initialSchema, enqueueInitial, recoverInitialDue, advanceInitialCall } from "./initial-dispatch.mjs";
+import { initialSchema, enqueueInitial, recoverInitialDue, advanceInitialCall, claimInitialReady, reserveInitialPublish, finishInitialCall } from "./initial-dispatch.mjs";
 const sq=new DatabaseSync(":memory:");
 function stmt(q,a=[]){return {q,a,bind:(...b)=>stmt(q,b),first:async()=>sq.prepare(q).get(...a)??null,all:async()=>({results:sq.prepare(q).all(...a)}),run:async()=>sq.prepare(q).run(...a)};}
 const db={prepare:stmt,batch:async list=>list.map(s=>sq.prepare(s.q).run(...s.a))};
@@ -63,17 +63,43 @@ assert.equal((await advance(9)).state,"pending");assert.equal(scheduled,t+30000)
 answer=()=>Response.json({callId:9,systemRef:1,talkgroupRef:789,transcript:"Readable but incomplete"});
 now=t+30000;assert.equal((await advance(9)).state,"pending");assert.equal(scheduled,t+60000);assert.equal(row(10).attempts,0);
 answer=()=>Response.json({callId:9,systemRef:1,talkgroupRef:789,transcript:"Synthetic complete context and address"});
-now=t+60000;assert.equal((await advance(9)).state,"ready");assert.equal(scheduled,null);assert.equal(row(9).attempts,2);
+now=t+60000;assert.equal((await advance(9)).state,"ready");assert.equal(scheduled,t+120000);assert.equal(row(9).attempts,2);
 now=t+90000;assert.equal((await advance(9)).state,"ready");assert.equal(row(9).attempts,2);
 now=t+120000;assert.equal((await advance(9)).state,"skipped");assert.equal(row(9).payload,"{}");
 assert.equal((await advance(10)).state,"skipped");assert.equal(row(10).attempts,0);
 // Complete original webhook needs no alarm or fetch.
 await enqueueInitial(db,alert(11,"Synthetic complete context and address"),junk,t,complete);
-now=t;const before=calls.length;assert.equal((await advance(11)).state,"ready");assert.equal(scheduled,null);assert.equal(calls.length,before);
+now=t;const before=calls.length;assert.equal((await advance(11)).state,"ready");assert.equal(scheduled,t+120000);assert.equal(calls.length,before);
 // A result that returns after the deadline cannot become ready.
 await enqueueInitial(db,alert(12),junk,t,complete);
 now=t+119000;
 answer=()=>{now=t+120001;return Response.json({callId:12,systemRef:1,talkgroupRef:789,transcript:"Synthetic complete context and address"});};
 assert.equal((await advance(12)).state,"skipped");assert.equal(row(12).payload,"{}");assert.equal(scheduled,null);
+// Concurrent downstream invocations can claim and reserve only once.
+now=t+1000;
+const claims=await Promise.all([claimInitialReady(db,11,now),claimInitialReady(db,11,now)]);
+assert.equal(claims.filter(Boolean).length,1);assert.equal(claims.find(Boolean).deadline,t+120000);
+assert.equal(row(11).state,"processing");
+const reserves=await Promise.all([reserveInitialPublish(db,11,now),reserveInitialPublish(db,11,now)]);
+assert.equal(reserves.filter(Boolean).length,1);assert.equal(row(11).payload,"{}");
+assert.equal((await finishInitialCall(db,11,"published")).state,"published");
+now=t+120000;assert.equal((await advance(11)).state,"published");assert.equal(scheduled,null);
+assert.equal(await claimInitialReady(db,11,now),null);assert.equal(await reserveInitialPublish(db,11,now),null);
+assert.equal((await enqueueInitial(db,alert(11,"Synthetic complete context and address"),junk,now,complete)).state,"duplicate");
+// Expired processing cannot start publishing. An interrupted publish is
+// uncertain, not retryable; a later confirmed result only updates status.
+for(const callId of [13,14,15,16]){
+  await enqueueInitial(db,alert(callId,"Synthetic complete context and address"),junk,t,complete);
+  assert.ok(await claimInitialReady(db,callId,t+1000));
+}
+assert.ok(await reserveInitialPublish(db,14,t+119999));
+assert.equal((await finishInitialCall(db,15,"held")).state,"held");assert.equal(row(15).payload,"{}");
+assert.equal((await finishInitialCall(db,16,"skipped")).state,"skipped");assert.equal(row(16).payload,"{}");
+assert.equal(await reserveInitialPublish(db,13,t+120000),null);assert.equal(row(13).state,"skipped");assert.equal(row(13).payload,"{}");
+now=t+120000;assert.equal((await advance(14)).state,"uncertain");assert.equal(scheduled,null);
+assert.equal(await reserveInitialPublish(db,14,now),null);
+assert.equal((await finishInitialCall(db,14,"published")).state,"published");
+assert.equal(await finishInitialCall(db,15,"published"),null);
+assert.equal(await reserveInitialPublish(db,15,t+1000),null);
 sq.close();
 console.log("Initial Dispatch intake: exact call lookup, three-attempt limit, deduplication, lease expiry and identity tests passed");

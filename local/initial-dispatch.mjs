@@ -8,7 +8,7 @@ const MAX_AGE = INITIAL_DEADLINE_MS;
 const readable = payload => Boolean(payload.transcription);
 export async function initialSchema(db) {
   await db.batch([
-    db.prepare("CREATE TABLE IF NOT EXISTS bc_initial_calls (call_id TEXT PRIMARY KEY, system_ref TEXT NOT NULL, talkgroup_ref TEXT NOT NULL, received_at INTEGER NOT NULL, due_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts BETWEEN 0 AND 3), state TEXT NOT NULL CHECK(state IN ('pending','retrieving','ready','skipped')), payload TEXT NOT NULL, reason TEXT)"),
+    db.prepare("CREATE TABLE IF NOT EXISTS bc_initial_calls (call_id TEXT PRIMARY KEY, system_ref TEXT NOT NULL, talkgroup_ref TEXT NOT NULL, received_at INTEGER NOT NULL, due_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts BETWEEN 0 AND 3), state TEXT NOT NULL CHECK(state IN ('pending','retrieving','ready','processing','publishing','published','held','skipped','uncertain')), payload TEXT NOT NULL, reason TEXT)"),
     db.prepare("CREATE INDEX IF NOT EXISTS bc_initial_due ON bc_initial_calls(state,due_at)")
   ]);
 }
@@ -87,12 +87,14 @@ export async function advanceInitialCall(db,env,junkReason,{callId,alarm,isCompl
   let row=await read();
   if(!row){await alarm.deleteAlarm();return {state:"missing"};}
   const deadline=row.received_at+MAX_AGE;
+  const active=state=>["pending","retrieving","ready","processing","publishing"].includes(state);
   const expire=async()=>{
-    await db.prepare("UPDATE bc_initial_calls SET state='skipped',reason='dispatch deadline expired',payload='{}' WHERE call_id=? AND state IN ('pending','retrieving','ready')").bind(key).run();
+    await expireInitialCall(db,key,clock());
+    const current=await read();
     await alarm.deleteAlarm();
-    return {state:"skipped",deadline};
+    return {state:current.state,deadline};
   };
-  if(clock()>=deadline&&row.state!=="skipped")return expire();
+  if(clock()>=deadline&&active(row.state))return expire();
   if(row.state==="pending"||row.state==="retrieving"){
     if(row.due_at>clock()){
       await alarm.setAlarm(Math.min(row.due_at,deadline));
@@ -103,14 +105,56 @@ export async function advanceInitialCall(db,env,junkReason,{callId,alarm,isCompl
     await alarm.setAlarm(Math.min(clock()+FIRST,deadline));
     await recoverInitialDue(db,env,junkReason,{callId:key,now:clock(),clock,fetcher,isComplete});
     row=await read();
-    if(clock()>=deadline&&row.state!=="skipped")return expire();
+    if(clock()>=deadline&&active(row.state))return expire();
     if(row.state==="pending"||row.state==="retrieving"){
       await alarm.setAlarm(Math.min(row.due_at,deadline));
       return {state:row.state,deadline};
     }
   }
-  await alarm.deleteAlarm();
-  // Readiness is not authorization. The downstream formatter/publisher must
-  // atomically claim ready work and enforce the same absolute deadline.
+  // Stop transcript retrieval. A single deadline watchdog remains until
+  // downstream processing finishes, so abandoned raw payloads are erased.
+  if(active(row.state)) await alarm.setAlarm(deadline);
+  else await alarm.deleteAlarm();
   return {state:row.state,deadline,attempts:row.attempts};
+}
+
+// Internal state transitions only. No Facebook or AI call is made here.
+// A ready claim is single-use, never automatically retried after interruption.
+export async function expireInitialCall(db,callId,now=Date.now()) {
+  const key=id(callId);
+  if(!key) throw Error("invalid call identity");
+  return db.prepare("UPDATE bc_initial_calls SET state=CASE WHEN state='publishing' THEN 'uncertain' ELSE 'skipped' END,reason=CASE WHEN state='publishing' THEN 'publication outcome unknown' ELSE 'dispatch deadline expired' END,payload='{}' WHERE call_id=? AND received_at<=? AND state IN ('pending','retrieving','ready','processing','publishing') RETURNING state").bind(key,now-MAX_AGE).first();
+}
+export async function claimInitialReady(db,callId,now=Date.now()) {
+  const key=id(callId);
+  if(!key) throw Error("invalid call identity");
+  await expireInitialCall(db,key,now);
+  const row=await db.prepare("UPDATE bc_initial_calls SET state='processing',due_at=received_at+? WHERE call_id=? AND state='ready' AND received_at>? RETURNING *").bind(MAX_AGE,key,now-MAX_AGE).first();
+  if(!row)return null;
+  return {call_id:key,deadline:row.received_at+MAX_AGE,payload:JSON.parse(row.payload)};
+}
+// Must be called only AFTER all existing owner/category/privacy/map/budget
+// gates pass. This reservation is not itself publishing authorization.
+export async function reserveInitialPublish(db,callId,now=Date.now()) {
+  const key=id(callId);
+  if(!key) throw Error("invalid call identity");
+  await expireInitialCall(db,key,now);
+  const row=await db.prepare("UPDATE bc_initial_calls SET state='publishing',payload='{}' WHERE call_id=? AND state='processing' AND received_at>? RETURNING received_at").bind(key,now-MAX_AGE).first();
+  return row?{deadline:row.received_at+MAX_AGE}:null;
+}
+// Store fixed, non-sensitive terminal reasons. Never reopen a terminal call.
+// A confirmed late Facebook success can resolve an uncertain reservation;
+// it cannot initiate another publish.
+export async function finishInitialCall(db,callId,outcome) {
+  const key=id(callId);
+  if(!key) throw Error("invalid call identity");
+  const rules={
+    held:["processing","owner review required"],
+    skipped:["processing","not eligible for publication"],
+    published:["publishing","publication confirmed"],
+    uncertain:["publishing","publication outcome unknown"]
+  };
+  if(!Object.hasOwn(rules,outcome))throw Error("invalid terminal outcome");
+  const [from,reason]=rules[outcome];
+  return db.prepare("UPDATE bc_initial_calls SET state=?,reason=?,payload='{}' WHERE call_id=? AND (state=? OR (?='published' AND state='uncertain')) RETURNING state").bind(outcome,reason,key,from,outcome).first();
 }

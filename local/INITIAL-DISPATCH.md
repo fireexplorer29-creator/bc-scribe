@@ -55,7 +55,11 @@ This exception is specified only; implementation and live testing are pending.
 
 ## Stage 2a: scoped alarm and deadline foundation
 
-The intake helper now accepts an injected synchronous completeness predicate and a scoped per-call alarm adapter. It schedules only the next due retrieval, cancels the alarm when ready or discarded, preserves the original deadline, and rejects retrieval results arriving after expiry. It arms recovery before network access and keeps attempt reservations consumed on interruption. Tests use a synthetic completeness predicate and fake clock/alarm; this is not the production incident classifier or a deployed Durable Object. The actual Cloudflare alarm binding, authentication/allowlist wiring, ready-work claim, formatter, map and publication remain pending. No production mode switch yet.
+The intake helper now accepts an injected synchronous completeness predicate and a scoped per-call alarm adapter. It schedules only the next due retrieval, stops retrieval alarms when ready or discarded (stage 2b retains a deadline-only cleanup alarm while downstream work is active), preserves the original deadline, and rejects retrieval results arriving after expiry. It arms recovery before network access and keeps attempt reservations consumed on interruption. Tests use a synthetic completeness predicate and fake clock/alarm; this is not the production incident classifier or a deployed Durable Object. The actual Cloudflare alarm binding, authentication/allowlist wiring, ready-work claim, formatter, map and publication remain pending. No production mode switch yet.
+
+## Stage 2b: single-use downstream handoff
+
+A ready call can be claimed for processing once, and a processing call can reserve one publication attempt before its original deadline. The reservation is internal coordination, not authorization; the existing privacy/category/map/owner checks must run before it. A deadline-only watchdog (not a transcript poll) clears abandoned payloads. Terminal outcomes erase raw text. A timed-out publishing reservation is marked uncertain, never automatically retried; confirmed late success can resolve status without another publish. The actual Facebook post ID linkage, incident-level deduplication, second-tone comments, bounded terminal retention and real publisher are still pending. The staging table has not been deployed; do not use this revised schema against an existing production table without migration.
 
 ## Next stages
 
