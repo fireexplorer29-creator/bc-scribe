@@ -49,6 +49,32 @@ test("atomic slot claim prevents simultaneous, duplicate and older dispatches; n
   assert.equal(f.sql.prepare("SELECT count(*) AS n FROM bc_github_dispatch").get().n,1);
   f.sql.close();
 });
+test("observed Cloudflare scheduled seconds and millisecond offsets share one eligible slot", async () => {
+  const f = fixture();
+  // Observability exported scheduledTime as epoch seconds; the runtime API
+  // exposes milliseconds. Observed 19:02:33Z on 2026-12-06.
+  const at = 1796583753 * 1000;
+  const event = ms => ({ cron: "* * * * *", scheduledTime: ms });
+  const minute = Math.floor(at / 60_000) * 60_000;
+  assert.equal(new Date(at).toISOString(), "2026-12-06T19:02:33.000Z");
+  for (const ms of [minute - 1, minute + 60_000, minute + 60_001]) {
+    assert.deepEqual(await f.run(event(ms)), {attempted:false,status:"outside slot"});
+  }
+  assert.equal(f.dbCalls(),0);
+  assert.deepEqual(await f.run(event(at), {...f.env, BC_GITHUB_DISPATCH_TOKEN:""}), {attempted:false,status:"not configured"});
+  assert.deepEqual(await f.run(event(at), f.env, {now:at+120_000}), {attempted:false,status:"stale or future schedule"});
+  assert.deepEqual(await f.run(event(at), f.env, {now:at-1}), {attempted:false,status:"stale or future schedule"});
+  assert.equal(f.dbCalls(),0);
+  assert.equal((await f.run(event(at), f.env, {now:at+200})).status,204);
+  for (const ms of [minute, at+1, minute+59_999]) {
+    assert.deepEqual(await f.run(event(ms)), {attempted:false,status:"already claimed"});
+  }
+  assert.equal(f.calls.length,1);
+  assert.equal((await f.run(event(minute+300_000+59_999))).status,204);
+  assert.equal(f.calls.length,2);
+  assert.equal(f.sql.prepare("SELECT count(*) AS n FROM bc_github_dispatch").get().n,1);
+  f.sql.close();
+});
 test("HTTP and ambiguous network failures do not retry same slot; D1 failure sends nothing", async () => {
   const f = fixture();
   assert.equal((await f.run(f.event,f.env,{fetcher:async()=>new Response(null,{status:403})})).status,403);

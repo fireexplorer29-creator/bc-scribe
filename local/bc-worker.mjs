@@ -22,6 +22,8 @@ export default {
     if (env.BC_GITHUB_DISPATCH_ENABLED === "on") {
       ctx.waitUntil(dispatchGitHub(event, env).then(result => {
         if (result.attempted) console.log("BC GitHub dispatch", result.status);
+        else if (result.status !== "outside slot" && result.status !== "disabled")
+          console.log("BC GitHub dispatch skipped", result.status);
       }).catch(() => console.error("BC GitHub dispatch: failed closed")));
     }
     return upstream.scheduled(event, env, ctx);
