@@ -17,11 +17,16 @@ const addr=/^([1-9]\d{0,5}) ((?:[A-Za-z][A-Za-z0-9' -]{0,55} (?:Road|Rd|Street|S
 function blockOf(location){
  const m=addr.exec(location);
  if(!m)return null;
- const n=Math.floor(Number(m[1])/100)*100;
- // Do not invent an address for the 0-100 block.
+ const house=Number(m[1]);
+ // Owner privacy rule: tens for two-digit addresses, hundreds for
+ // three-digit addresses, thousands for four or more digits.
+ const size=house>=1000?1000:house>=100?100:10;
+ const n=Math.floor(house/size)*size;
+ // Single-digit addresses cannot produce a nonzero block lookup.
+ // Hold instead of exposing the original number or inventing a point.
  if(!n)return null;
  const road=m[2].replace(/\s+/g," ").trim();
- return {road,number:n,query:n+" "+road,publicLocation:n+" block of "+road};
+ return {road,number:n,query:n+" "+road,publicLocation:n+" block of "+road,mapMode:size===1000?"road":"block"};
 }
 async function boundedBytes(response,limit){
  const declared=Number(response.headers.get("Content-Length")||0);
@@ -72,7 +77,7 @@ export async function prepareInitialMap({payload,refs,candidate,env,deadline,clo
   if(typeof lat!=="number"||typeof lon!=="number"||!Number.isFinite(lat)||!Number.isFinite(lon)||Math.abs(lat)>90||Math.abs(lon)>180||!lat||!lon)return hold("invalid map coordinates");
   if(remaining()<2000)return hold("dispatch deadline");
   const [e,l1]=labels[checked.category];
-  const image={e,l1,l2:block.road.length<=32?block.road:"Dispatch reported",l3:"Brazoria Co, TX",mode:"block",lat:lat.toFixed(5),lon:lon.toFixed(5)};
+  const image={e,l1,l2:block.road.length<=32?block.road:"Dispatch reported",l3:"Brazoria Co, TX",mode:block.mapMode,lat:lat.toFixed(5),lon:lon.toFixed(5)};
   for(const [k,v] of Object.entries(image))imageUrl.searchParams.set(k,v);
   if(String(env.IMAGE_SHAPE||"").toLowerCase()==="tall")imageUrl.searchParams.set("shape","tall");
   imageUrl.searchParams.set("sig",await sign(env.IMAGE_KEY,imageUrl.searchParams));

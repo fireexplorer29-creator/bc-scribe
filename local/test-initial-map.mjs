@@ -30,4 +30,23 @@ const cross={...payload,transcription:"Vehicle fire at Highway 6 and FM 35"};
 assert.equal((await run(cross,{...candidate,location:"Highway 6 and FM 35",evidence:"Vehicle fire"})).state,"hold");
 matches=[match];badMap=true;assert.equal((await run()).state,"hold");badMap=false;late=true;assert.equal((await run()).state,"hold");
 assert.equal(mapCalls.length,3);
+late=false;
+// Owner-requested magnitude-based block privacy, including exact boundaries.
+// Neither the public location nor the image uses the original house number
+// as a standalone address. The lookup uses only the rounded block start.
+for(const [house,block,mode] of [[27,20,"block"],[99,90,"block"],[100,100,"block"],[987,900,"block"],[1000,1000,"road"],[1456,1000,"road"],[9876,9000,"road"],[12345,12000,"road"]]){
+ const location=house+" Example Road";
+ matches=[{...match,matchedAddress:block+" EXAMPLE RD, ALVIN, TX, 77511"}];
+ const result=await run({...payload,transcription:"Vehicle fire at "+location},{...candidate,location,evidence:"Vehicle fire"});
+ assert.equal(result.state,"map_ready",location);
+ assert.equal(result.publicLocation,block+" block of Example Road");
+ assert.equal(result.image.mode,mode);
+ assert.equal(new URL(geoCalls.at(-1)).searchParams.get("address"),block+" Example Road, Brazoria County, TX");
+ assert.equal(new URL(mapCalls.at(-1)).searchParams.get("q"),null);
+ assert.equal(result.image.l2,"Example Road");
+ assert.equal(Object.hasOwn(result,"location"),false);
+}
+const before=geoCalls.length;
+assert.equal((await run({...payload,transcription:"Vehicle fire at 7 Example Road"},{...candidate,location:"7 Example Road",evidence:"Vehicle fire"})).state,"hold");
+assert.equal(geoCalls.length,before);
 console.log("Initial Dispatch strict block verification and map preparation tests passed");
