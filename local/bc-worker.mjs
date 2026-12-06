@@ -2,6 +2,7 @@ import upstream from "./generated/worker.mjs";
 import { budgetOperation } from "./ai-budget.mjs";
 import { evidenceOperation } from "./listen-evidence.mjs";
 import { dispatchGitHub } from "./github-dispatch.mjs";
+export { InitialDispatchCall } from "./initial-dispatch-object.mjs";
 
 async function matches(request, secret) {
   if (typeof secret !== "string" || secret.length < 32) return false;
