@@ -20,6 +20,9 @@ jobs:
       - name: Generate customized Worker
         run: node local/build-worker.mjs
 
+      - name: Isolated sample webhook and draft
+        run: node --no-warnings local/test-sample-webhook.mjs
+
       - name: Build safeguard tests
         run: node local/test-build-safeguards.mjs
 
