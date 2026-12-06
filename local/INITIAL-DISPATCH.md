@@ -23,6 +23,16 @@ Owner clarification: the webhook is a trigger, not permission to post. The notif
 
 Acceptance tests for the live integration: complete webhook (zero lookups), missing initial transcript then complete first lookup (one), missing or incomplete first lookup then complete second (two), incomplete final lookup (no automatic post), wrong call identity (no use), unknown or ambiguous location (hold), map failure (hold), sensitive incident (existing exclusion/review policy), duplicate webhook and overlapping scheduler runs (no duplicate publication).
 
+## End-to-end deadline (owner requirement)
+
+Supersedes the initial 30/60-second retrieval proposal and five-minute pending expiry for live Initial Dispatch Mode. Target automatic Facebook publication with attached map within 60 seconds of the original webhook receipt. The deadline is not reset by a duplicate webhook, transcript retrieval, scheduler retry, or formatter start.
+
+- Proposed timing: first lookup at +15s, second at +30s, only when needed. Begin processing immediately when sufficient context/location is available. Reserve the remaining time for one bounded AI request if necessary, map creation, and publication.
+- Existing one-minute cron and five-minute GitHub dispatch cannot reliably satisfy this deadline. Design and test event-driven orchestration (for example a per-call Durable Object alarm, subject to plan/limits and cost verification) before enabling the mode. Do not use long CPU-bound waits or continuous transcript polling.
+- Carry an absolute deadline through every stage, enforce timeouts within remaining time, and never initiate an automatic Facebook publish after expiry. A third-party request accepted before the deadline can still complete late or have an ambiguous outcome; do not promise an externally guaranteed completion time or retry an uncertain publish automatically.
+- If information, map, budget, privacy checks or owner approval are not ready within the deadline, hold/skip rather than bypass safeguards. Owner-reviewed posts are explicitly outside the automatic publication deadline. Existing configurable automatic posting delays must be reconciled with this mode without overriding safety holds.
+- Stage 1 code still uses the earlier isolated test timings. Change those together with the event-driven integration and deadline regression tests before live use. Test delayed delivery, slow dependencies, duplicate deliveries, expired work, and uncertain Facebook outcomes with a fake clock and mocked services.
+
 ## Next stages
 
 1. Integrate mode selection, webhook authentication/allowlist, exact-call scheduler, retention, and no legacy poller/AI dispatch in initial mode. Verify actual webhook and single-call API behavior on the installed ThinLine version with a redacted fixture.
