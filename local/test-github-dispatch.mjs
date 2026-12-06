@@ -17,7 +17,7 @@ function fixture() {
   const scheduledTime = Date.parse("2026-12-06T17:47:00Z");
   const event = { cron: "* * * * *", scheduledTime };
   const calls = [];
-  const fetcher = async (url, opts) => { calls.push({ url, opts }); return new Response(null, {status: 204}); };
+  const fetcher = async request => { calls.push(request); return new Response(null, {status: 204}); };
   const run = (e = event, v = env, options = {}) => dispatchGitHub(e, v, {now: e.scheduledTime, fetcher, ...options});
   return {sql, env, token, event, calls, run, dbCalls: () => dbCalls};
 }
@@ -38,11 +38,11 @@ test("atomic slot claim prevents simultaneous, duplicate and older dispatches; n
   const results = await Promise.all([f.run(),f.run(),f.run()]);
   assert.equal(results.filter(r=>r.attempted).length,1);
   assert.equal(f.calls.length,1);
-  const {url,opts} = f.calls[0];
-  assert.equal(url,"https://api.github.com/repos/fireexplorer29-creator/bc-scribe/actions/workflows/tlr-scribe.yml/dispatches");
-  assert.equal(opts.method,"POST"); assert.equal(opts.redirect,"error");
-  assert.equal(opts.headers.Authorization,"Bearer "+f.token);
-  assert.deepEqual(JSON.parse(opts.body),{ref:"main",inputs:{trigger_source:"cloudflare"}});
+  const request = f.calls[0];
+  assert.equal(request.url,"https://api.github.com/repos/fireexplorer29-creator/bc-scribe/actions/workflows/tlr-scribe.yml/dispatches");
+  assert.equal(request.method,"POST"); assert.equal(request.redirect,"manual");
+  assert.equal(request.headers.get("Authorization"),"Bearer "+f.token);
+  assert.deepEqual(await request.json(),{ref:"main",inputs:{trigger_source:"cloudflare"}});
   assert.equal((await f.run({...f.event,scheduledTime:f.event.scheduledTime+300_000})).status,204);
   assert.equal((await f.run()).attempted,false);
   assert.equal(f.calls.length,2);
@@ -104,11 +104,12 @@ test("default fetch preserves the native global receiver", async () => {
   const original = globalThis.fetch;
   let count = 0;
   try {
-    globalThis.fetch = async function(url, opts) {
+    globalThis.fetch = async function(request) {
       if (this !== globalThis) throw new TypeError("Illegal invocation");
       count++;
-      assert.equal(opts.headers.Authorization, "Bearer " + f.token);
-      assert.equal(opts.signal.aborted, false);
+      assert.ok(request instanceof Request);
+      assert.equal(request.headers.get("Authorization"), "Bearer " + f.token);
+      assert.equal(request.signal.aborted, false);
       return new Response(null, {status: 204});
     };
     assert.deepEqual(await dispatchGitHub(f.event, f.env, {now:f.event.scheduledTime}), {attempted:true,status:204});
@@ -142,5 +143,62 @@ test("HTTP status survives response cleanup failure", async () => {
   try {
     assert.deepEqual(await f.run(f.event,f.env,{fetcher:async()=>({status:403,body:{cancel(){throw Error(f.token);}}})}),{attempted:true,status:403});
     assert.equal((await f.run()).attempted,false);
+  } finally { f.sql.close(); }
+});
+
+test("malformed token fails before storage or network without exposing contents", async () => {
+  const f = fixture();
+  try {
+    for (const token of ["Bearer "+f.token, '"'+f.token+'"', f.token+"\\nextra", f.token+"é", f.token+"\nextra"]) {
+      assert.deepEqual(await f.run(f.event,{...f.env,BC_GITHUB_DISPATCH_TOKEN:token}),{attempted:false,status:"invalid token format"});
+    }
+    assert.equal(f.dbCalls(),0);
+    assert.equal(f.calls.length,0);
+    assert.equal((await f.run(f.event,{...f.env,BC_GITHUB_DISPATCH_TOKEN:"  "+f.token+"\n"})).status,204);
+  } finally { f.sql.close(); }
+});
+test("redirect is reported without following it", async () => {
+  const f = fixture();
+  try {
+    let calls = 0;
+    const result = await f.run(f.event,f.env,{fetcher:async request=>{
+      calls++;
+      assert.equal(request.redirect,"manual");
+      return new Response(null,{status:307,headers:{Location:"https://example.invalid/"}});
+    }});
+    assert.deepEqual(result,{attempted:true,status:307});
+    assert.equal(calls,1);
+    assert.equal((await f.run()).attempted,false);
+  } finally { f.sql.close(); }
+});
+test("request construction errors are distinguished from transport", async () => {
+  const f = fixture();
+  const original = globalThis.Request;
+  try {
+    globalThis.Request = class { constructor() { throw new TypeError("Invalid header "+f.token); } };
+    assert.deepEqual(await f.run(),{attempted:true,status:"network error (request construction: invalid header or encoding; not retried)"});
+    assert.equal(f.calls.length,0);
+  } finally { globalThis.Request=original; f.sql.close(); }
+});
+test("specific transport categories remain fixed and redacted", async () => {
+  const f = fixture();
+  try {
+    const cases = [
+      ["Too many subrequests.","subrequest limit"],
+      ["Cannot perform I/O on behalf of a different request","request context"],
+      ["Network connection lost.","connection"],
+      ["fetch failed","network transport"],
+      ["DNS resolution failed","DNS"],
+      ["TLS certificate invalid","TLS"],
+      ["Internal error","internal runtime error"],
+      ["Unexpected private text","TypeError"]
+    ];
+    for (const [i,[message,label]] of cases.entries()) {
+      const event = {...f.event,scheduledTime:f.event.scheduledTime+i*300_000};
+      const result = await f.run(event,f.env,{fetcher:async()=>{throw new TypeError(message+" "+f.token);}});
+      assert.deepEqual(result,{attempted:true,status:"network error (fetch: "+label+"; not retried)"});
+      assert.ok(!JSON.stringify(result).includes(f.token));
+      assert.equal((await f.run(event)).attempted,false);
+    }
   } finally { f.sql.close(); }
 });
