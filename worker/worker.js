@@ -4164,12 +4164,19 @@ async function withSettings(env) {
     if (!rows.length) return env;
     const out = { ...env };
     Object.defineProperty(out, "__base", { value: env, enumerable: false });
+    const fromPanel = new Set();
     for (const r of rows) {
       if (!panelAllowed(env, r.key)) continue;
       if (r.secret) {
         const { v } = await secretOf(env, r);
-        if (v != null) out[r.key] = v;
-      } else out[r.key] = r.value;
+        if (v != null) { out[r.key] = v; fromPanel.add(r.key); }
+      } else { out[r.key] = r.value; fromPanel.add(r.key); }
+    }
+    // PAIRS: a secret goes only to an address from the same place. A panel address that differs from Cloudflare's
+    // never receives Cloudflare's secret: with no panel secret beside it, the secret is left unset (the call fails safe).
+    for (const def of SETTINGS) {
+      if (!def.pair || !fromPanel.has(def.key) || fromPanel.has(def.pair)) continue;
+      if (String(out[def.key] || "") !== String(env[def.key] || "")) delete out[def.pair];
     }
     return out;
   } catch (e) {
@@ -4246,6 +4253,17 @@ async function saveSettings(env, merged, who, changes, maxKeys = 60) {
     if (p.value === effective) continue;
     const s = plan.find((x) => x.key === p.def.pair);
     if (!s || s.value == null) throw new Error(`${p.def.label}: enter ${SETTING_BY_KEY.get(p.def.pair).label} again with the new address (it is sent to that address)`);
+  }
+  // Clearing a panel secret would hand Cloudflare's secret to the panel's address: refuse while the panel holds an
+  // address that differs from Cloudflare's (clear the address too, or in the same save). withSettings enforces it again.
+  const cfEnv = env.__base || env;
+  for (const p of plan) {
+    if (!p.def.pairOf || p.value != null || !p.old) continue;
+    const a = plan.find((x) => x.key === p.def.pairOf);
+    const addr = a ? a.value : (cur.get(p.def.pairOf) || {}).value;
+    if (addr != null && String(addr) !== String(cfEnv[p.def.pairOf] || "")) {
+      throw new Error(`${p.def.label}: clear ${SETTING_BY_KEY.get(p.def.pairOf).label} too (the Cloudflare secret is never sent to a panel address)`);
+    }
   }
   for (const p of plan) {
     if (p.def.pairOf && p.value != null && !plan.some((x) => x.key === p.def.pairOf) && !(cur.get(p.def.pairOf) || merged[p.def.pairOf])) {

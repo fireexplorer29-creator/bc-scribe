@@ -107,6 +107,21 @@ r = await save({ CLAUDE_FIRE_URL: "https://api.example/fire" }); // same address
 assert.equal(r[0], 200, JSON.stringify(r));
 r = await save({ CLAUDE_FIRE_URL: "https://new.example/fire", CLAUDE_FIRE_TOKEN: "new-token" });
 assert.equal(r[0], 200, JSON.stringify(r));
+// Clearing the panel secret must not hand Cloudflare's secret to the panel address.
+r = await save({ CLAUDE_FIRE_TOKEN: "" });
+assert.equal(r[0], 400); assert.match(r[1].error, /clear .* too/);
+// Even with a panel address and no panel secret in D1 (written some other way), Cloudflare's token is not merged in.
+{
+  const row = sq.prepare("SELECT * FROM settings WHERE key = 'CLAUDE_FIRE_TOKEN'").get();
+  sq.prepare("DELETE FROM settings WHERE key = 'CLAUDE_FIRE_TOKEN'").run();
+  await save({ CLAUDE_FIRE_TOKEN: "" }); // reloads the settings cache (nothing to clear now)
+  const body = JSON.stringify(await (await W.fetch(new Request("https://x/status", { headers: { "X-Status-Secret": "t" } }), env, {})).json());
+  assert.match(body, /"CLAUDE_FIRE":"MISSING"/, "panel address alone gets no Cloudflare token: " + body.slice(0, 300));
+  const cols = Object.keys(row); sq.prepare(`INSERT INTO settings (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})`).run(...cols.map((c) => row[c]));
+  await save({ CLAUDE_FIRE_TOKEN: "" }).catch(() => {}); // reload the cache again (refused: the address differs)
+  const body2 = JSON.stringify(await (await W.fetch(new Request("https://x/status", { headers: { "X-Status-Secret": "t" } }), env, {})).json());
+  assert.match(body2, /"CLAUDE_FIRE":"set"/);
+}
 
 // SETTINGS_LOCK pins a setting to Cloudflare; SETTINGS_PANEL=off ignores the panel.
 const locked = { ...env, SETTINGS_LOCK: "PAGE_NAME, AUTO_POST" };
