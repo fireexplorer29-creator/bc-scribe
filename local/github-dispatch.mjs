@@ -7,13 +7,18 @@ const MAX_LAG_MS = 2 * 60_000;
 export async function dispatchGitHub(event, env, { now = Date.now(), fetcher = fetch } = {}) {
   const skip = status => ({ attempted: false, status });
   if (env.BC_GITHUB_DISPATCH_ENABLED !== "on") return skip("disabled");
-  const token = env.BC_GITHUB_DISPATCH_TOKEN;
-  if (typeof token !== "string" || token.trim().length < 32 || !env.DB) return skip("not configured");
   const scheduled = event?.scheduledTime;
   if (event?.cron !== "* * * * *" || !Number.isSafeInteger(scheduled) ||
-      scheduled < 0 || scheduled % SLOT_MS !== OFFSET_MS ||
-      !Number.isFinite(now) || now < scheduled || now - scheduled >= MAX_LAG_MS) return skip("outside slot");
-  const slot = Math.floor(scheduled / SLOT_MS);
+      scheduled < 0) return skip("invalid schedule");
+  // ScheduledController.scheduledTime is in milliseconds. Cloudflare can
+  // schedule within a minute (observed :33 seconds), not only at :00.
+  const minute = Math.floor(scheduled / 60_000) * 60_000;
+  if (minute % SLOT_MS !== OFFSET_MS) return skip("outside slot");
+  if (!Number.isFinite(now) || now < scheduled || now - scheduled >= MAX_LAG_MS)
+    return skip("stale or future schedule");
+  const token = env.BC_GITHUB_DISPATCH_TOKEN;
+  if (typeof token !== "string" || token.trim().length < 32 || !env.DB) return skip("not configured");
+  const slot = Math.floor(minute / SLOT_MS);
   // Persist the claim BEFORE sending. Fail closed on DB errors. Never retry an
   // ambiguous HTTP failure within the same slot: GitHub may already have queued it.
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS bc_github_dispatch (id INTEGER PRIMARY KEY CHECK(id=1), slot INTEGER NOT NULL)").run();

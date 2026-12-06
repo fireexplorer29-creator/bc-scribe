@@ -62,3 +62,7 @@ appear as skipped runs in Cloudflare mode. The runner still performs its
 existing no-work checks; dispatching is not itself an OpenAI call. No external
 network requests are made by the regression tests. Monitor Worker logs for
 "BC GitHub dispatch" status (204/2xx accepted, not proof of job completion).
+The whole scheduled minute is eligible at :02, :07, etc., including
+nonzero seconds/milliseconds. Eligible skipped attempts log a fixed reason
+(e.g. not configured, already claimed, stale or future schedule); ordinary
+non-dispatch minutes stay quiet. No token or response body is logged.
