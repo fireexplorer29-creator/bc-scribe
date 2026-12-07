@@ -5,6 +5,7 @@ import {readTransition,beginTransition,cancelTransition,activateDrainedTransitio
 import {admitProcessing,releaseProcessing,outstandingAdmissions,withProcessingAdmission} from "./mode-admission.mjs";
 import {retireLegacyAlerts} from "./mode-retirement.mjs";
 import {holdIntake} from "./mode-held-intake.mjs";
+import {routeAuthenticatedIntake} from "./mode-webhook-admission.mjs";
 const sqlite=new DatabaseSync(":memory:");
 for(const file of ["mode-transition-schema.sql","mode-admission-schema.sql","mode-held-intake-schema.sql"])
   sqlite.exec(readFileSync(new URL(file,import.meta.url),"utf8"));
@@ -77,5 +78,20 @@ assert.equal(preserved.payload,incoming.payload);
 assert.equal(preserved.received_at,100);
 assert.equal(preserved.state,"held");
 assert.equal(preserved.generation,secondHold.generation);
+const env={DB:db,BC_MODE_COORDINATION_ENABLED:"on",BC_INITIAL_RUNTIME_ENABLED:"on"};
+const event={eventId:"routing-test",payload:"test",receivedAt:500};
+const routed=await routeAuthenticatedIntake(env,event,async effective=>{
+  assert.equal(effective.BC_PROCESSING_MODE,"initial");
+  assert.equal(await outstandingAdmissions(db),2);
+  return "ok";
+});
+assert.deepEqual(routed,{status:"processed",value:"ok"});
+assert.equal(await outstandingAdmissions(db),1);
+assert.equal((await routeAuthenticatedIntake({...env,BC_INITIAL_RUNTIME_ENABLED:"off"},event,async()=>{throw Error("must not run");})).status,"unavailable");
+const current=await readTransition(db);
+await beginTransition(db,{from:"initial",to:"legacy",expectedGeneration:current.generation});
+assert.equal((await routeAuthenticatedIntake(env,event,async()=>{throw Error("must not run");})).status,"held");
+assert.equal((await routeAuthenticatedIntake(env,event,async()=>{throw Error("must not run");})).status,"duplicate");
+assert.deepEqual(await routeAuthenticatedIntake({},event,async()=>42),{status:"processed",value:42});
 sqlite.close();
 console.log("Mode state and admission SQLite tests passed");
