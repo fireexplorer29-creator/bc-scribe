@@ -1,3 +1,4 @@
+import {replayOne} from "./mode-replay-runtime.mjs";
 import {reserveHeldReplay,settleHeldReplay,replayDisposition} from "./mode-replay.mjs";
 import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
@@ -107,5 +108,20 @@ await beginTransition(db,{from:"initial",to:"legacy",expectedGeneration:current.
 assert.equal((await routeAuthenticatedIntake(env,event,async()=>{throw Error("must not run");})).status,"held");
 assert.equal((await routeAuthenticatedIntake(env,event,async()=>{throw Error("must not run");})).status,"duplicate");
 assert.deepEqual(await routeAuthenticatedIntake({},event,async()=>42),{status:"processed",value:42});
+assert.equal((await replayOne(env,{})).status,"paused");
+const holding=await readTransition(db);
+await cancelTransition(db,{expectedGeneration:holding.generation});
+let reviewed=0;
+const callbacks={now:()=>120500,deliver:async()=>{throw Error("expired must not deliver");},review:async(event,effective)=>{
+  assert.equal(event.event_id,"routing-test");
+  assert.equal(effective.BC_PROCESSING_MODE,"initial");
+  reviewed++;
+  return true;
+}};
+assert.equal((await replayOne(env,callbacks)).status,"released");
+assert.equal(reviewed,1);
+assert.equal((await replayOne(env,callbacks)).status,"empty");
+assert.equal((await replayOne({},callbacks)).status,"disabled");
+assert.equal(await outstandingAdmissions(db),1);
 sqlite.close();
 console.log("Mode state and admission SQLite tests passed");
