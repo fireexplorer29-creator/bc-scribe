@@ -128,6 +128,30 @@ active = [];
 await cron();
 assert.match(post(w.id).text, /The Severe Thunderstorm Watch has expired\./);
 
+// One SPC watch issued by two offices: one post. Office 1 covers the Ohio counties (Southeast Ohio Page); office 2's part
+// of the same watch (same VTEC number) adds Boyd County, KY later: an UPDATE line, and the post goes to that Page too.
+published = [];
+const vtec = (o) => [`/O.NEW.${o}.TO.A.0700.261207T0100Z-261207T0700Z/`];
+active = [feature("tw1", { event: "Tornado Watch", ends: iso(now + 4 * H), parameters: { VTEC: vtec("KILN") }, geocode: { UGC: ["OHC001"], SAME: ["039001"] }, description: "TORNADO WATCH 700 IS IN EFFECT UNTIL 2 AM EST" }),
+  feature("tw2", { event: "Tornado Watch", ends: iso(now + 4 * H), parameters: { VTEC: vtec("KILN") }, geocode: { UGC: ["OHC131"], SAME: ["039131"] }, description: "TORNADO WATCH 700 IS IN EFFECT UNTIL 2 AM EST" })];
+await cron();
+const tw = posts().at(-1);
+assert.match(tw.text, /^🌪️ Tornado Watch · Adams and Pike counties, OH · Until/);
+assert.match(tw.text, /The National Weather Service has issued a Tornado Watch for Adams and Pike counties, OH until/);
+assert.deepEqual(published.map((x) => x[0]), ["SEOH"]);
+const nTw = posts().length;
+active.push(feature("tw3", { event: "Tornado Watch", senderName: "NWS Charleston WV", ends: iso(now + 4 * H), parameters: { VTEC: vtec("KRLX") }, geocode: { UGC: ["KYC019"], SAME: ["021019"] }, description: "TORNADO WATCH 700 IS IN EFFECT UNTIL 2 AM EST" }));
+await cron();
+assert.equal(posts().length, nTw, "same watch: no second post");
+assert.match(post(tw.id).text, /UPDATE \d{1,2}:\d\d [AP]M: The Tornado Watch now also includes Boyd County, KY\./);
+assert.match(post(tw.id).text.split("\n")[0], /· Adams and Pike counties, OH, and Boyd County, KY ·/);
+assert.deepEqual(published.map((x) => x[0]), ["SEOH", "MAIN"], "copy posted on the Page for the new county");
+// A different watch number is its own post.
+active.push(feature("tw4", { event: "Tornado Watch", ends: iso(now + 4 * H), parameters: { VTEC: ["/O.NEW.KILN.TO.A.0701.261207T0100Z-261207T0700Z/"] }, geocode: { UGC: ["OHC001"], SAME: ["039001"] }, description: "TORNADO WATCH 701" }));
+await cron();
+assert.equal(posts().length, nTw + 1);
+active = []; sq.prepare("UPDATE wx_posts SET ends = ?").run(now - 60000); await cron();
+
 // Not confirmed when fetched again by its id: never posted. A zone-based winter alert matches by county FIPS,
 // but only posts when chosen in WX_POST_EVENTS.
 const n0 = posts().length;

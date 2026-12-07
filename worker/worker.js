@@ -867,7 +867,15 @@ function wxUntil(ms) {
   const day = (t) => new Date(t).toLocaleDateString("en-US", { timeZone: "America/New_York" });
   return localTime(ms) + (day(ms) !== day(Date.now()) ? " " + new Date(ms).toLocaleDateString("en-US", { timeZone: "America/New_York", weekday: "long" }) : "");
 }
-function wxOffice(p) { const m = /^NWS (.+?)(?: [A-Z]{2})?$/.exec(String(p.senderName || "")); return m && !/Storm Prediction/i.test(m[1]) ? m[1] : ""; }
+// One watch, one post: the local offices each issue their part of an SPC watch as a separate alert; the watch's
+// type and number (VTEC "SV.A.0615", or "WATCH 615" in the text) tie them together.
+function wxWatchKey(p) {
+  if (!/Watch$/i.test(String(p.event || ""))) return null;
+  const v = ((p.parameters && p.parameters.VTEC) || []).map((x) => /\.([A-Z]{2})\.A\.(\d{4})\./.exec(String(x))).find(Boolean);
+  const n = v ? Number(v[2]) : Number((/\bWATCH (\d{1,4})\b/i.exec(String(p.description || "")) || [])[1] || 0);
+  return n ? `watch:${p.event}:${n}:${new Date(Date.parse(p.sent || "") || Date.now()).getUTCFullYear()}` : null;
+}
+function wxOffice(p) { if (/Watch$/i.test(String(p.event || ""))) return ""; const m = /^NWS (.+?)(?: [A-Z]{2})?$/.exec(String(p.senderName || "")); return m && !/Storm Prediction/i.test(m[1]) ? m[1] : ""; }
 function wxPostText(env, p, labels) {
   const area = wxCountyText(labels), until = wxUntil(wxEnds(p));
   const a = /^[AEIOU]/i.test(p.event) ? "an" : "a";
@@ -944,10 +952,11 @@ async function wxPosts(env, features, labelOf) {
     const p = f.properties;
     const labels = labelOf(p);
     if (!labels.length) continue;
-    const refs = (p.references || []).map((r) => r.identifier);
-    const msg = { f, p, labels, refs };
+    const wkey = wxWatchKey(p);
+    const refs = [...(p.references || []).map((r) => r.identifier), ...(wkey ? [wkey] : [])];
+    const msg = { f, p, labels, refs, wkey };
     const hit = known.find((c) => c.ids.has(p.id) || refs.some((x) => c.ids.has(x)))
-      || fresh.find((c) => c.msgs.some((m) => m.p.id === p.id || refs.includes(m.p.id) || m.refs.includes(p.id)));
+      || fresh.find((c) => c.msgs.some((m) => m.p.id === p.id || refs.includes(m.p.id) || m.refs.includes(p.id) || (wkey && m.wkey === wkey)));
     if (hit) hit.msgs.push(msg); else fresh.push({ row: null, ids: new Set(), msgs: [msg] });
   }
   const checked = new Map();
@@ -1018,8 +1027,14 @@ async function wxPosts(env, features, labelOf) {
       }
     }
     if (line) {
-      try { await wxAppend(env, row.post_id, line, header); }
+      let updated;
+      try { updated = await wxAppend(env, row.post_id, line, header); }
       catch (e) { console.error("NWS update failed", row.post_id, String(e)); continue; }
+      // Grown into another Page's counties (another office's part of the same watch): post it on that Page too.
+      if (updated && updated.state === "published" && multiPage(env) && !closed) {
+        const have = new Set(((await db.prepare("SELECT page FROM post_pages WHERE post_id = ?1").bind(updated.id).all()).results || []).map((x) => x.page));
+        for (const pg of pagesFor(env, labels.join("; "))) if (!have.has(pg.key)) await publishCopy(env, db, updated, pg);
+      }
     }
     await db.prepare("UPDATE wx_posts SET ids = ?1, counties = ?2, ends = ?3, closed = ?4, updated_at = ?5 WHERE post_id = ?6")
       .bind(JSON.stringify([...ids]), JSON.stringify(labels), ends || row.ends, closed, now, row.post_id).run();
