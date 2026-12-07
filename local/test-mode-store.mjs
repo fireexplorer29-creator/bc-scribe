@@ -1,3 +1,4 @@
+import {admitRunner,releaseRunner} from "./mode-runner-admission.mjs";
 import {preserveExpiredReview} from "./mode-expired-review.mjs";
 import {replayOne} from "./mode-replay-runtime.mjs";
 import {reserveHeldReplay,settleHeldReplay,replayDisposition} from "./mode-replay.mjs";
@@ -17,6 +18,13 @@ await assert.rejects(readTransition(db));
 assert.equal(await admitProcessing(db,"legacy",{id:"absent"}),null);
 sqlite.exec("INSERT INTO bc_mode_transition(id,active_mode,phase,generation,updated_at) VALUES(1,'legacy','active',0,0)");
 assert.equal(await admitProcessing(db,"initial",{id:"wrong"}),null);
+await assert.rejects(admitRunner(db,"invalid",1));
+const runner=await admitRunner(db,"12345",1);
+assert.equal(runner.admission_id,"github:12345:1");
+assert.equal(await outstandingAdmissions(db),1);
+assert.equal(await releaseRunner(db,{...runner,generation:99}),null);
+assert.equal((await releaseRunner(db,runner)).admission_id,runner.admission_id);
+assert.equal(await outstandingAdmissions(db),0);
 const lease=await admitProcessing(db,"legacy",{id:"first"});
 assert.equal(lease.generation,0);
 assert.equal(await outstandingAdmissions(db),1);
@@ -24,6 +32,7 @@ const hold=await beginTransition(db,{from:"legacy",to:"initial",expectedGenerati
 assert.equal(hold.phase,"holding");
 assert.equal(hold.generation,1);
 assert.equal(await admitProcessing(db,"legacy",{id:"blocked"}),null);
+assert.equal(await admitRunner(db,"12345",2),null);
 assert.equal(await admitProcessing(db,"initial",{id:"blocked2"}),null);
 assert.equal(await beginTransition(db,{from:"legacy",to:"initial",expectedGeneration:0}),null);
 assert.equal(await cancelTransition(db,{expectedGeneration:0}),null);
