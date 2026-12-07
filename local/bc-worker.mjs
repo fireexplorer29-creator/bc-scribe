@@ -1,4 +1,6 @@
-import upstream, { bcInitialSettings, bcInitialJunkReason } from "./generated/worker.mjs";
+import { replayOne } from "./mode-replay-runtime.mjs";
+import { preserveExpiredReview } from "./mode-expired-review.mjs";
+import upstream, { bcInitialSettings, bcInitialJunkReason, bcReplayInitialAlert } from "./generated/worker.mjs";
 import { budgetOperation } from "./ai-budget.mjs";
 import { evidenceOperation } from "./listen-evidence.mjs";
 import { dispatchGitHub } from "./github-dispatch.mjs";
@@ -43,7 +45,14 @@ export default {
     // Until external runner and alarm admission are integrated, coordination
     // must not start detached legacy work from the scheduled handler.
     if(env.BC_MODE_COORDINATION_ENABLED==="on"){
-      console.log("Coordinated scheduled processing paused pending runner integration");
+      const state=await readTransition(env.DB);
+      if(state.phase==="active"&&state.active_mode==="initial"&&env.BC_INITIAL_RUNTIME_ENABLED==="on"){
+        await replayOne(env,{
+          deliver:bcReplayInitialAlert,
+          review:(event,effective)=>preserveExpiredReview(effective.DB,event)
+        });
+      }
+      // Legacy scheduled processing remains paused until runner admission is integrated.
       return;
     }
     if (env.BC_PROCESSING_MODE !== "initial" && env.BC_GITHUB_DISPATCH_ENABLED === "on") {
