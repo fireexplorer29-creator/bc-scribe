@@ -50,6 +50,9 @@ jobs:
       - name: Coordinated mode transition policy tests
         run: node local/test-mode-transition.mjs
 
+      - name: Mode transition SQLite regression tests
+        run: node --no-warnings local/test-mode-store.mjs
+
       - name: Initial Dispatch mode boundary tests
         run: node --no-warnings local/test-initial-mode.mjs
 
