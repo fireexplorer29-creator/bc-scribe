@@ -232,6 +232,30 @@ replaceChecked(
   1
 );
 
+// Route only authenticated, filtered webhook events through coordination.
+code = 'import { routeAuthenticatedIntake } from "../mode-webhook-admission.mjs";\n' + code;
+replaceChecked(
+  '  const callId = meta.callId;\n  if (await alreadySeen(env, callId)) {',
+  `  if (env.BC_MODE_COORDINATION_ENABLED === "on") {
+    const payload = JSON.stringify(alert);
+    if (payload.length > 65536) return json({ok:false,error:"alert too large"},413);
+    const digest = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(payload));
+    const eventId = Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("");
+    const result = await routeAuthenticatedIntake(env,{eventId,payload,receivedAt},effective=>bcProcessFilteredAlert(alert,effective,ctx,receivedAt));
+    if(result.status==="processed") return result.value;
+    if(result.status==="held"||result.status==="duplicate") return json({ok:true,held:true});
+    return json({ok:false,error:"intake unavailable"},503);
+  }
+  return bcProcessFilteredAlert(alert,env,ctx,receivedAt);
+}
+async function bcProcessFilteredAlert(alert,env,ctx,receivedAt) {
+  const meta=alert.metadata||{};
+  const ownTgs=list(env.TALKGROUPS);
+  const talkgroups=ownTgs.length?ownTgs:list(env.POLL_TALKGROUPS ?? DEFAULT_POLL_TALKGROUPS);
+  const callId = meta.callId;
+  if (await alreadySeen(env, callId)) {`,
+  1
+);
 // Never replay a call already admitted to Initial Dispatch when returning
 // to legacy mode. Filter the entire poll result before context collection.
 replaceChecked('  // Oldest first, so items are saved in time order.\n  results.sort', '  const initialSeen = await bcInitialHistory(env, results.map(r=>r.callId));\n  for(let i=results.length-1;i>=0;i--) if(initialSeen.has(String(results[i].callId))) results.splice(i,1);\n  // Oldest first, so items are saved in time order.\n  results.sort',1);
