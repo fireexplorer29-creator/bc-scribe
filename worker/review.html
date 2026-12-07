@@ -234,6 +234,10 @@ function sxField(it) {
     const opts = (it.options || []).slice(); const cur = v ?? it.def ?? "";
     if (it.rules) opts.unshift("");
     input = `<select id="${id}" ${ro ? "disabled" : ""}>${opts.map((o) => `<option value="${esc(o)}" ${o === cur ? "selected" : ""}>${o === "" ? "(as in LOCALRULES.md)" : esc(o)}</option>`).join("")}</select>`;
+  } else if (it.type === "wxevents") {
+    const list = wxEvParse(v ?? it.def);
+    input = `<div class="box" style="gap:6px">${list.length ? `<div>${list.map((x) => `<span class="chip">${esc(x.name)} · ${x.mode ? esc(x.mode) : "follows Post NWS alerts"}</span>`).join("")}</div>` : `<div class="small">None</div>`}
+      ${ro ? "" : `<button class="btn" type="button" onclick="pickWxEvents('${key}')">Choose alerts (${list.length})</button>`}</div>`;
   } else if (it.type === "counties" || it.type === "wxcounties") {
     const items = String(v || "").split(";").map((x) => x.trim()).filter(Boolean);
     const shown = it.type === "wxcounties" ? items.map((x) => x.split("=")[1] || x) : items;
@@ -396,6 +400,39 @@ async function previewPages() {
   const r = await api("settings/preview?counties=" + encodeURIComponent([...all].join(";")));
   $("#sxprev").innerHTML = `${Object.keys(state.sx.changes).length ? `<div class="small" style="color:var(--crash)">Shows the saved settings; save first to check your changes.</div>` : ""}
     <div class="rtable"><table><tr><th>County</th><th>Posts go to</th><th>Auto-post</th></tr>${r.preview.map((x) => `<tr><td>${esc(x.county)}</td><td>${esc(x.pages.join(" + "))}</td><td>${esc(x.auto_post)}</td></tr>`).join("")}</table></div>`;
+}
+
+// NWS ALERT PICKER: each alert type off, draft or auto. Writes "Tornado Warning=auto; Flood Warning=draft; ...".
+function wxEvParse(v) {
+  return String(v || "").split(/[;,\n]/).map((x) => x.trim()).filter((x) => x && x.toLowerCase() !== "none")
+    .map((x) => { const [name, m] = x.split("=").map((y) => (y || "").trim()); return { name, mode: (m || "").toLowerCase() }; }).filter((x) => x.mode !== "off");
+}
+function pickWxEvents(key) {
+  const it = sxItem(key);
+  const base = sxVal("WX_POST") || "off";
+  const sel = new Map(wxEvParse(sxVal(key) ?? it.def).map((x) => [x.name.toLowerCase(), x]));
+  const known = new Set((it.catalog || []).flatMap((g) => g[1].map((e) => e.toLowerCase())));
+  const ov = document.createElement("div");
+  ov.className = "sxov";
+  document.body.appendChild(ov);
+  const modeOf = (name) => { const x = sel.get(name.toLowerCase()); return x ? x.mode || (base === "auto" ? "auto" : "draft") : "off"; };
+  const row = (name) => `<label class="sxck" style="justify-content:space-between;display:flex;gap:8px"><span>${esc(name)}</span><select data-e="${esc(name)}">${["off", "draft", "auto"].map((m) => `<option ${m === modeOf(name) ? "selected" : ""}>${m}</option>`).join("")}</select></label>`;
+  function draw() {
+    const extra = [...sel.values()].filter((x) => !known.has(x.name.toLowerCase())).map((x) => x.name);
+    ov.innerHTML = `<div class="sxdlg"><div style="display:flex;justify-content:space-between;align-items:center"><b>${esc(it.label || key)}</b><button class="rbtn" onclick="this.closest('.sxov').remove()">Cancel</button></div>
+      <div class="small">draft = a private draft for you · auto = publishes at once when verified (needs Auto-posting on and a county you auto-post). Special Weather Statements are never posted. Marine alerts cover marine zones, not counties, so they are not offered.</div>
+      <div class="sxlist">${(it.catalog || []).map((g) => `<div class="small" style="margin-top:8px"><b>${esc(g[0])}</b></div>${g[1].map(row).join("")}`).join("")}
+      ${extra.length ? `<div class="small" style="margin-top:8px"><b>Added by hand</b></div>${extra.map(row).join("")}` : ""}</div>
+      <div class="row"><input id="wxadd" placeholder="Another NWS alert name, e.g. Ashfall Warning"><button class="rbtn" id="wxaddb">Add</button></div>
+      <button class="btn primary" id="wxdone">Done</button></div>`;
+    for (const sl of ov.querySelectorAll("select[data-e]")) sl.onchange = () => { const n = sl.dataset.e; if (sl.value === "off") sel.delete(n.toLowerCase()); else sel.set(n.toLowerCase(), { name: n, mode: sl.value }); };
+    ov.querySelector("#wxaddb").onclick = () => { const n = ov.querySelector("#wxadd").value.trim(); if (n) { sel.set(n.toLowerCase(), { name: n, mode: "draft" }); draw(); } };
+    ov.querySelector("#wxdone").onclick = () => {
+      const v = [...sel.values()].map((x) => `${x.name}=${x.mode || (base === "auto" ? "auto" : "draft")}`).join("; ");
+      sxSet(key, v || "none"); ov.remove(); sxRedraw();
+    };
+  }
+  draw();
 }
 
 // COUNTY PICKER: the built-in county list by state. Writes "Name County, ST; ..." or, for weather, "STC123=Name County, ST;...".

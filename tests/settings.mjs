@@ -259,4 +259,12 @@ for (let i = 0; i < 5 && v.checks.some((c) => c.fix); i++) { const c = v.checks.
 assert.equal(v.checks.length, 0, JSON.stringify(v.checks));
 assert.ok(item(v, "COVERAGE_COUNTIES").value.includes("Pike County, KY") && item(v, "WX_COUNTIES").source === "default");
 
+// NWS alert picker: per-type modes, never Special Weather Statements, de-duped, all-off stores "none".
+r = await save({ WX_POST_EVENTS: "Special Weather Statement=auto" }); assert.equal(r[0], 400);
+r = await save({ WX_POST_EVENTS: "Tornado Warning=sometimes" }); assert.equal(r[0], 400);
+r = await save({ WX_POST_EVENTS: "Flood Warning=auto; flood warning=draft; Red Flag Warning=draft" }); assert.equal(r[0], 200);
+assert.equal(item(await view(), "WX_POST_EVENTS").value, "Flood Warning=auto; Red Flag Warning=draft");
+assert.ok(Array.isArray(item(await view(), "WX_POST_EVENTS").catalog));
+r = await save({ WX_POST_EVENTS: "Flood Warning=off" }); assert.equal(r[0], 200);
+assert.equal(item(await view(), "WX_POST_EVENTS").value, "none");
 console.log("settings: all checks passed");

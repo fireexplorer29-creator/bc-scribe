@@ -172,6 +172,19 @@ env.WX_POST = "draft"; env.WX_POST_EVENTS = "Flood Warning";
 active = [feature("flw1", { event: "Flood Warning", ends: iso(now + 12 * H), geocode: { UGC: ["OHC131"], SAME: ["039131"] }, description: "* WHAT...Flooding caused by excessive rainfall." })];
 await cron();
 assert.equal(posts().at(-1).state, "draft");
+// Per-alert mode: each chosen type can be a draft or auto-post on its own; WX_POST stays the master switch.
+env.WX_POST = "auto"; env.WX_POST_EVENTS = "Flood Warning=draft; Tornado Warning=auto";
+active = [feature("flw2", { event: "Flood Warning", ends: iso(now + 12 * H), geocode: { UGC: ["OHC001"], SAME: ["039001"] }, description: "* WHAT...Flooding caused by excessive rainfall." })];
+await cron();
+assert.equal(posts().at(-1).state, "draft", "Flood Warning=draft stays a draft");
+active = [feature("tor2", { event: "Tornado Warning", ends: iso(now + H), geocode: { UGC: ["OHC001"], SAME: ["039001"] }, description: "Tornado." })];
+await cron();
+assert.match(posts().at(-1).text, /Tornado Warning/); assert.notEqual(posts().at(-1).state, "draft", "Tornado Warning=auto publishes");
+const nOff = posts().length;
+env.WX_POST = "off"; active = [feature("tor3", { event: "Tornado Warning", ends: iso(now + H), geocode: { UGC: ["OHC001"], SAME: ["039001"] }, description: "Tornado." })];
+await cron();
+assert.equal(posts().length, nOff, "WX_POST off posts nothing");
+env.WX_POST = "draft";
 // The review page's weather banner still works alongside.
 const lst = await (await W.fetch(new Request("https://x/review/api/list", { headers: { cookie: "scribe_review=rt", "X-Scribe": "1" } }), env, {})).json();
 assert.ok(lst.draft.some((p) => /Flood Warning/.test(p.text)));
