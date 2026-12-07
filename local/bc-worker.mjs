@@ -1,3 +1,4 @@
+import { admitRunner, releaseRunner } from "./mode-runner-admission.mjs";
 import { replayOne } from "./mode-replay-runtime.mjs";
 import { preserveExpiredReview } from "./mode-expired-review.mjs";
 import upstream, { bcInitialSettings, bcInitialJunkReason, bcReplayInitialAlert } from "./generated/worker.mjs";
@@ -66,6 +67,25 @@ export default {
   },
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
+    if(path==="/mode-coordination/runner"){
+      if(!(await matches(request,env.MCP_SECRET)))return reply({error:"not found"},404);
+      if(request.method!=="POST")return reply({error:"method not allowed"},405);
+      if(env.BC_MODE_COORDINATION_ENABLED!=="on")return reply({error:"coordination disabled"},503);
+      try{
+        const raw=await request.text();
+        if(raw.length>1024)return reply({error:"request too large"},413);
+        const input=JSON.parse(raw);
+        if(input.op==="admit"){
+          const lease=await admitRunner(env.DB,input.run_id,input.attempt);
+          return lease?reply({lease}):reply({error:"runner not admitted"},409);
+        }
+        if(input.op==="release"){
+          const released=await releaseRunner(env.DB,input.lease);
+          return released?reply({ok:true}):reply({error:"admission not found"},409);
+        }
+        return reply({error:"invalid operation"},400);
+      }catch{return reply({error:"runner admission unavailable"},503);}
+    }
     if(path==="/mode-coordination/status"){
       if(!(await matches(request,env.MCP_SECRET)))return reply({error:"not found"},404);
       if(request.method!=="GET")return reply({error:"method not allowed"},405);
