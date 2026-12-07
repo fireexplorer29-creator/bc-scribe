@@ -5,6 +5,7 @@ import { dispatchGitHub } from "./github-dispatch.mjs";
 import { makeInitialDispatchObject } from "./initial-dispatch-object.mjs";
 import { makeInitialPipeline } from "./initial-pipeline.mjs";
 import { initialReferences } from "./generated/initial-references.mjs";
+import { readTransition } from "./mode-transition-store.mjs";
 import { saveInitialReview } from "./initial-review.mjs";
 
 // Runtime remains locked behind an explicit Cloudflare-only gate. The
@@ -15,6 +16,14 @@ export const InitialDispatchCall=makeInitialDispatchObject({
   runtimeEnabled:env=>env.BC_INITIAL_RUNTIME_ENABLED==="on"
 });
 
+// Opt-in diagnostic only: report persistent state without changing routing.
+async function transitionDiagnostic(env){
+  if(env.BC_MODE_COORDINATION_ENABLED!=="on")return {enabled:false};
+  try{
+    const state=await readTransition(env.DB);
+    return {enabled:true,phase:state.phase,active_mode:state.active_mode,generation:state.generation};
+  }catch{return {enabled:true,error:"transition state unavailable"};}
+}
 async function matches(request, secret) {
   if (typeof secret !== "string" || secret.length < 32) return false;
   const supplied = request.headers.get("Authorization") || "";
@@ -42,6 +51,11 @@ export default {
   },
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
+    if(path==="/mode-coordination/status"){
+      if(!(await matches(request,env.MCP_SECRET)))return reply({error:"not found"},404);
+      if(request.method!=="GET")return reply({error:"method not allowed"},405);
+      return reply(await transitionDiagnostic(env));
+    }
     if (path.startsWith("/listen-evidence/")) {
       if (!(await matches(request, env.MCP_SECRET))) return reply({error: "not found"}, 404);
       if (request.method !== "POST") return reply({error: "method not allowed"}, 405);
