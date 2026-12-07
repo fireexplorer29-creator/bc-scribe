@@ -16,3 +16,20 @@ export async function cancelTransition(db,{expectedGeneration,now=Date.now()}){
 }
 // Deliberately no commit/activation operation until admission and drain
 // enforcement exist. A generation check alone cannot prove external drainage.
+
+ // Internal primitive only; caller must establish external drainage and durable intake hold.
+ // Not wired to any production endpoint.
+export async function activateDrainedTransition(db,{expectedGeneration,now=Date.now()}){
+  if(!generation(expectedGeneration))throw Error("invalid generation");
+  return db.prepare(`UPDATE bc_mode_transition SET active_mode=target_mode,
+    phase='active',target_mode=NULL,generation=generation+1,updated_at=?
+    WHERE id=1 AND phase='holding' AND generation=?
+    AND NOT EXISTS (SELECT 1 FROM bc_mode_admissions)
+    AND NOT EXISTS (SELECT 1 FROM items WHERE status IN ('new','claimed'))
+    AND NOT EXISTS (SELECT 1 FROM posts WHERE state IN ('scheduled','publishing','failed'))
+    AND NOT EXISTS (SELECT 1 FROM post_pages WHERE fb_id IS NULL AND tries<3)
+    AND NOT EXISTS (SELECT 1 FROM bc_initial_calls WHERE state IN ('pending','retrieving','ready','processing','publishing','uncertain'))
+    AND NOT EXISTS (SELECT 1 FROM bc_initial_publications WHERE state IN ('reserved','uncertain'))
+    AND NOT EXISTS (SELECT 1 FROM bc_initial_second_tones WHERE state IN ('reserved','uncertain'))
+    RETURNING *`).bind(now,expectedGeneration).first();
+}
