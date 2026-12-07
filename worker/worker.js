@@ -124,7 +124,11 @@
  *   WEATHER             "off" to stop checking. Default on.
  *   WX_COUNTIES         NWS UGC county codes with names, e.g. "KYC019=Boyd County, KY;KYC089=Greenup County, KY".
  *                       Empty = no weather checks.
- *   WX_EVERY_MINUTES    Default 5. WX_USER_AGENT: contact string NWS asks for.
+ *   WX_EVERY_MINUTES    Default 5 (2 while WX_POST is on). WX_USER_AGENT: contact string NWS asks for.
+ *   WX_POST             "off" (default), "draft" or "auto": the Worker posts official NWS alerts itself, cleaned up
+ *                       (NWS ALERT POSTS). WX_POST_EVENTS: which (default Tornado/Severe Thunderstorm Watch and
+ *                       Warning, Flash Flood and Flood Warning; never Special Weather Statements).
+ *                       WX_POST_MAX_PER_HOUR (10), WX_POST_FOOTER.
  *   --- Review page and Facebook ---
  *   REVIEW_URL          Where the review page is reached (links in notices),
  *                       e.g. https://review.example.com
@@ -740,7 +744,7 @@ const WX_EVENTS = /^(Tornado|Severe Thunderstorm|Flash Flood|Flood|Winter Storm|
 
 async function weatherCheck(env) {
   if (!env.SEEN || String(env.WEATHER || "on").toLowerCase() === "off") return;
-  const every = Number(env.WX_EVERY_MINUTES || 5) * 60000;
+  const every = Number(env.WX_EVERY_MINUTES || (wxPostMode(env) !== "off" ? 2 : 5)) * 60000;
   const lastAt = Number((await env.SEEN.get("wx:at")) || 0);
   if (Date.now() - lastAt < every) return;
   await env.SEEN.put("wx:at", String(Date.now()));
@@ -751,8 +755,20 @@ async function weatherCheck(env) {
     if (code) counties.set(code.toUpperCase(), name || code);
   }
   if (!counties.size) return;
-  const res = await fetch(`https://api.weather.gov/alerts/active?zone=${[...counties.keys()].join(",")}`, {
-    headers: { "User-Agent": String(env.WX_USER_AGENT || `TLR Scribe (${env.REVIEW_URL || "github.com/msullivan1993/tlr-scribe"})`), Accept: "application/geo+json" },
+  // By state, then matched to the covered counties by county code (UGC) or county FIPS (SAME): zone-based
+  // alerts (winter storms, floods) name forecast zones, not counties, but always carry the counties' SAME codes.
+  const states = [...new Set([...counties.keys()].map((c) => c.slice(0, 2)))];
+  const sameOf = new Map();
+  for (const code of counties.keys()) {
+    const c = (countyIndex().get(code.slice(0, 2)) || []).find((x) => x.ugc === code);
+    if (c) sameOf.set("0" + c.fips, counties.get(code));
+  }
+  const labelOf = (p) => [...new Set([
+    ...((p.geocode && p.geocode.UGC) || []).map((u) => counties.get(String(u).toUpperCase())),
+    ...((p.geocode && p.geocode.SAME) || []).map((x) => sameOf.get(String(x))),
+  ].filter(Boolean))];
+  const res = await fetch(`https://api.weather.gov/alerts/active?area=${states.join(",")}`, {
+    headers: { "User-Agent": wxAgent(env), Accept: "application/geo+json" },
     signal: AbortSignal.timeout(20000),
   });
   if (!res.ok) { console.warn("weather: NWS request failed", res.status); return; }
@@ -764,9 +780,7 @@ async function weatherCheck(env) {
     if (!m || p.status === "Test" || p.messageType === "Cancel") continue;
     const level = m[2] === "Warning" ? 2 : 1;
     const ends = p.ends || p.expires || "";
-    for (const ugc of (p.geocode && p.geocode.UGC) || []) {
-      const name = counties.get(String(ugc).toUpperCase());
-      if (!name) continue;
+    for (const name of labelOf(p)) {
       if (!per.has(name)) per.set(name, []);
       const list = per.get(name);
       if (!list.some((x) => x.event === p.event)) list.push({ event: p.event, level, ends });
@@ -779,6 +793,7 @@ async function weatherCheck(env) {
   });
   // Signature ignores end times so extensions don't spam; only the set of county/event pairs.
   const sig = [...per.entries()].map(([n, l]) => n + ":" + l.map((x) => x.event).sort().join("+")).sort().join("|");
+  try { await wxPosts(env, (data && data.features) || [], labelOf); } catch (e) { console.error("NWS alert posts", e && e.stack ? e.stack : e); }
   const prevSig = (await env.SEEN.get("wx:sig")) || "";
   await env.SEEN.put("wx:latest", lines.length ? lines.join("\n") : "none");
   if (sig === prevSig) return;
@@ -794,6 +809,221 @@ async function weatherCheck(env) {
   if (env.PUSHOVER_TOKEN && env.PUSHOVER_USER) await sendPushover(env, "🌩️ Weather level change", summary.slice(0, 900), 0);
   const hook = env.DISCORD_WEBHOOK_LOG || env.DISCORD_WEBHOOK_URL;
   if (hook) await sendDiscord(env, "🌩️ Weather level change", summary, 0x3498db, hook);
+}
+
+// ---------------------------------------------------------------------------
+// NWS ALERT POSTS (WX_POST "draft" or "auto"): the Worker itself turns official NWS alerts for the covered
+// counties into posts, in the NWS's own words with the product formatting removed (asterisks, "...", "&&",
+// wrapped lines, all-caps county lists, "915 PM EST" times). The bot never writes, sees or edits these posts.
+// LEGITIMATE ONLY: fetched by the Worker from api.weather.gov, status Actual, sent by the NWS, not expired, an
+// event the owner chose (WX_POST_EVENTS), never a Special Weather Statement, and confirmed by fetching the alert
+// again by its own id. "auto" publishes at once (no delay: a late warning is useless) when AUTO_POST is on, a
+// county is in AUTO_POST_COUNTIES and WX_POST_MAX_PER_HOUR is not reached; otherwise it is a draft.
+// ONE POST PER ALERT: NWS updates (references) extend, shrink, grow or cancel it as UPDATE lines on the same post;
+// when it ends, a last line says so. Pages: every Page whose counties the alert covers.
+const WX_POST_DEFAULT_EVENTS = "Tornado Warning, Severe Thunderstorm Warning, Flash Flood Warning, Flood Warning, Tornado Watch, Severe Thunderstorm Watch";
+const WX_NEVER = /^(Special Weather Statement|Hazardous Weather Outlook|Short Term Forecast|Test Message|Administrative Message|Child Abduction Emergency|Law Enforcement Warning|Local Area Emergency)$/i;
+const WX_EMOJI = [[/Tornado/i, "🌪️"], [/Thunderstorm/i, "⛈️"], [/Flood/i, "🌊"], [/Winter|Snow|Ice|Blizzard|Freez|Sleet/i, "❄️"], [/Wind/i, "💨"]];
+const WX_FOOTER = "Source: National Weather Service (weather.gov).";
+function wxPostMode(env) { const v = String(env.WX_POST || "off").trim().toLowerCase(); return v === "auto" || v === "draft" ? v : "off"; }
+function wxPostEvents(env) {
+  return new Set(String(env.WX_POST_EVENTS || WX_POST_DEFAULT_EVENTS).split(/[,;\n]/).map((x) => x.trim().toLowerCase()).filter((x) => x && !WX_NEVER.test(x)));
+}
+function wxEmoji(event) { const m = WX_EMOJI.find(([re]) => re.test(event)); return m ? m[1] : "⚠️"; }
+// "915 PM EST" -> "9:15 PM", "2 AM EDT" -> "2 AM".
+function wxTimes(s) {
+  return String(s)
+    .replace(/\b(\d{1,2})(\d{2}) ?(AM|PM)(?:\s+[ECMPA][SD]T)?\b/gi, (m, h, mi, ap) => `${+h}:${mi} ${ap.toUpperCase()}`)
+    .replace(/\b(\d{1,2}) ?(AM|PM)\s+[ECMPA][SD]T\b/gi, (m, h, ap) => `${+h} ${ap.toUpperCase()}`)
+    .replace(/\b(noon|midnight)\s+[ECMPA][SD]T\b/gi, "$1");
+}
+function wxShouting(p) { const l = p.replace(/[^A-Za-z]/g, ""); return l.length >= 12 && l.replace(/[^A-Z]/g, "").length / l.length > 0.8; }
+// The NWS text as plain paragraphs. Labels ("* WHAT...", "HAZARD...") become "What: ", "Hazard: ".
+function wxParagraphs(raw, event) {
+  const t = String(raw || "").replace(/\r/g, "").replace(/^\s*(?:&&|\$\$)\s*$/gm, "").replace(/^\s*PRECAUTIONARY\/PREPAREDNESS ACTIONS\.{3}\s*$/gim, "");
+  const out = [];
+  for (let p of t.split(/\n\s*\n/)) {
+    p = p.replace(/\s*\n\s*/g, " ").replace(/^\s*\*\s*/, "").trim();
+    if (!p || wxShouting(p)) continue; // all-caps county lists and tag lines: the post's first sentence covers them
+    if (/^The National Weather Service in .{2,60} has issued an?$/i.test(p) || /^Until \d/i.test(p)) continue; // the first sentence says these
+    p = p.replace(/^([A-Za-z][A-Za-z /'-]{1,60}?)\.{3}\s*/, (m, l) => (/^[A-Z /'-]+$/.test(l) ? l.charAt(0) + l.slice(1).toLowerCase() : l) + ": ");
+    if (event && p.toLowerCase().startsWith(event.toLowerCase() + " for: ")) p = "Areas: " + p.slice(event.length + 6);
+    p = wxTimes(p).replace(/\s*\.{3,}\s*/g, ", ").replace(/\s+([,.;:])/g, "$1").replace(/,\s*,/g, ",").replace(/[ \t]{2,}/g, " ").replace(/[,;:]\s*$/, ".").trim();
+    if (p && !/[.!?)]$/.test(p)) p += ".";
+    if (p) out.push(p);
+  }
+  return out;
+}
+function wxCountyText(labels) {
+  const by = new Map();
+  for (const l of labels) { const m = /^(.+?) County, ([A-Z]{2})$/.exec(l) || [null, l, ""]; if (!by.has(m[2])) by.set(m[2], []); by.get(m[2]).push(m[1]); }
+  const and = (a) => a.length < 2 ? a.join("") : a.slice(0, -1).join(", ") + " and " + a[a.length - 1];
+  const parts = [...by.entries()].map(([st, names]) => `${and(names)} ${names.length > 1 ? "counties" : "County"}${st ? ", " + st : ""}`);
+  return parts.length < 2 ? parts.join("") : parts.slice(0, -1).join(", ") + ", and " + parts[parts.length - 1];
+}
+function wxEnds(p) { return Date.parse(p.ends || p.expires || "") || 0; }
+// "9:15 PM", or "7:00 AM Monday" when it ends on a later day.
+function wxUntil(ms) {
+  const day = (t) => new Date(t).toLocaleDateString("en-US", { timeZone: "America/New_York" });
+  return localTime(ms) + (day(ms) !== day(Date.now()) ? " " + new Date(ms).toLocaleDateString("en-US", { timeZone: "America/New_York", weekday: "long" }) : "");
+}
+function wxOffice(p) { const m = /^NWS (.+?)(?: [A-Z]{2})?$/.exec(String(p.senderName || "")); return m && !/Storm Prediction/i.test(m[1]) ? m[1] : ""; }
+function wxPostText(env, p, labels) {
+  const area = wxCountyText(labels), until = wxUntil(wxEnds(p));
+  const a = /^[AEIOU]/i.test(p.event) ? "an" : "a";
+  const lead = p.messageType === "Alert"
+    ? `The National Weather Service${wxOffice(p) ? " in " + wxOffice(p) : ""} has issued ${a} ${p.event} for ${area} until ${until}.`
+    : `${a.charAt(0).toUpperCase() + a.slice(1)} ${p.event} is in effect for ${area} until ${until}.`;
+  const watchList = /Watch$/i.test(p.event) && /\bwatch (?:\d+ )?(?:remains valid|includes|is in effect)\b/i.test(String(p.description || ""));
+  const body = [lead, ...(watchList ? [] : wxParagraphs(p.description, p.event)), ...wxParagraphs(p.instruction, p.event)];
+  return `${wxEmoji(p.event)} ${p.event} · ${area} · Until ${until}\n\n${body.join("\n\n")}\n\n${String(env.WX_POST_FOOTER || WX_FOOTER).trim()}`;
+}
+function wxImage(env, p, labels) {
+  if (!imagesOn(env)) return null;
+  const short = labels.length === 1 ? labels[0].replace(/ County, /, " Co, ") : wxCountyText(labels).replace(/ count(?:y|ies), /g, " Co, ");
+  return { e: wxEmoji(p.event), l1: String(p.event).toUpperCase(), l2: `Until ${wxUntil(wxEnds(p))}`, l3: short.slice(0, 60), mode: "county", q: labels[0] };
+}
+// Legitimacy: the alert as listed, then fetched again by its own id from api.weather.gov.
+function wxLegit(p, now) {
+  if (p.status !== "Actual") return `status ${p.status}`;
+  if (!["Alert", "Update", "Cancel"].includes(p.messageType)) return `message type ${p.messageType}`;
+  if (!/^NWS\b/.test(String(p.senderName || "")) && String(p.sender || "").toLowerCase() !== "w-nws.webmaster@noaa.gov") return "not sent by the NWS";
+  if (WX_NEVER.test(String(p.event || ""))) return "never posted";
+  if (wxEnds(p) <= now) return "already ended";
+  return null;
+}
+async function wxConfirm(env, f) {
+  const url = String(f.id || "");
+  if (!url.startsWith("https://api.weather.gov/alerts/")) return "no api.weather.gov id";
+  try {
+    const r = await fetch(url, { headers: { "User-Agent": wxAgent(env), Accept: "application/geo+json" }, signal: AbortSignal.timeout(15000) });
+    if (!r.ok) return `confirm fetch ${r.status}`;
+    const q = (safeParse(await r.text()) || {}).properties || {};
+    const p = f.properties || {};
+    if (q.id !== p.id || q.event !== p.event || q.status !== "Actual" || q.messageType !== p.messageType) return "confirm mismatch";
+    return null;
+  } catch (e) { return "confirm failed: " + String(e && e.message || e).slice(0, 60); }
+}
+function wxAgent(env) { return String(env.WX_USER_AGENT || `TLR Scribe (${env.REVIEW_URL || "github.com/msullivan1993/tlr-scribe"})`); }
+async function wxRows(db, ids) {
+  ids = ids.map(Number).filter(Boolean);
+  if (!ids.length) return new Map();
+  const r = await db.prepare(`SELECT * FROM wx_posts WHERE post_id IN (${ids.map(() => "?").join(",")})`).bind(...ids).all();
+  return new Map((r.results || []).map((x) => [x.post_id, x]));
+}
+// Which Pages: an NWS post routes by its counties (its first line names them in short form).
+function routeText(row, wx) { return wx ? safeParse(wx.counties || "[]").join("; ") : row.text; }
+async function wxAppend(env, postId, line, header) {
+  for (let i = 0; i < 2; i++) {
+    const cur = await (await postsDb(env)).prepare("SELECT * FROM posts WHERE id = ?1").bind(postId).first();
+    if (!cur || !["draft", "scheduled", "failed", "published"].includes(cur.state)) return null;
+    const parts = String(cur.text).split("\n");
+    if (header) parts[0] = header;
+    const foot = String(env.WX_POST_FOOTER || WX_FOOTER).trim();
+    const body = parts.join("\n").replace(/\s+$/, "");
+    const text = body.endsWith(foot) ? body.slice(0, -foot.length).replace(/\s+$/, "") + `\n\n${line}\n\n${foot}` : `${body}\n\n${line}`;
+    try {
+      const row = cur.state === "published" ? await updateLivePost(env, cur, "nws", text, "NWS update") : await changePost(env, cur.id, "nws", null, { text }, "NWS update");
+      await notifyPost(env, row, "updated");
+      return row;
+    } catch (e) { if (i) throw e; } // edited on Facebook meanwhile: read it again and add the line to the current text
+  }
+  return null;
+}
+async function wxPosts(env, features, labelOf) {
+  const mode = wxPostMode(env);
+  if (mode === "off" || !reviewOn(env)) return;
+  const db = await postsDb(env);
+  const now = Date.now(), events = wxPostEvents(env);
+  const known = ((await db.prepare("SELECT * FROM wx_posts WHERE closed = 0 OR updated_at > ?1").bind(now - 2 * 86400000).all()).results || [])
+    .map((row) => ({ row, ids: new Set(safeParse(row.ids || "[]")), msgs: [] }));
+  const fresh = [];
+  const list = (features || []).filter((f) => f && f.properties && events.has(String(f.properties.event || "").toLowerCase()))
+    .sort((a, b) => Date.parse(a.properties.sent || 0) - Date.parse(b.properties.sent || 0));
+  for (const f of list) {
+    const p = f.properties;
+    const labels = labelOf(p);
+    if (!labels.length) continue;
+    const refs = (p.references || []).map((r) => r.identifier);
+    const msg = { f, p, labels, refs };
+    const hit = known.find((c) => c.ids.has(p.id) || refs.some((x) => c.ids.has(x)))
+      || fresh.find((c) => c.msgs.some((m) => m.p.id === p.id || refs.includes(m.p.id) || m.refs.includes(p.id)));
+    if (hit) hit.msgs.push(msg); else fresh.push({ row: null, ids: new Set(), msgs: [msg] });
+  }
+  const checked = new Map();
+  const legit = async (m) => {
+    if (!checked.has(m.p.id)) checked.set(m.p.id, wxLegit(m.p, now) || await wxConfirm(env, m.f));
+    const why = checked.get(m.p.id);
+    if (why) console.warn("NWS alert not posted:", m.p.event, m.p.id, why);
+    return !why;
+  };
+  const stamp = () => localTime(Date.now());
+  // New alerts: one post each.
+  for (const c of fresh) {
+    const ok = [];
+    for (const m of c.msgs) if (m.p.messageType !== "Cancel" && await legit(m)) ok.push(m);
+    if (!ok.length) continue;
+    const last = ok[ok.length - 1];
+    const labels = [...new Set(ok.flatMap((m) => m.labels))];
+    const text = wxPostText(env, last.p, labels);
+    let img = wxImage(env, last.p, labels);
+    if (img) img = (await locateImage(env, img)).img;
+    const r = await db.prepare(`INSERT INTO posts (incident_id, state, text, image, auto_post_at, created_at, updated_at, version, last_by)
+      VALUES (NULL, 'draft', ?1, ?2, NULL, ?3, ?3, 1, 'nws') RETURNING *`).bind(text, img ? JSON.stringify(img) : null, now).first();
+    await savePostVersion(db, r.id, 1, "nws", text, `NWS ${last.p.event} (${last.p.id})`);
+    const ids = [...new Set(c.msgs.flatMap((m) => [m.p.id, ...m.refs]))];
+    await db.prepare("INSERT INTO wx_posts (post_id, ids, event, counties, ends, closed, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6)")
+      .bind(r.id, JSON.stringify(ids), last.p.event, JSON.stringify(labels), wxEnds(last.p), now).run();
+    const allowed = countyList(env.AUTO_POST_COUNTIES);
+    const inArea = !allowed.length || labels.some((l) => allowed.includes(l.toLowerCase()));
+    const perHour = Number(env.WX_POST_MAX_PER_HOUR || 10);
+    const recent = Number(((await db.prepare("SELECT COUNT(*) AS n FROM posts WHERE published_by = 'nws' AND published_at > ?1").bind(now - 3600000).first()) || {}).n || 0);
+    const why = mode !== "auto" ? null : String(env.AUTO_POST || "off").toLowerCase() !== "on" ? "AUTO_POST is off" : !inArea ? "no county in AUTO_POST_COUNTIES" : recent >= perHour ? "WX_POST_MAX_PER_HOUR reached" : !publisherReady(env) ? "publisher not connected" : null;
+    if (mode === "auto" && !why) {
+      try { await publishPost(env, r.id, "nws"); console.log("NWS alert published", r.id, last.p.event); continue; }
+      catch (e) { console.error("NWS alert publish failed", r.id, String(e)); }
+    }
+    if (why) await changePost(env, r.id, "nws", null, { note: `held: ${why}` }, `held: ${why}`);
+    await notifyPost(env, await db.prepare("SELECT * FROM posts WHERE id = ?1").bind(r.id).first(), "created", why ? `held: ${why}` : "");
+  }
+  // Known alerts: extended, shortened, grown, shrunk, cancelled or ended.
+  for (const c of known) {
+    const row = c.row;
+    const ids = new Set(c.ids);
+    const newMsgs = c.msgs.filter((m) => !ids.has(m.p.id));
+    for (const m of c.msgs) { ids.add(m.p.id); m.refs.forEach((x) => ids.add(x)); }
+    if (row.closed) { if (newMsgs.length) await db.prepare("UPDATE wx_posts SET ids = ?1, updated_at = ?2 WHERE post_id = ?3").bind(JSON.stringify([...ids]), now, row.post_id).run(); continue; }
+    const good = [];
+    for (const m of newMsgs) if (await legit(m)) good.push(m);
+    const oldLabels = safeParse(row.counties || "[]");
+    const live = c.msgs.filter((m) => m.p.messageType !== "Cancel" && wxEnds(m.p) > now && (ids.has(m.p.id)) && (!newMsgs.includes(m) || good.includes(m)));
+    const latest = live.length ? live.reduce((a, b) => (Date.parse(b.p.sent || 0) > Date.parse(a.p.sent || 0) ? b : a)) : null;
+    let line = null, closed = 0, labels = oldLabels, ends = row.ends, header = null;
+    if (good.length && !live.length && good.some((m) => m.p.messageType === "Cancel")) {
+      line = `UPDATE ${stamp()}: The National Weather Service has cancelled the ${row.event}.`; closed = 1;
+    } else if (!c.msgs.length || (!live.length && !good.length)) {
+      if (now < Number(row.ends || 0)) continue; // missing from one check before its end: wait for the end time
+      line = `UPDATE ${localTime(Number(row.ends) || now)}: The ${row.event} has expired.`; closed = 1;
+    } else if (good.length && latest) {
+      labels = [...new Set(live.flatMap((m) => m.labels))];
+      ends = wxEnds(latest.p);
+      const gone = oldLabels.filter((l) => !labels.includes(l)), added = labels.filter((l) => !oldLabels.includes(l));
+      const said = [];
+      if (added.length) said.push(`The ${row.event} now also includes ${wxCountyText(added)}.`);
+      if (gone.length) said.push(`The ${row.event} has been cancelled for ${wxCountyText(gone)}.`);
+      if (ends && row.ends && Math.abs(ends - row.ends) >= 60000) said.push(ends > row.ends ? `The ${row.event} has been extended until ${wxUntil(ends)}.` : `The ${row.event} now ends at ${wxUntil(ends)}.`);
+      if (said.length) {
+        line = `UPDATE ${stamp()}: ${said.join(" ")}`;
+        header = `${wxEmoji(row.event)} ${row.event} · ${wxCountyText(labels)} · Until ${wxUntil(ends)}`;
+      }
+    }
+    if (line) {
+      try { await wxAppend(env, row.post_id, line, header); }
+      catch (e) { console.error("NWS update failed", row.post_id, String(e)); continue; }
+    }
+    await db.prepare("UPDATE wx_posts SET ids = ?1, counties = ?2, ends = ?3, closed = ?4, updated_at = ?5 WHERE post_id = ?6")
+      .bind(JSON.stringify([...ids]), JSON.stringify(labels), ends || row.ends, closed, now, row.post_id).run();
+  }
 }
 
 async function sendDiscord(env, title, text, color, hookUrl, link) {
@@ -2539,6 +2769,9 @@ async function postsDb(env) {
       // copy; text is what the Worker last wrote there, to spot edits made on Facebook to that copy.
       db.prepare(`CREATE TABLE IF NOT EXISTS post_pages (post_id INTEGER NOT NULL, page TEXT NOT NULL, fb_id TEXT, fb_url TEXT,
         text TEXT, published_at INTEGER, updated_at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, error TEXT, PRIMARY KEY (post_id, page))`),
+      // NWS alert posts (WX_POST): which alert messages each post follows. The bot never sees these posts.
+      db.prepare(`CREATE TABLE IF NOT EXISTS wx_posts (post_id INTEGER PRIMARY KEY, ids TEXT NOT NULL, event TEXT NOT NULL, counties TEXT NOT NULL,
+        ends INTEGER, closed INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`),
       db.prepare(`CREATE TABLE IF NOT EXISTS corrections (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL,
         heard TEXT NOT NULL, means TEXT NOT NULL, scope TEXT, note TEXT, active INTEGER NOT NULL DEFAULT 1)`),
     ]).catch((e) => { postsSchemaReady = null; throw e; });
@@ -3001,7 +3234,7 @@ async function publishPost(env, id, by, expectVersion) {
     let fb_id, fb_url, info = null, pages = null;
     if (usePubler(env)) ({ fb_id, fb_url } = await publerPublish(env, db, cur.text, safeParse(cur.image || "null")));
     else {
-      pages = pagesFor(env, cur.text);
+      pages = pagesFor(env, routeText(cur, (await wxRows(db, [cur.id])).get(cur.id)));
       const first = pages[0];
       if (!pageReady(first)) throw new Error(`Facebook Page ${first.title} is not connected (set ${first.idVar} and ${first.tokenVar})`);
       info = await fbPublish(env, cur.text, safeParse(cur.image || "null"), first); fb_id = info.fb_id; fb_url = await fbPermalink(env, fb_id, first);
@@ -3093,12 +3326,13 @@ async function pagesOut(env, db, rows) {
   if (!multiPage(env) || !rows.length) return out;
   const ids = rows.filter((r) => r.state === "published").map((r) => Number(r.id));
   const copies = ids.length ? (await db.prepare(`SELECT post_id, page, fb_id, fb_url, error FROM post_pages WHERE post_id IN (${ids.map(() => "?").join(",")})`).bind(...ids).all()).results || [] : [];
+  const wx = await wxRows(db, rows.filter((r) => r.state !== "published").map((r) => r.id)).catch(() => new Map());
   for (const r of rows) {
     if (r.state === "published") {
       const mine = copies.filter((c) => c.post_id === r.id);
       out.set(r.id, mine.length ? mine.map((c) => ({ page: (fbPage(env, c.page) || { title: c.page }).title, url: c.fb_url || null, error: c.error || null, posted: !!c.fb_id }))
         : [{ page: fbPages(env)[0].title, url: r.fb_url || null, error: null, posted: !!r.fb_id }]);
-    } else out.set(r.id, pagesFor(env, r.text).map((p) => ({ page: p.title, url: null, error: pageReady(p) ? null : "not connected", posted: false })));
+    } else out.set(r.id, pagesFor(env, routeText(r, wx.get(r.id))).map((p) => ({ page: p.title, url: null, error: pageReady(p) ? null : "not connected", posted: false })));
   }
   return out;
 }
@@ -3727,7 +3961,8 @@ async function postTool(name, a, env) {
   const now = Date.now();
   if (name === "post_list") {
     const hours = Math.min(Math.max(Number(a.hours) || 24, 1), 72);
-    const rows = await db.prepare(`SELECT * FROM posts WHERE state IN ('draft', 'scheduled', 'publishing', 'failed') OR (state = 'published' AND published_at > ?1) ORDER BY id`).bind(now - hours * 3600000).all();
+    // NWS alert posts (WX_POST) belong to the Worker: the bot never sees or edits them.
+    const rows = await db.prepare(`SELECT * FROM posts WHERE (state IN ('draft', 'scheduled', 'publishing', 'failed') OR (state = 'published' AND published_at > ?1)) AND id NOT IN (SELECT post_id FROM wx_posts) ORDER BY id`).bind(now - hours * 3600000).all();
     return { posts: (rows.results || []).map(postOut), facebook: publisherReady(env) ? "connected" : "not connected", publisher: publisherName(env) };
   }
   if (name === "post_create") {
@@ -3763,6 +3998,7 @@ async function postTool(name, a, env) {
     return { id: r.id, version: 1, state: r.state, auto_post_at: scheduled ? localTime(r.auto_post_at) : null, ...(held ? { held: `auto-post held by Worker: ${held}; it is a private draft` } : {}), ...(checks.length ? { checks } : {}), ...(mapNote ? { image: mapNote } : {}),
       ...(noMap ? { map_warning: `${noMap}: fix the image with post_update (lat/lon from the road file, or a q the map finds) before ${localTime(r.auto_post_at)}, or the Worker turns this auto-post into a draft` } : {}) };
   }
+  if (["post_update", "post_supersede", "post_pull_back"].includes(name) && (await wxRows(db, [a.id])).size) throw new Error(`post ${a.id} is an NWS alert post: the Worker keeps it up to date; leave it alone`);
   if (name === "post_update") {
     const cur = await db.prepare("SELECT * FROM posts WHERE id = ?1").bind(Number(a.id)).first();
     if (!cur) throw new Error(`no post ${a.id}`);
@@ -3946,7 +4182,11 @@ const SETTINGS = [
 
   stg("WEATHER", "Weather", "enum", "Weather checks", "National Weather Service watches and warnings for your counties.", { def: "on", options: ONOFF }),
   stg("WX_COUNTIES", "Weather", "wxcounties", "Weather counties", "Empty = your counties under Coverage."),
-  stg("WX_EVERY_MINUTES", "Weather", "int", "Check every (minutes)", "", { def: "5", min: 1, max: 60, advanced: true }),
+  stg("WX_EVERY_MINUTES", "Weather", "int", "Check every (minutes)", "Default 5, or 2 while NWS alert posts are on.", { min: 1, max: 60, advanced: true }),
+  stg("WX_POST", "Weather", "enum", "Post NWS alerts", "off · draft: each NWS alert becomes a draft for you · auto: a verified alert publishes at once to the Pages whose counties it covers (needs Auto-posting on). Text is the NWS's own, cleaned up.", { def: "off", options: ["off", "draft", "auto"] }),
+  stg("WX_POST_EVENTS", "Weather", "text", "NWS alerts to post", "Comma-separated NWS event names, e.g. Winter Storm Warning, Winter Weather Advisory. Special Weather Statements are never posted.", { def: WX_POST_DEFAULT_EVENTS }),
+  stg("WX_POST_MAX_PER_HOUR", "Weather", "int", "NWS alert posts per hour", "Past this, new alerts become drafts.", { def: "10", min: 1, max: 60, advanced: true }),
+  stg("WX_POST_FOOTER", "Weather", "text", "Last line of NWS alert posts", "", { def: WX_FOOTER, advanced: true }),
   stg("WX_USER_AGENT", "Weather", "text", "Contact for the weather service", "NWS asks for a contact (site or email) in each request.", { advanced: true }),
 
   stg("DISCORD_USERNAME", "Notices", "text", "Discord name", "Default: the page name."),

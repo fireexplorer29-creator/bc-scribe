@@ -18,7 +18,7 @@ globalThis.fetch = async (u, init = {}) => {
     fbTokens.push(params.get("access_token"));
     return new Response(JSON.stringify({ name: "Page " + u.split("/")[4].split("?")[0] }));
   }
-  if (u.startsWith("https://api.weather.gov/")) { wxZones = new URL(u).searchParams.get("zone"); return new Response(JSON.stringify({ features: [] })); }
+  if (u.startsWith("https://api.weather.gov/")) { wxZones = new URL(u).searchParams.get("area"); return new Response(JSON.stringify({ features: [] })); }
   return new Response("{}");
 };
 const KEY = "k".repeat(40);
@@ -221,7 +221,7 @@ assert.equal(item(await view(trimmed), "DISCORD_WEBHOOK_URL").source, "panel");
 // Weather: with WX_COUNTIES empty the coverage counties are checked, as NWS county codes.
 kv.clear();
 await cron({ ...env, WEATHER: "on" });
-assert.equal(wxZones, "OHC145,OHC053,KYC019");
+assert.equal(wxZones, "OH,KY");
 
 // Bot rules and categories: validated, handed to the bot by get_work as owner_settings (with the Worker's auto-post
 // settings, county lists and Pages); sensitive categories can't auto-post; contradictions are reported with a fix.
