@@ -40,6 +40,12 @@ function reply(data, status = 200) {
 export default {
   ...upstream,
   async scheduled(event, env, ctx) {
+    // Until external runner and alarm admission are integrated, coordination
+    // must not start detached legacy work from the scheduled handler.
+    if(env.BC_MODE_COORDINATION_ENABLED==="on"){
+      console.log("Coordinated scheduled processing paused pending runner integration");
+      return;
+    }
     if (env.BC_PROCESSING_MODE !== "initial" && env.BC_GITHUB_DISPATCH_ENABLED === "on") {
       ctx.waitUntil(dispatchGitHub(event, env).then(result => {
         if (result.attempted) console.log("BC GitHub dispatch", result.status);
