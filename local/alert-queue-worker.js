@@ -99,6 +99,11 @@ async function bcInitialReview(request, env, auth) {
     }
     if(tables.has("bc_initial_publications"))result.publications=(await db.prepare("SELECT call_id,reserved_at,state,fb_id,text FROM bc_initial_publications ORDER BY reserved_at DESC LIMIT 50").all()).results;
     if(tables.has("bc_initial_second_tones"))result.comments=(await db.prepare("SELECT call_id,original_call_id,reserved_at,state,comment_id FROM bc_initial_second_tones ORDER BY reserved_at DESC LIMIT 50").all()).results;
+    result.expired_held_reviews=[];
+    if(base.BC_MODE_COORDINATION_ENABLED==="on"){
+      const available=await db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name IN ('bc_mode_expired_reviews','bc_mode_held_intake')").first();
+      if(Number(available.n)===2)result.expired_held_reviews=(await db.prepare("SELECT r.event_id,r.created_at,r.reason,h.received_at,h.state FROM bc_mode_expired_reviews r JOIN bc_mode_held_intake h ON h.event_id=r.event_id ORDER BY r.created_at DESC LIMIT 50").all()).results;
+    }
     return reply(result);
   }catch{return reply({error:"Initial Dispatch review unavailable"},500);}
 }
