@@ -86,6 +86,11 @@ assert.equal(preserved.payload,incoming.payload);
 assert.equal(preserved.received_at,100);
 assert.equal(preserved.state,"held");
 assert.equal(preserved.generation,secondHold.generation);
+const retryEnv={DB:db,BC_MODE_COORDINATION_ENABLED:"on",BC_INITIAL_RUNTIME_ENABLED:"on"};
+const neverDeliver=async()=>{throw Error("held retry bypassed queue");};
+assert.equal((await routeAuthenticatedIntake(retryEnv,incoming,neverDeliver)).status,"duplicate");
+assert.equal((await routeAuthenticatedIntake(retryEnv,{...incoming,payload:"changed"},neverDeliver)).status,"conflict");
+
 const env={DB:db,BC_MODE_COORDINATION_ENABLED:"on",BC_INITIAL_RUNTIME_ENABLED:"on"};
 const event={eventId:"routing-test",payload:"test",receivedAt:500};
 const routed=await routeAuthenticatedIntake(env,event,async effective=>{
