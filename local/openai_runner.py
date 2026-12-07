@@ -655,4 +655,5 @@ Repository instructions and local references for this run:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    from mode_runner_client import coordinated_main
+    raise SystemExit(coordinated_main(main))
