@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import {readFileSync} from "node:fs";
-import {readTransition,beginTransition,cancelTransition} from "./mode-transition-store.mjs";
+import {readTransition,beginTransition,cancelTransition,activateDrainedTransition} from "./mode-transition-store.mjs";
 import {admitProcessing,releaseProcessing,outstandingAdmissions,withProcessingAdmission} from "./mode-admission.mjs";
 import {retireLegacyAlerts} from "./mode-retirement.mjs";
 const sqlite=new DatabaseSync(":memory:");
@@ -49,5 +49,22 @@ assert.equal(retired.body,"original");
 assert.equal(retired.status,"done");
 assert.equal(retired.done_at,123);
 assert.equal(sqlite.prepare("SELECT status FROM items WHERE id=2").get().status,"new");
+sqlite.exec("CREATE TABLE posts(state TEXT); CREATE TABLE post_pages(fb_id TEXT,tries INTEGER); CREATE TABLE bc_initial_calls(state TEXT); CREATE TABLE bc_initial_publications(state TEXT); CREATE TABLE bc_initial_second_tones(state TEXT)");
+const activation={expectedGeneration:secondHold.generation,now:456};
+assert.equal(await activateDrainedTransition(db,activation),null);
+sqlite.exec("UPDATE items SET status='done'");
+for(const [table,values] of [["posts","'publishing'"],["post_pages","NULL,0"],["bc_initial_calls","'uncertain'"],["bc_initial_publications","'reserved'"],["bc_initial_second_tones","'uncertain'"]]){
+  sqlite.exec("INSERT INTO "+table+" VALUES("+values+")");
+  assert.equal(await activateDrainedTransition(db,activation),null,table);
+  sqlite.exec("DELETE FROM "+table);
+}
+assert.equal(await activateDrainedTransition(db,{...activation,expectedGeneration:0}),null);
+const switched=await activateDrainedTransition(db,activation);
+assert.equal(switched.active_mode,"initial");
+assert.equal(switched.phase,"active");
+assert.equal(switched.target_mode,null);
+assert.equal(await admitProcessing(db,"legacy",{id:"old-mode"}),null);
+assert.equal((await admitProcessing(db,"initial",{id:"new-mode"})).mode,"initial");
+assert.equal(await activateDrainedTransition(db,activation),null);
 sqlite.close();
 console.log("Mode state and admission SQLite tests passed");
