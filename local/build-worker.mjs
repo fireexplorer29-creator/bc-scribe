@@ -232,11 +232,48 @@ replaceChecked(
   1
 );
 
+// Route only authenticated, filtered webhook events through coordination.
+// Inline the small coordination modules so generated Worker test copies remain standalone.
+for (const file of ["mode-transition-store.mjs","mode-admission.mjs","mode-held-intake.mjs","mode-webhook-admission.mjs"]) {
+  const moduleSource = readFileSync(new URL("./"+file,import.meta.url),"utf8")
+    .replace(/^import .*;\s*$/gm,"")
+    .replace(/^export /gm,"");
+  code += "\n"+moduleSource+"\n";
+}
+replaceChecked(
+  '  const callId = meta.callId;\n  if (await alreadySeen(env, callId)) {',
+  `  if (env.BC_MODE_COORDINATION_ENABLED === "on") {
+    const payload = JSON.stringify(alert);
+    if (payload.length > 65536) return json({ok:false,error:"alert too large"},413);
+    const digest = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(payload));
+    const eventId = Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("");
+    const result = await routeAuthenticatedIntake(env,{eventId,payload,receivedAt},effective=>bcProcessFilteredAlert(alert,effective,ctx,receivedAt));
+    if(result.status==="processed") return result.value;
+    if(result.status==="held"||result.status==="duplicate") return json({ok:true,held:true});
+    return json({ok:false,error:"intake unavailable"},503);
+  }
+  return bcProcessFilteredAlert(alert,env,ctx,receivedAt);
+}
+async function bcProcessFilteredAlert(alert,env,ctx,receivedAt) {
+  const meta=alert.metadata||{};
+  const ownTgs=list(env.TALKGROUPS);
+  const talkgroups=ownTgs.length?ownTgs:list(env.POLL_TALKGROUPS ?? DEFAULT_POLL_TALKGROUPS);
+  const callId = meta.callId;
+  if (await alreadySeen(env, callId)) {`,
+  1
+);
 // Never replay a call already admitted to Initial Dispatch when returning
 // to legacy mode. Filter the entire poll result before context collection.
 replaceChecked('  // Oldest first, so items are saved in time order.\n  results.sort', '  const initialSeen = await bcInitialHistory(env, results.map(r=>r.callId));\n  for(let i=results.length-1;i>=0;i--) if(initialSeen.has(String(results[i].callId))) results.splice(i,1);\n  // Oldest first, so items are saved in time order.\n  results.sort',1);
 replaceChecked('  if (await alreadySeen(env, callId)) {\n    console.log("webhook:', '  if ((await bcInitialHistory(env,[callId])).has(String(callId))) return json({ok:true,skipped:"call already admitted to Initial Dispatch"});\n  if (await alreadySeen(env, callId)) {\n    console.log("webhook:',1);
 replaceChecked('  // Claim it so two publishes can\'t race (cron + button).', '  if (by !== "owner" && env.BC_PROCESSING_MODE === "initial") throw new Error("legacy automatic publication disabled in Initial Dispatch Mode");\n  // Claim it so two publishes can\'t race (cron + button).',1);
+
+// Keep webhook wake work within the request lifetime when coordination is enabled.
+replaceChecked(
+  '    if (ctx && ctx.waitUntil) ctx.waitUntil(wake);\n    else await wake;',
+  '    if (ctx && ctx.waitUntil && env.BC_MODE_COORDINATION_ENABLED !== "on") ctx.waitUntil(wake);\n    else await wake;',
+  1
+);
 
 // Initial Dispatch mode boundary: opt-in, fail closed until its internal
 // event-driven binding is installed. Legacy remains the default.
@@ -379,6 +416,16 @@ for (const [from,to] of [
 code = code.replace(htmlLine[0], () => "const REVIEW_HTML = " + JSON.stringify(html) + ";");
 writeFileSync(new URL("review.html", directory), html, "utf8");
 writeFileSync(new URL("initial-references.mjs", directory), "export const initialReferences = " + JSON.stringify(initialReferences) + ";\n", "utf8");
+// Internal replay entry point; not exposed as an HTTP route.
+// Only explicitly confirmed initial intake is treated as successful delivery.
+code += `\nexport async function bcReplayInitialAlert(event,env){
+  if(env.BC_MODE_COORDINATION_ENABLED!=="on"||env.BC_PROCESSING_MODE!=="initial"||env.BC_INITIAL_RUNTIME_ENABLED!=="on")return false;
+  const alert=JSON.parse(event.payload);
+  const response=await bcProcessFilteredAlert(alert,env,null,event.received_at);
+  if(!response.ok)return false;
+  const result=await response.json();
+  return result.ok===true&&(result.accepted==="initial dispatch"||result.skipped==="legacy call already saved");
+}\n`;
 writeFileSync(output, code, "utf8");
 
 console.log("BC Scribe Worker generated successfully.");

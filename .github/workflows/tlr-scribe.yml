@@ -56,5 +56,6 @@ jobs:
           AI_OUTPUT_USD_PER_MILLION: ${{ vars.AI_OUTPUT_USD_PER_MILLION }}
           AI_VERIFIED_INPUT_BOUND: ${{ vars.AI_VERIFIED_INPUT_BOUND }}
           LISTEN_LINKS_ENABLED: ${{ vars.LISTEN_LINKS_ENABLED }}
+          BC_MODE_COORDINATION_ENABLED: ${{ vars.BC_MODE_COORDINATION_ENABLED }}
           OPENAI_MODEL: gpt-6-luna
         run: python local/openai_runner.py
