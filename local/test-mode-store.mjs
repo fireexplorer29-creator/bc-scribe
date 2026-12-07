@@ -68,6 +68,11 @@ for(const [table,values] of [["posts","'publishing'"],["post_pages","NULL,0"],["
   sqlite.exec("DELETE FROM "+table);
 }
 assert.equal(await activateDrainedTransition(db,{...activation,expectedGeneration:0}),null);
+for(const replayStatus of ["replaying","uncertain"]){
+  sqlite.prepare("UPDATE bc_mode_held_intake SET state=? WHERE event_id='new-alert'").run(replayStatus);
+  assert.equal(await activateDrainedTransition(db,activation),null,replayStatus);
+}
+sqlite.exec("UPDATE bc_mode_held_intake SET state='held' WHERE event_id='new-alert'");
 const switched=await activateDrainedTransition(db,activation);
 assert.equal(switched.active_mode,"initial");
 assert.equal(switched.phase,"active");
