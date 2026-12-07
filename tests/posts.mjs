@@ -174,7 +174,7 @@ console.log("off:", (await mcp.call(null, "post_list", {}, { ...env })) && "");
   env.PUSHOVER_TOKEN = "pt"; env.PUSHOVER_USER = "pu";
   const edit = async (line) => { const cur = (await mcp("post_list", {})).posts.find((x) => x.id === c.id); return mcp("post_update", { id: c.id, version: cur.version, text: cur.text.replace(foot, `\n\n${line}` + foot) }); };
   for (let i = 1; i <= 3; i++) { const r = await edit(`UPDATE 1:0${i} PM: Update number ${i}.`); if (typeof r === "string") throw new Error("edit " + i + " refused: " + r); }
-  if (pushes.filter((x) => /Bot edited live post/.test(x)).length !== 3) throw new Error("expected 3 live-edit pushes, got " + JSON.stringify(pushes));
+  if (pushes.filter((x) => /Live post · New update/.test(x)).length !== 3) throw new Error("expected 3 live-edit pushes, got " + JSON.stringify(pushes));
   const r4 = await edit("UPDATE 1:04 PM: Update number 4.");
   if (typeof r4 !== "string" || !/edited 3 times by the bot in the last hour/.test(r4)) throw new Error("4th edit within the hour not refused: " + JSON.stringify(r4));
   // drift: with the hourly limit raised, small edits still stop once they add up past LIVE_EDIT_TOTAL_ADD
@@ -191,4 +191,48 @@ console.log("off:", (await mcp.call(null, "post_list", {}, { ...env })) && "");
   delete env.LIVE_EDIT_MAX_PER_HOUR; delete env.LIVE_EDIT_TOTAL_ADD; delete env.PUSHOVER_TOKEN; delete env.PUSHOVER_USER;
   globalThis.fetch = realFetch;
   console.log("live edit limits ok");
+}
+
+// Notices say what changed; the timeout's past-tense switch pushes nothing; a live post quiet for
+// LIVE_TIMEOUT_HOURS is never timed out; edits go to DISCORD_WEBHOOK_UPDATES when set.
+{
+  const foot = "\n\nInformation is from live scanner transcriptions and may not be complete or accurate.";
+  const mk = async (place) => {
+    const c = await mcp("post_create", { text: `🚗 Vehicle Crash · ${place} · Ashland, Boyd County, KY · Dec 5, 2026, 1:00 PM\n\nAshland FD is responding to a crash.` + foot });
+    const pv = (await rv("post?id=" + c.id))[1];
+    if ((await rv("publish", { id: c.id, version: pv.version, text: pv.text }))[0] !== 200) throw new Error("publish failed");
+    return c.id;
+  };
+  const sent = []; const realFetch = globalThis.fetch;
+  globalThis.fetch = async (u, init = {}) => {
+    if (String(u).includes("pushover")) { sent.push(["push", new URLSearchParams(init.body).get("title")]); return new Response("{}"); }
+    if (String(u).includes("discord.com")) { const b = JSON.parse(init.body); sent.push(["discord:" + String(u).split("/")[5], b.embeds?.[0]?.title || b.content, b.embeds?.[0]?.description]); return new Response(null, { status: 204 }); }
+    return realFetch(u, init);
+  };
+  env.PUSHOVER_TOKEN = "pt"; env.PUSHOVER_USER = "pu"; env.DISCORD_WEBHOOK_DRAFTS = "https://discord.com/api/webhooks/7/d"; env.DISCORD_WEBHOOK_UPDATES = "https://discord.com/api/webhooks/8/u";
+  const cur = async (id) => (await mcp("post_list", {})).posts.find((x) => x.id === id);
+  const upd = async (id, f) => { const c = await cur(id); return mcp("post_update", { id, version: c.version, text: f(c.text) }); };
+  const a = await mk("100 block of First Street");
+  sent.length = 0;
+  let r = await upd(a, (t) => t.replace(foot, "\n\nUPDATE 1:20 PM: One person was taken to the hospital." + foot));
+  if (typeof r === "string") throw new Error(r);
+  const u1 = sent.find((x) => x[0] === "discord:8");
+  if (!u1 || !/🔄 Live post · New update/.test(u1[1]) || !/taken to the hospital/.test(u1[2]) || sent.some((x) => x[0] === "discord:7")) throw new Error("update notice " + JSON.stringify(sent));
+  if (!sent.some((x) => x[0] === "push")) throw new Error("live update should push");
+  sent.length = 0;
+  r = await upd(a, (t) => t.replace("is responding to", "responded to"));
+  if (typeof r === "string") throw new Error("fresh timeout refused: " + r);
+  const u2 = sent.find((x) => x[0] === "discord:8");
+  if (!u2 || !/🕒 Live post · Closed \(timed out\)/.test(u2[1]) || !/responded to a crash/.test(u2[2])) throw new Error("timeout notice " + JSON.stringify(sent));
+  if (sent.some((x) => x[0] === "push")) throw new Error("timeout close should not push");
+  // quiet 4 hours: the timeout is refused, a real end still goes through
+  const b = await mk("200 block of Second Street");
+  sq.prepare("UPDATE posts SET updated_at = ? WHERE id = ?").run(Date.now() - 4 * 3600000, b);
+  r = await upd(b, (t) => t.replace("is responding to", "responded to"));
+  if (typeof r !== "string" || !/quiet more than 3 hours/.test(r)) throw new Error("old live timeout not refused: " + JSON.stringify(r));
+  r = await upd(b, (t) => t.replace("is responding to", "responded to").replace(foot, "\n\nUPDATE 5:00 PM: Ashland FD has cleared the scene." + foot));
+  if (typeof r === "string") throw new Error("real end refused: " + r);
+  delete env.PUSHOVER_TOKEN; delete env.PUSHOVER_USER; delete env.DISCORD_WEBHOOK_DRAFTS; delete env.DISCORD_WEBHOOK_UPDATES;
+  globalThis.fetch = realFetch;
+  console.log("update notices ok");
 }

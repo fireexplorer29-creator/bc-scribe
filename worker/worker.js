@@ -43,7 +43,8 @@
  *   IMAGE_KEY           The image Worker's key (the Worker builds map image URLs itself).
  *   PUSHOVER_TOKEN, PUSHOVER_USER  (optional) push notices for new drafts, urgent changes and posts.
  *   DISCORD_WEBHOOK_URL (optional) Discord channel for drafts, posts and run logs; split them with
- *                       DISCORD_WEBHOOK_DRAFTS, DISCORD_WEBHOOK_POSTS and DISCORD_WEBHOOK_LOG.
+ *                       DISCORD_WEBHOOK_DRAFTS, DISCORD_WEBHOOK_UPDATES (edits; default the drafts one),
+ *                       DISCORD_WEBHOOK_POSTS and DISCORD_WEBHOOK_LOG.
  *   REVIEW_TOKEN        (optional) login without Cloudflare Access, for testing: open /review?token=<REVIEW_TOKEN> once.
  *                       Ignored once ACCESS_TEAM/ACCESS_AUD are set, unless REVIEW_TOKEN_FALLBACK=on.
  *   STATUS_SECRET       (optional) secret for /status (default: TLR_SECRET).
@@ -182,6 +183,7 @@
  *   LIVE_EDIT_MAX_ADD (700), LIVE_EDIT_MAX_REMOVE (400, or 20% of the post)  How much one agent edit may
  *                       change a published post; the footer and header emoji must stay. Every live edit is
  *                       announced in Discord and pushed to Pushover (PUSHOVER_LIVE_EDIT_PRIORITY, 0).
+ *   LIVE_TIMEOUT_HOURS (3)  A live post quiet this long is never closed by the timeout sweep (the bot is refused).
  *   LIVE_EDIT_MAX_PER_HOUR (3), LIVE_EDIT_TOTAL_ADD (1500), LIVE_EDIT_TOTAL_REMOVE (600, or 35%)  Limits over
  *                       all the bot's edits to one live post: per hour, and in total since a person last
  *                       approved its text (the published version or the owner's latest edit).
@@ -953,7 +955,7 @@ async function wxAppend(env, postId, line, header) {
     const text = body.endsWith(foot) ? body.slice(0, -foot.length).replace(/\s+$/, "") + `\n\n${line}\n\n${foot}` : `${body}\n\n${line}`;
     try {
       const row = cur.state === "published" ? await updateLivePost(env, cur, "nws", text, "NWS update") : await changePost(env, cur.id, "nws", null, { text }, "NWS update");
-      await notifyPost(env, row, "updated");
+      await notifyPost(env, row, "updated", null, cur.text);
       return row;
     } catch (e) { if (i) throw e; } // edited on Facebook meanwhile: read it again and add the line to the current text
   }
@@ -1188,6 +1190,20 @@ function closesPost(line) {
   if (STRONG_CLOSED.test(line)) return true;
   return CLOSED_WORDS.test(line) && !STILL_GOING.test(line);
 }
+function postSummary(text) {
+  const lines = String(text || "").split("\n").map((x) => x.trim()).filter(Boolean);
+  return lines.find((x, i) => i >= 1 && !isUpdateLine(x) && !x.startsWith("📍") && !(i === 1 && OLD_HEAD2.test(x))) || "";
+}
+// What an edit changed, for the owner's notices: "update" (new UPDATE lines), "timeout" (an ongoing post closed
+// with nothing added: the TIMEOUT SWEEP's past-tense switch), "header" (first line changed) or "reworded".
+function postChange(prevText, text) {
+  const old = new Set(String(prevText || "").split("\n").map((x) => x.trim()).filter(isUpdateLine));
+  const added = String(text || "").split("\n").map((x) => x.trim()).filter((x) => isUpdateLine(x) && !old.has(x));
+  if (added.length) return { kind: "update", lines: added };
+  if (isOngoingText(prevText) && !isOngoingText(text)) return { kind: "timeout" };
+  if (String(prevText || "").split("\n")[0] !== String(text || "").split("\n")[0]) return { kind: "header" };
+  return { kind: "reworded" };
+}
 
 async function noteAlert(env, systemLabel) {
   if (!env.SEEN) return;
@@ -1418,6 +1434,7 @@ async function statusReport(env) {
     PUSHOVER: env.PUSHOVER_TOKEN && env.PUSHOVER_USER ? "set" : "OFF",
     DISCORD: env.DISCORD_WEBHOOK_URL ? "set" : "OFF",
     DISCORD_DRAFTS: env.DISCORD_WEBHOOK_DRAFTS ? "set" : "default",
+    DISCORD_UPDATES: env.DISCORD_WEBHOOK_UPDATES ? "set" : "drafts",
     DISCORD_POSTS: env.DISCORD_WEBHOOK_POSTS ? "set" : "default",
     DISCORD_LOG: env.DISCORD_WEBHOOK_LOG ? "set" : "default",
     WAKES: fixedEvery(env) ? `fixed every ${fixedEvery(env)} min, urgent within ${Number(env.WAKE_FIXED_URGENT_MINUTES ?? 3) || "the slot"}` : `event-driven (every ${env.WAKE_EVERY_MINUTES ?? 3} min at most)`,
@@ -3425,6 +3442,14 @@ function checkLiveEdit(env, oldText, newText) {
 // approved (the published version, or the owner's latest edit): at most LIVE_EDIT_TOTAL_ADD characters added
 // (default 1500) and LIVE_EDIT_TOTAL_REMOVE removed (default 600, or 35% of that text if larger). Past either
 // limit the edit is refused, the post stays as it is, and the owner takes it from there.
+// A live post quiet for LIVE_TIMEOUT_HOURS (default 3) is never closed by the timeout: a tense switch hours later
+// changes Facebook for nothing. The bot ends the tracking record and leaves the post as it is. A real end (a new
+// UPDATE line) or a correction still goes through.
+function checkLiveTimeout(env, cur, newText, now = Date.now()) {
+  const hrs = Number(env.LIVE_TIMEOUT_HOURS ?? 3);
+  if (!(hrs > 0) || postChange(cur.text, newText).kind !== "timeout") return;
+  if (now - Number(cur.updated_at || 0) > hrs * 3600000) throw new Error(`refused: post ${cur.id} is live and has been quiet more than ${hrs} hours; do not time it out. Leave it as it is, incident_end its tracking record, and log "timed out (left as is): <first line>".`);
+}
 async function checkLiveDrift(env, db, cur, newText) {
   const hourAgo = Date.now() - 3600000;
   const maxPerHour = Number(env.LIVE_EDIT_MAX_PER_HOUR || 3);
@@ -3506,7 +3531,7 @@ function autoPostHold(env, text) {
 function postLink(env, id) {
   return env.REVIEW_URL ? `${String(env.REVIEW_URL).replace(/\/+$/, "")}/review#post-${id}` : undefined;
 }
-async function notifyPost(env, row, event, note) {
+async function notifyPost(env, row, event, note, prevText) {
   try {
     const text = String(row.text || "");
     const lines = text.split("\n");
@@ -3525,14 +3550,21 @@ async function notifyPost(env, row, event, note) {
       const link = postLink(env, row.id);
       if (env.PUSHOVER_TOKEN && env.PUSHOVER_USER) await sendPushover(env, title.slice(0, 100), body.slice(0, 900), prio, link ? { url: link, title: row.state === "scheduled" ? "Hold or edit before it posts" : "Open this draft" } : null);
     } else if (event === "updated") {
-      const hook = env.DISCORD_WEBHOOK_DRAFTS || env.DISCORD_WEBHOOK_URL;
-      const last = updates.length ? updates[updates.length - 1] : "(summary changed)";
-      // Every bot edit to a live post also goes to the owner's phone (PUSHOVER_LIVE_EDIT_PRIORITY, default 0).
-      if (row.state === "published" && row.last_by === "bot" && env.PUSHOVER_TOKEN && env.PUSHOVER_USER) {
+      const hook = env.DISCORD_WEBHOOK_UPDATES || env.DISCORD_WEBHOOK_DRAFTS || env.DISCORD_WEBHOOK_URL;
+      const live = row.state === "published";
+      // Say what changed: a new UPDATE line, a reworded summary, a new first line, or a silent timeout close.
+      const ch = prevText == null ? { kind: "update", lines: updates.slice(-1) } : postChange(prevText, text);
+      const what = { update: "New update", timeout: "Closed (timed out)", header: "Relabeled", reworded: "Reworded" }[ch.kind];
+      const icon = { update: "🔄", timeout: "🕒", header: "🏷️", reworded: "✏️" }[ch.kind];
+      const detail = ch.kind === "update" ? (ch.lines.length ? ch.lines.join("\n") : "(summary changed)") : ch.kind === "header" ? header : postSummary(text) || "(summary changed)";
+      const label = `${icon} ${live ? "Live post" : "Draft"} · ${what}`;
+      // A bot edit to a live post also goes to the owner's phone (PUSHOVER_LIVE_EDIT_PRIORITY, default 0), except a
+      // timeout close, which adds nothing new.
+      if (live && row.last_by === "bot" && ch.kind !== "timeout" && env.PUSHOVER_TOKEN && env.PUSHOVER_USER) {
         const link = row.fb_url || postLink(env, row.id);
-        await sendPushover(env, `✏️ Bot edited live post: ${header}`.slice(0, 100), String(last).slice(0, 900), Number(env.PUSHOVER_LIVE_EDIT_PRIORITY ?? 0), link ? { url: link, title: "See the post" } : undefined);
+        await sendPushover(env, `${label}: ${header}`.slice(0, 100), String(detail).slice(0, 900), Number(env.PUSHOVER_LIVE_EDIT_PRIORITY ?? 0), link ? { url: link, title: "See the post" } : undefined);
       }
-      if (hook && (row.state === "published" || String(env.NOTIFY_UPDATES || "on").toLowerCase() !== "off")) await sendDiscord(env, `🔄 ${row.state === "published" ? "Live post updated" : "Draft updated"}: ${header}`, last, 0x95a5a6, hook, postLink(env, row.id));
+      if (hook && (live || String(env.NOTIFY_UPDATES || "on").toLowerCase() !== "off")) await sendDiscord(env, `${label}: ${header}`, String(detail).slice(0, 1500), ch.kind === "update" ? 0x95a5a6 : 0x5d6d7e, hook, postLink(env, row.id));
     } else if (event === "published") {
       const hook = env.DISCORD_WEBHOOK_POSTS || env.DISCORD_WEBHOOK_URL;
       if (hook) await sendDiscord(env, `✅ Published: ${header}`, body.slice(0, 1500), 0x2ecc71, hook, row.fb_url || postLink(env, row.id));
@@ -4047,6 +4079,7 @@ async function postTool(name, a, env) {
     if (!text) throw new Error("text is required");
     let row, mapNote = null;
     if (cur.state === "published") {
+      checkLiveTimeout(env, cur, text);
       await checkLiveDrift(env, db, cur, text);
       checkLiveEdit(env, cur.text, text);
       row = await updateLivePost(env, cur, "bot", text, a.note);
@@ -4072,7 +4105,7 @@ async function postTool(name, a, env) {
     } else {
       throw new Error(`post ${cur.id} is ${cur.state}; it cannot be updated`);
     }
-    await notifyPost(env, row, "updated");
+    await notifyPost(env, row, "updated", null, cur.text);
     const checks = headerChecks(text);
     return { id: row.id, version: row.version, state: row.state, ...(checks.length ? { checks } : {}), ...(mapNote ? { image: mapNote } : {}) };
   }
@@ -4184,6 +4217,7 @@ const SETTINGS = [
   stg("AUTO_POST_MAX_AGE_MINUTES", "Auto-posts", "int", "Oldest incident that may auto-post (minutes)", "", { def: "60", min: 5, max: 1440, advanced: true }),
   stg("LIVE_EDIT_MAX_ADD", "Auto-posts", "int", "Bot edits to live posts: most characters added", "", { def: "700", min: 50, max: 5000, advanced: true }),
   stg("LIVE_EDIT_MAX_REMOVE", "Auto-posts", "int", "Bot edits to live posts: most characters removed", "Or 20% of the post if that is more.", { def: "400", min: 0, max: 5000, advanced: true }),
+  stg("LIVE_TIMEOUT_HOURS", "Auto-posts", "int", "Quiet live posts: no timeout edit after (hours)", "A live post quiet this long is left as it is instead of switched to past tense. 0 turns this off.", { def: "3", min: 0, max: 48, advanced: true }),
   stg("LIVE_EDIT_MAX_PER_HOUR", "Auto-posts", "int", "Bot edits to one live post: most per hour", "", { def: "3", min: 1, max: 30, advanced: true }),
   stg("LIVE_EDIT_TOTAL_ADD", "Auto-posts", "int", "Bot edits to one live post: most characters added in total", "Counted from the last text a person approved (published or owner-edited).", { def: "1500", min: 100, max: 10000, advanced: true }),
   stg("LIVE_EDIT_TOTAL_REMOVE", "Auto-posts", "int", "Bot edits to one live post: most characters removed in total", "Or 35% of the approved text if that is more.", { def: "600", min: 0, max: 10000, advanced: true }),
@@ -4230,6 +4264,7 @@ const SETTINGS = [
   stg("DISCORD_USERNAME", "Notices", "text", "Discord name", "Default: the page name."),
   stg("DISCORD_WEBHOOK_URL", "Notices", "secret", "Discord webhook (everything)", "Used for anything without its own channel below.", { host: ["discord.com", "discordapp.com"] }),
   stg("DISCORD_WEBHOOK_DRAFTS", "Notices", "secret", "Discord webhook: drafts", "", { host: ["discord.com", "discordapp.com"] }),
+  stg("DISCORD_WEBHOOK_UPDATES", "Notices", "secret", "Discord webhook: post updates", "Edits to drafts and live posts. Empty: the drafts webhook.", { host: ["discord.com", "discordapp.com"] }),
   stg("DISCORD_WEBHOOK_POSTS", "Notices", "secret", "Discord webhook: posts", "", { host: ["discord.com", "discordapp.com"] }),
   stg("DISCORD_WEBHOOK_LOG", "Notices", "secret", "Discord webhook: run log", "", { host: ["discord.com", "discordapp.com"] }),
   stg("DISCORD_WEBHOOK_PRAYERS", "Notices", "secret", "Discord webhook: prayers", "", { host: ["discord.com", "discordapp.com"], advanced: true }),
