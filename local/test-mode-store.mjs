@@ -4,8 +4,9 @@ import {readFileSync} from "node:fs";
 import {readTransition,beginTransition,cancelTransition,activateDrainedTransition} from "./mode-transition-store.mjs";
 import {admitProcessing,releaseProcessing,outstandingAdmissions,withProcessingAdmission} from "./mode-admission.mjs";
 import {retireLegacyAlerts} from "./mode-retirement.mjs";
+import {holdIntake} from "./mode-held-intake.mjs";
 const sqlite=new DatabaseSync(":memory:");
-for(const file of ["mode-transition-schema.sql","mode-admission-schema.sql"])
+for(const file of ["mode-transition-schema.sql","mode-admission-schema.sql","mode-held-intake-schema.sql"])
   sqlite.exec(readFileSync(new URL(file,import.meta.url),"utf8"));
 const db={prepare(sql){return {bind(...args){return {async first(){return sqlite.prepare(sql).get(...args)??null;},async all(){return {results:sqlite.prepare(sql).all(...args)};}};},async first(){return sqlite.prepare(sql).get()??null;}};}};
 await assert.rejects(readTransition(db));
@@ -34,6 +35,10 @@ sqlite.exec("CREATE TABLE items(id INTEGER PRIMARY KEY,kind TEXT,status TEXT,cla
 sqlite.exec("INSERT INTO items(id,kind,status,body) VALUES(1,'alert','new','original'),(2,'context','new','context'),(3,'alert','done','processed')");
 const active=await admitProcessing(db,"legacy",{id:"retirement-blocker"});
 const secondHold=await beginTransition(db,{from:"legacy",to:"initial",expectedGeneration:2});
+const incoming={eventId:"new-alert",payload:'{"callId":"example"}',receivedAt:100};
+assert.equal((await holdIntake(db,incoming)).status,"held");
+assert.equal((await holdIntake(db,{...incoming,receivedAt:200})).status,"duplicate");
+assert.equal((await holdIntake(db,{...incoming,payload:"different"})).status,"conflict");
 const args={generation:secondHold.generation,externalDrained:true,now:123};
 await assert.rejects(retireLegacyAlerts(db,{...args,externalDrained:false}));
 assert.deepEqual(await retireLegacyAlerts(db,args),[]);
@@ -66,5 +71,11 @@ assert.equal(switched.target_mode,null);
 assert.equal(await admitProcessing(db,"legacy",{id:"old-mode"}),null);
 assert.equal((await admitProcessing(db,"initial",{id:"new-mode"})).mode,"initial");
 assert.equal(await activateDrainedTransition(db,activation),null);
+assert.equal((await holdIntake(db,{...incoming,eventId:"outside-hold"})).status,"not-held");
+const preserved=sqlite.prepare("SELECT * FROM bc_mode_held_intake WHERE event_id='new-alert'").get();
+assert.equal(preserved.payload,incoming.payload);
+assert.equal(preserved.received_at,100);
+assert.equal(preserved.state,"held");
+assert.equal(preserved.generation,secondHold.generation);
 sqlite.close();
 console.log("Mode state and admission SQLite tests passed");
