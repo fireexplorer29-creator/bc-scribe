@@ -233,7 +233,13 @@ replaceChecked(
 );
 
 // Route only authenticated, filtered webhook events through coordination.
-code = 'import { routeAuthenticatedIntake } from "../mode-webhook-admission.mjs";\n' + code;
+// Inline the small coordination modules so generated Worker test copies remain standalone.
+for (const file of ["mode-transition-store.mjs","mode-admission.mjs","mode-held-intake.mjs","mode-webhook-admission.mjs"]) {
+  const moduleSource = readFileSync(new URL("./"+file,import.meta.url),"utf8")
+    .replace(/^import .*;\s*$/gm,"")
+    .replace(/^export /gm,"");
+  code += "\n"+moduleSource+"\n";
+}
 replaceChecked(
   '  const callId = meta.callId;\n  if (await alreadySeen(env, callId)) {',
   `  if (env.BC_MODE_COORDINATION_ENABLED === "on") {
