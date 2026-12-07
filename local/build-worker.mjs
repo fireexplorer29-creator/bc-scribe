@@ -238,6 +238,13 @@ replaceChecked('  // Oldest first, so items are saved in time order.\n  results.
 replaceChecked('  if (await alreadySeen(env, callId)) {\n    console.log("webhook:', '  if ((await bcInitialHistory(env,[callId])).has(String(callId))) return json({ok:true,skipped:"call already admitted to Initial Dispatch"});\n  if (await alreadySeen(env, callId)) {\n    console.log("webhook:',1);
 replaceChecked('  // Claim it so two publishes can\'t race (cron + button).', '  if (by !== "owner" && env.BC_PROCESSING_MODE === "initial") throw new Error("legacy automatic publication disabled in Initial Dispatch Mode");\n  // Claim it so two publishes can\'t race (cron + button).',1);
 
+// Keep webhook wake work within the request lifetime when coordination is enabled.
+replaceChecked(
+  '    if (ctx && ctx.waitUntil) ctx.waitUntil(wake);\n    else await wake;',
+  '    if (ctx && ctx.waitUntil && env.BC_MODE_COORDINATION_ENABLED !== "on") ctx.waitUntil(wake);\n    else await wake;',
+  1
+);
+
 // Initial Dispatch mode boundary: opt-in, fail closed until its internal
 // event-driven binding is installed. Legacy remains the default.
 replaceChecked(
