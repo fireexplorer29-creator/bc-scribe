@@ -416,6 +416,16 @@ for (const [from,to] of [
 code = code.replace(htmlLine[0], () => "const REVIEW_HTML = " + JSON.stringify(html) + ";");
 writeFileSync(new URL("review.html", directory), html, "utf8");
 writeFileSync(new URL("initial-references.mjs", directory), "export const initialReferences = " + JSON.stringify(initialReferences) + ";\n", "utf8");
+// Internal replay entry point; not exposed as an HTTP route.
+// Only explicitly confirmed initial intake is treated as successful delivery.
+code += `\nexport async function bcReplayInitialAlert(event,env){
+  if(env.BC_MODE_COORDINATION_ENABLED!=="on"||env.BC_PROCESSING_MODE!=="initial"||env.BC_INITIAL_RUNTIME_ENABLED!=="on")return false;
+  const alert=JSON.parse(event.payload);
+  const response=await bcProcessFilteredAlert(alert,env,null,event.received_at);
+  if(!response.ok)return false;
+  const result=await response.json();
+  return result.ok===true&&(result.accepted==="initial dispatch"||result.skipped==="legacy call already saved");
+}\n`;
 writeFileSync(output, code, "utf8");
 
 console.log("BC Scribe Worker generated successfully.");
