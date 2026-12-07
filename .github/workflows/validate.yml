@@ -52,6 +52,8 @@ jobs:
 
       - name: Mode transition SQLite regression tests
         run: node --no-warnings local/test-mode-store.mjs
+      - name: Test coordinated Python runner
+        run: python local/test_mode_runner_client.py
 
       - name: Initial Dispatch mode boundary tests
         run: node --no-warnings local/test-initial-mode.mjs
