@@ -47,6 +47,9 @@ jobs:
       - name: Initial Dispatch infrastructure configuration tests
         run: python3 local/test-initial-infrastructure.py -v
 
+      - name: Coordinated mode transition policy tests
+        run: node local/test-mode-transition.mjs
+
       - name: Initial Dispatch mode boundary tests
         run: node --no-warnings local/test-initial-mode.mjs
 
