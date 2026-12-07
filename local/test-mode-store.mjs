@@ -1,3 +1,4 @@
+import {reserveHeldReplay,settleHeldReplay,replayDisposition} from "./mode-replay.mjs";
 import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import {readFileSync} from "node:fs";
@@ -88,6 +89,19 @@ const routed=await routeAuthenticatedIntake(env,event,async effective=>{
 assert.deepEqual(routed,{status:"processed",value:"ok"});
 assert.equal(await outstandingAdmissions(db),1);
 assert.equal((await routeAuthenticatedIntake({...env,BC_INITIAL_RUNTIME_ENABLED:"off"},event,async()=>{throw Error("must not run");})).status,"unavailable");
+assert.equal(await reserveHeldReplay(db,{generation:0,mode:"initial"}),null);
+const replayState=await readTransition(db);
+const reserved=await reserveHeldReplay(db,{generation:replayState.generation,mode:"initial"});
+assert.equal(reserved.event_id,"new-alert");
+assert.equal(reserved.received_at,100);
+assert.equal(await reserveHeldReplay(db,{generation:replayState.generation,mode:"initial"}),null);
+assert.equal((await settleHeldReplay(db,reserved.event_id,false)).state,"uncertain");
+assert.equal(await settleHeldReplay(db,reserved.event_id,true),null);
+assert.equal(await reserveHeldReplay(db,{generation:replayState.generation,mode:"initial"}),null);
+assert.equal(replayDisposition("initial",100,120099),"deliver");
+assert.equal(replayDisposition("initial",100,120100),"expired-review");
+assert.equal(replayDisposition("legacy",100,120100),"deliver");
+assert.throws(()=>replayDisposition("initial",200,100));
 const current=await readTransition(db);
 await beginTransition(db,{from:"initial",to:"legacy",expectedGeneration:current.generation});
 assert.equal((await routeAuthenticatedIntake(env,event,async()=>{throw Error("must not run");})).status,"held");
