@@ -1,3 +1,4 @@
+import {preserveExpiredReview} from "./mode-expired-review.mjs";
 import {replayOne} from "./mode-replay-runtime.mjs";
 import {reserveHeldReplay,settleHeldReplay,replayDisposition} from "./mode-replay.mjs";
 import assert from "node:assert/strict";
@@ -11,7 +12,7 @@ import {routeAuthenticatedIntake} from "./mode-webhook-admission.mjs";
 const sqlite=new DatabaseSync(":memory:");
 for(const file of ["mode-transition-schema.sql","mode-admission-schema.sql","mode-held-intake-schema.sql"])
   sqlite.exec(readFileSync(new URL(file,import.meta.url),"utf8"));
-const db={prepare(sql){return {bind(...args){return {async first(){return sqlite.prepare(sql).get(...args)??null;},async all(){return {results:sqlite.prepare(sql).all(...args)};}};},async first(){return sqlite.prepare(sql).get()??null;}};}};
+const db={prepare(sql){return {bind(...args){return {async first(){return sqlite.prepare(sql).get(...args)??null;},async all(){return {results:sqlite.prepare(sql).all(...args)};},async run(){return sqlite.prepare(sql).run(...args);}};},async first(){return sqlite.prepare(sql).get()??null;},async run(){return sqlite.prepare(sql).run();}};}};
 await assert.rejects(readTransition(db));
 assert.equal(await admitProcessing(db,"legacy",{id:"absent"}),null);
 sqlite.exec("INSERT INTO bc_mode_transition(id,active_mode,phase,generation,updated_at) VALUES(1,'legacy','active',0,0)");
@@ -116,6 +117,10 @@ const callbacks={now:()=>120500,deliver:async()=>{throw Error("expired must not 
   assert.equal(event.event_id,"routing-test");
   assert.equal(effective.BC_PROCESSING_MODE,"initial");
   reviewed++;
+  assert.equal(await preserveExpiredReview(db,event,120500),true);
+  assert.equal(await preserveExpiredReview(db,event,120501),true);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM bc_mode_expired_reviews").get().n,1);
+  assert.equal(sqlite.prepare("SELECT payload FROM bc_mode_held_intake WHERE event_id=?").get(event.event_id).payload,"test");
   return true;
 }};
 assert.equal((await replayOne(env,callbacks)).status,"released");
