@@ -9,6 +9,7 @@ The Worker publishes what you approve on the review page, and the scheduled auto
 | API limit | Facebook's limits, far above what a scanner page uses | **100 calls per 2 minutes for your whole Publer account**, shared with anything else that uses it |
 | Speed | Posted in a second or two | **Asynchronous:** upload the image, wait for the job, publish, wait again, then look up the new post (usually 5–20 s) |
 | Updates to live posts | Yes. Edits you made on Facebook are detected first and kept. | Yes, but **edits made directly on Facebook can't be detected**: the next update from the bot replaces them. Edit on the review page instead. |
+| Redrawn map on a live post | **Swapped on Facebook automatically** (and checked) for posts published with an attached photo (`FB_PHOTO_MODE=attach`, the default). Older posts: download the new image from the review page and replace it by hand. | Not swapped: download it from the review page and replace it by hand |
 | Post link on the review page | Always | When Publer returns one |
 | Other networks | Facebook only | Any network you add to `PUBLER_ACCOUNTS` that accepts long posts with an image |
 | Prayer tracker (🙏, optional, `PRAYERS=on`) | Yes | Only if you also set `FB_PAGE_ID` and `FB_PAGE_TOKEN` |

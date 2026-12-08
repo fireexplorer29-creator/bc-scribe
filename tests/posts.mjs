@@ -7,16 +7,19 @@ function stmt(sql, args = []) { return { bind: (...a) => stmt(sql, a), _sql: sql
 const DB = { prepare: (sql) => stmt(sql), async batch(list) { for (const s of list) sq.prepare(s._sql).run(...s._args); return []; } };
 const kv = new Map();
 const SEEN = { async get(k) { return kv.get(k) ?? null; }, async put(k, v) { kv.set(k, String(v)); }, async delete(k) { kv.delete(k); }, async list() { return { keys: [] }; } };
-let fbText = {}; let fbLog = [];
+let fbText = {}; let fbLog = []; const fbMedia = {}; let fbMediaN = 0, fbNoSwap = false;
 globalThis.fetch = async (u, init = {}) => {
   u = String(u);
   if (u.startsWith("https://graph.facebook.com/")) {
     const path = u.split("/").slice(4).join("/").split("?")[0];
     const params = new URLSearchParams(init.body || u.split("?")[1] || "");
     fbLog.push(`${init.method || "GET"} ${path}`);
+    if (path.endsWith("/photos") && params.get("published") === "false") return new Response(JSON.stringify({ id: "M_" + (++fbMediaN) }));
     if (path.endsWith("/photos")) { fbText["P_1"] = params.get("message"); return new Response(JSON.stringify({ id: "photo1", post_id: "P_1" })); }
+    if (path.endsWith("/feed") && params.get("attached_media")) { const id = "A_" + (++fbMediaN); fbText[id] = params.get("message"); fbMedia[id] = JSON.parse(params.get("attached_media"))[0].media_fbid; return new Response(JSON.stringify({ id })); }
     if (path.endsWith("/feed")) { fbText["P_2"] = params.get("message"); return new Response(JSON.stringify({ id: "P_2" })); }
-    if ((init.method || "GET") === "GET") { const f = params.get("fields"); return new Response(JSON.stringify(f === "message" ? { message: fbText[path] } : { permalink_url: "https://fb/" + path })); }
+    if ((init.method || "GET") === "GET") { const f = params.get("fields") || ""; return new Response(JSON.stringify(f === "message" ? { message: fbText[path] } : f.startsWith("attachments") ? { attachments: { data: fbMedia[path] ? [{ target: { id: fbMedia[path] } }] : [] } } : { permalink_url: "https://fb/" + path })); }
+    if (params.get("attached_media")) { if (!fbNoSwap) fbMedia[path] = JSON.parse(params.get("attached_media"))[0].media_fbid; return new Response(JSON.stringify({ success: true })); }
     fbText[path] = params.get("message"); return new Response(JSON.stringify({ success: true }));
   }
   if (u.includes("map.png")) return new Response("PNG", { headers: { "Content-Type": "image/png" } });
@@ -238,10 +241,32 @@ console.log("off:", (await mcp.call(null, "post_list", {}, { ...env })) && "");
   r = await mcp("post_update", { id: b, version: c.version, text: c.text.replace("Ashland, Boyd", "Catlettsburg, Boyd"), image: { l3: "Catlettsburg, Boyd Co, KY", lat: "38.40480", lon: "-82.60100" } });
   if (typeof r === "string") throw new Error("live image update refused: " + r);
   c = await cur(b);
-  if (c.image.l3 !== "Catlettsburg, Boyd Co, KY" || c.image.lat !== "38.40480" || !/Catlettsburg/.test(c.text) || !/review page only/.test(r.image)) throw new Error("live image not saved " + JSON.stringify([c.image, r]));
+  if (c.image.l3 !== "Catlettsburg, Boyd Co, KY" || c.image.lat !== "38.40480" || !/Catlettsburg/.test(c.text) || !/not swapped/.test(r.image)) throw new Error("live image not saved " + JSON.stringify([c.image, r]));
   sent.length = 0;
   r = await mcp("post_update", { id: b, version: c.version, text: c.text, image: { l2: "Second Street" } });
   if (typeof r === "string" || (await cur(b)).image.l2 !== "Second Street" || sent.length) throw new Error("image-only live update " + JSON.stringify([r, sent]));
+  // Published with a map (attached photo): a redrawn image is swapped on Facebook and checked.
+  env.IMAGE_BASE = "https://img.example/map.png";
+  const cr = await mcp("post_create", { text: `🚗 Vehicle Crash · 300 block of Third Street · Ashland, Boyd County, KY · Dec 5, 2026, 2:00 PM\n\nAshland FD is responding to a crash.` + foot, image: { e: "🚗", l1: "VEHICLE CRASH", l2: "Third Street", l3: "Ashland, Boyd Co, KY", mode: "pin", lat: "38.47840", lon: "-82.63794" } });
+  const pv = (await rv("post?id=" + cr.id))[1];
+  if ((await rv("publish", { id: cr.id, version: pv.version, text: pv.text }))[0] !== 200) throw new Error("publish with map failed");
+  const fbId = sq.prepare("SELECT fb_id FROM posts WHERE id = ?").get(cr.id).fb_id;
+  if (!/^A_/.test(fbId) || !fbMedia[fbId]) throw new Error("not posted as an attached photo: " + fbId);
+  const first = fbMedia[fbId];
+  c = await cur(cr.id);
+  r = await mcp("post_update", { id: cr.id, version: c.version, text: c.text.replace("Ashland, Boyd", "Catlettsburg, Boyd"), image: { l3: "Catlettsburg, Boyd Co, KY" } });
+  if (typeof r === "string" || !/image swapped on Facebook/.test(r.image) || fbMedia[fbId] === first) throw new Error("swap " + JSON.stringify([r, fbMedia[fbId], first]));
+  // Facebook accepts the call but keeps the old photo: reported, not claimed as swapped.
+  fbNoSwap = true;
+  c = await cur(cr.id);
+  r = await mcp("post_update", { id: cr.id, version: c.version, text: c.text, image: { l2: "Third St" } });
+  if (typeof r === "string" || !/did not show the new photo/.test(r.image)) throw new Error("unverified swap " + JSON.stringify(r));
+  fbNoSwap = false;
+  // Review page: the save answer says whether it was swapped.
+  c = await cur(cr.id);
+  const sv = await rv("save", { id: cr.id, version: c.version, text: c.text, image: { ...c.image, l2: "Third Street" }, image_set: true });
+  if (sv[0] !== 200 || !/image swapped on Facebook/.test(sv[1].image)) throw new Error("review swap " + JSON.stringify(sv));
+  delete env.IMAGE_BASE;
   delete env.PUSHOVER_TOKEN; delete env.PUSHOVER_USER; delete env.DISCORD_WEBHOOK_DRAFTS; delete env.DISCORD_WEBHOOK_UPDATES;
   globalThis.fetch = realFetch;
   console.log("update notices ok");

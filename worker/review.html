@@ -123,7 +123,6 @@ function setHeader(title, showBack, showTabs) {
 async function route() {
   const m = location.hash.match(/^#post-(\d+)(\/fix)?$/);
   try {
-    if (location.hash === "#fb-swap-test") return showSwapTest();
     if (m) return m[2] ? await showFix(Number(m[1])) : await showPost(Number(m[1]));
     if (state.tab === "logs") return await showLogs();
     if (state.tab === "prayers") return await showPrayers();
@@ -133,16 +132,6 @@ async function route() {
     if (state.tab === "settings") return await showSettings();
     await showList();
   } catch (e) { $("#main").innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
-}
-// TEMPORARY: owner-run Facebook image-swap test (#fb-swap-test). Remove with fbSwapTest in the Worker.
-function showSwapTest() {
-  $("#main").innerHTML = `<div class="box"><b>Facebook image-swap test</b><p class="small">Makes two unpublished test posts on your Page (nobody else can see them), tries to swap and add a photo, then deletes everything it made. Your live posts are not touched.</p><button class="btn" id="runswap">Run test</button><pre id="swapout" class="small" style="white-space:pre-wrap"></pre></div>`;
-  $("#runswap").onclick = async () => {
-    $("#runswap").disabled = true; $("#swapout").textContent = "Running… (about 30 seconds)";
-    try { const r = await api("fb-swap-test", {}); $("#swapout").textContent = JSON.stringify(r, null, 2); }
-    catch (e) { $("#swapout").textContent = "Error: " + e.message; }
-    $("#runswap").disabled = false;
-  };
 }
 window.addEventListener("hashchange", () => { state.busy = false; route(); });
 // AUTO-REFRESH: every 20 s while the page is visible, and right away when you come back to it.
@@ -595,7 +584,7 @@ async function showFix(id) {
   const img = Object.assign({ e: "", l1: "", l2: "", l3: "", mode: "town", q: "", lat: "", lon: "", z: "" }, p.image || {});
   $("#main").innerHTML = `
     <img class="mapimg" id="prev" alt="Map preview" src="${p.image ? imgSrc(p.image) : ""}">
-    ${p.state === "published" ? `<div class="box small">This post is live. Text changes go to Facebook when you save. Facebook can't swap the photo automatically: redraw it here, tap <b>Download image</b>, then on Facebook edit the post, remove the old photo and add the new one.</div>
+    ${p.state === "published" ? `<div class="box small">This post is live. Text changes go to Facebook when you save. A redrawn image is swapped on Facebook automatically for posts published since automatic swaps began; you'll see whether it was when you save. If it wasn't (older posts), tap <b>Download image</b>, then on Facebook edit the post, remove the old photo and add the new one.</div>
     <a class="btn" id="dl" download="map.png" style="display:flex;align-items:center;justify-content:center;text-decoration:none" href="${p.image ? imgSrc(p.image) : "#"}">Download image</a>` : ""}
     <h2>Post header</h2>
     <div class="small">The first line of the post text, not the image. Fix it here when the location is wrong; Look up coordinates uses it when the search box is empty.</div>
@@ -691,8 +680,8 @@ async function showFix(id) {
     try {
       const heard = $("#c_heard").value.trim(), means = $("#c_means").value.trim();
       if (heard && means) await api("corrections", { heard, means, scope: $("#c_scope").value.trim() });
-      await api("save", { id: p.id, version: p.version, text: newLines.join("\n"), image: curImage(), image_set: true });
-      toast("Saved"); location.hash = "#post-" + p.id;
+      const sr = await api("save", { id: p.id, version: p.version, text: newLines.join("\n"), image: curImage(), image_set: true });
+      toast(sr.image ? "Saved: " + sr.image : "Saved", sr.image ? 9000 : 3500); location.hash = "#post-" + p.id;
     } catch (e) { toast(e.message, 6000); }
   };
 }

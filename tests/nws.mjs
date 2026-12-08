@@ -101,7 +101,7 @@ assert.equal(post(p1.id).version, p1.version);
 active = [feature("svr2", { event: "Severe Thunderstorm Warning", messageType: "Update", ends: iso(now + 2 * H), references: [{ identifier: "svr1" }], geocode: { UGC: ["OHC001"], SAME: ["039001"] }, description: SVR_DESC })];
 await cron();
 assert.equal(posts().length, 1);
-assert.match(post(p1.id).text, /UPDATE \d{1,2}:\d\d [AP]M: The Severe Thunderstorm Warning has been extended until \d{1,2}:\d\d [AP]M\.\n\nSource: National Weather Service/);
+assert.match(post(p1.id).text, /UPDATE \d{1,2}:\d\d [AP]M: The Severe Thunderstorm Warning has been extended until \d{1,2}:\d\d [AP]M(?: [A-Z][a-z]+day)?\.\n\nSource: National Weather Service/);
 assert.equal(fbPosts.get(post(p1.id).fb_id), post(p1.id).text, "the live post was edited on Facebook");
 // Cancelled: a last line, and the chain is closed.
 active = [feature("svr3", { event: "Severe Thunderstorm Warning", messageType: "Cancel", ends: iso(now + 2 * H), references: [{ identifier: "svr2" }], geocode: { UGC: ["OHC001"], SAME: ["039001"] }, description: "The storm has weakened." })];
