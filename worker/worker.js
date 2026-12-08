@@ -219,12 +219,21 @@
  */
 
 
+// TIMEZONE: the zone of every time the Worker writes (posts, notices, run logs, weather). Set from env at the start of
+// each request and cron run; an unknown zone falls back to Eastern.
+const DEFAULT_ZONE = "America/New_York";
+let ZONE = DEFAULT_ZONE;
+function setZone(env) {
+  const z = String((env && env.TIMEZONE) || "").trim();
+  try { if (z) new Intl.DateTimeFormat("en-US", { timeZone: z }); ZONE = z || DEFAULT_ZONE; } catch { ZONE = DEFAULT_ZONE; }
+}
+
 export default {
   // Cron Trigger "* * * * *": poller, wakes, weather, run-log notices, D1 cleanup, due auto-posts.
   async scheduled(event, cfEnv, ctx) {
     ctx.waitUntil((async () => {
       const env = await withSettings(cfEnv); // values saved on the review page's Settings tab
-      loadJunkPhrases(env);
+      loadJunkPhrases(env); setZone(env);
       await Promise.all([
         pollTranscripts(env, ctx)
           .catch((e) => console.error("poll error", e && e.stack ? e.stack : e))
@@ -246,7 +255,7 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (!(request.method === "GET" && url.pathname === "/")) env = await withSettings(env); // review page Settings tab
-    loadJunkPhrases(env);
+    loadJunkPhrases(env); setZone(env);
 
     try {
       if (url.pathname === "/mcp" || url.pathname.startsWith("/mcp/")) {
@@ -585,16 +594,18 @@ function urgentContextRe(env) {
 // may wake Claude, so concurrent invocations in different locations can't both fire. Without it,
 // falls back to the KV timestamp (fast, but racy).
 let wakeTableReady = false;
+// The atomic wake lock lives in D1, whichever name it is bound under (DB, as the setup docs say, or WAKELOCK).
 async function wakeDb(env) {
-  if (!env.WAKELOCK) return null;
+  const db = dbOf(env);
+  if (!db) return null;
   if (!wakeTableReady) {
-    await env.WAKELOCK.batch([
-      env.WAKELOCK.prepare("CREATE TABLE IF NOT EXISTS wake (id INTEGER PRIMARY KEY, last INTEGER NOT NULL)"),
-      env.WAKELOCK.prepare("INSERT OR IGNORE INTO wake (id, last) VALUES (1, 0)"),
+    await db.batch([
+      db.prepare("CREATE TABLE IF NOT EXISTS wake (id INTEGER PRIMARY KEY, last INTEGER NOT NULL)"),
+      db.prepare("INSERT OR IGNORE INTO wake (id, last) VALUES (1, 0)"),
     ]);
     wakeTableReady = true;
   }
-  return env.WAKELOCK;
+  return db;
 }
 async function tryAcquireWake(env, gapMs) {
   const now = Date.now();
@@ -744,7 +755,9 @@ async function notifyRunlogs(env) {
     if (await env.SEEN.get(key)) continue;
     const body = String(r.text).split("\n").slice(1).join("\n").trim();
     const esc = body.match(/ESCALATE:\s*([^\n]{0,160})/);
-    if (esc && r.created_at > Date.now() - 30 * 60000) {
+    // Once per run log (its own key), so a Discord retry below doesn't re-wake the main task every minute.
+    if (esc && r.created_at > Date.now() - 30 * 60000 && !(await env.SEEN.get(`escalated:d1-${r.id}`))) {
+      await env.SEEN.put(`escalated:d1-${r.id}`, "1", { expirationTtl: 86400 });
       await env.SEEN.put("wake:pending", JSON.stringify({ reason: `escalated by light run: ${esc[1]}`, gapMin: 0, light: false, urgent: true }));
       console.log("wake: light run escalated -", esc[1]);
     }
@@ -774,7 +787,12 @@ async function notifyRunlogs(env) {
     if (logHook) {
       const firstLine = String(r.text).split("\n")[0].replace(/^📋\s*RUNLOG\s*/u, "").trim();
       const ok = await sendDiscord(env, `Run log${firstLine ? ` · ${firstLine}` : ""}`, body || "(empty)", 0x7f8c8d, logHook);
-      if (!ok) continue; // retry next minute
+      if (!ok) {
+        // Retry next minute, at most 5 times (a broken webhook must not resend every run log forever).
+        const tk = `runlog:tries-${r.id}`, tries = Number((await env.SEEN.get(tk)) || 0) + 1;
+        if (tries < 5) { await env.SEEN.put(tk, String(tries), { expirationTtl: 86400 }); continue; }
+        console.warn("run log notice dropped after 5 tries", r.id);
+      }
     }
     await env.SEEN.put(key, "1", { expirationTtl: 7 * 86400 });
   }
@@ -784,8 +802,9 @@ const URGENT_TYPE = /(^|\s)(Structure Fire|Entrapment|Ejection|Water Rescue|Vehi
 const URGENT_UPDATE = /\b(working (structure )?fire|fire showing|flames showing|fully involved|entrap|ejected|ejection|air medical|aeromedical|helicopter|air evac|healthnet|medflight|med flight|life flight|in pursuit|pursuing|pursuit|fighting with|fight with (an )?officer|at gunpoint|shots fired|has been shot|officer down)/i;
 function isUrgent(env, header, updates, text) {
   const typeLine = String(header).split("·")[0];
-  const typeRe = env.NOTIFY_URGENT_TYPES ? new RegExp(env.NOTIFY_URGENT_TYPES, "i") : URGENT_TYPE;
-  const updRe = env.NOTIFY_URGENT_UPDATES ? new RegExp(env.NOTIFY_URGENT_UPDATES, "i") : URGENT_UPDATE;
+  const re = (src, def) => { if (!src) return def; try { return new RegExp(src, "i"); } catch { return def; } }; // a bad pattern falls back
+  const typeRe = re(env.NOTIFY_URGENT_TYPES, URGENT_TYPE);
+  const updRe = re(env.NOTIFY_URGENT_UPDATES, URGENT_UPDATE);
   if (!/Possible/i.test(typeLine) && typeRe.test(typeLine)) return true;
   return updates.some((u) => updRe.test(u));
 }
@@ -853,7 +872,7 @@ async function weatherCheck(env) {
   await env.SEEN.put("wx:latest", lines.length ? lines.join("\n") : "none");
   if (sig === prevSig) return;
 
-  const now = new Date().toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
+  const now = new Date().toLocaleTimeString("en-US", { timeZone: ZONE, hour: "numeric", minute: "2-digit" });
   const body = lines.length
     ? `Active NWS watches and warnings in covered counties (level 1 = watch, level 2 = warning):\n${lines.join("\n")}\nAll other covered counties: none.`
     : "No NWS watches or warnings are active in any covered county (weather level 0 everywhere).";
@@ -940,8 +959,8 @@ function wxCountyText(labels) {
 function wxEnds(p) { return Date.parse(p.ends || p.expires || "") || 0; }
 // "9:15 PM", or "7:00 AM Monday" when it ends on a later day.
 function wxUntil(ms) {
-  const day = (t) => new Date(t).toLocaleDateString("en-US", { timeZone: "America/New_York" });
-  return localTime(ms) + (day(ms) !== day(Date.now()) ? " " + new Date(ms).toLocaleDateString("en-US", { timeZone: "America/New_York", weekday: "long" }) : "");
+  const day = (t) => new Date(t).toLocaleDateString("en-US", { timeZone: ZONE });
+  return localTime(ms) + (day(ms) !== day(Date.now()) ? " " + new Date(ms).toLocaleDateString("en-US", { timeZone: ZONE, weekday: "long" }) : "");
 }
 // One watch, one post: the local offices each issue their part of an SPC watch as a separate alert; the watch's
 // type and number (VTEC "SV.A.0615", or "WATCH 615" in the text) tie them together.
@@ -1164,7 +1183,7 @@ function formatLocalTime(iso) {
   if (!iso) return "";
   const d = new Date(iso);
   if (isNaN(d)) return "";
-  return d.toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
+  return d.toLocaleTimeString("en-US", { timeZone: ZONE, hour: "numeric", minute: "2-digit" });
 }
 
 async function sendPushover(env, title, message, priority, link) {
@@ -1420,7 +1439,7 @@ async function collectContext(env, results, keywords) {
 function formatWhen(ts, env) {
   try {
     return new Intl.DateTimeFormat("en-US", {
-      timeZone: env.TIMEZONE || "America/New_York",
+      timeZone: ZONE,
       hour: "numeric", minute: "2-digit", month: "short", day: "numeric",
     }).format(new Date(Number(ts)));
   } catch {
@@ -1510,7 +1529,7 @@ async function statusReport(env) {
       out.facebook_main_counties = fbPages(env)[0].counties.length ? fbPages(env)[0].counties.join("; ") : "every post no other Page takes";
     }
   } else out.facebook = usePubler(env) ? "not used (PUBLISHER=publer)" : "not connected (set FB_PAGE_ID and FB_PAGE_TOKEN)";
-  if (insightsOn(env)) { const st = safeParse((await env.SEEN.get("ins:status")) || "null"); out.post_stats = st ? { last: localTime(st.at), read: st.read, errors: st.errors, error: st.error, skipped_metrics: st.skipped_metrics } : "on, no check yet"; }
+  if (insightsOn(env) && env.SEEN) { const st = safeParse((await env.SEEN.get("ins:status")) || "null"); out.post_stats = st ? { last: localTime(st.at), read: st.read, errors: st.errors, error: st.error, skipped_metrics: st.skipped_metrics } : "on, no check yet"; }
   if (usePubler(env)) {
     if (!publerReady(env)) out.publer = "not connected (set PUBLER_KEY, PUBLER_WORKSPACE and PUBLER_ACCOUNTS)";
     else {
@@ -1573,7 +1592,7 @@ async function statusReport(env) {
       contextCursor: await t("ctx:cursor"),
       lastClaudeWake: await t("wake:last"),
       weather: (await env.SEEN.get("wx:latest")) || "not checked yet",
-      wakeLock: env.WAKELOCK ? "D1 (atomic)" : "KV only (can double-wake; add the WAKELOCK D1 binding)",
+      wakeLock: dbOf(env) ? "D1 (atomic)" : "KV only (can double-wake; bind a D1 database as DB)",
       store: { d1: dbOf(env) ? await d1Counts(env) : "MISSING: bind a D1 database as DB or WAKELOCK", connector: env.MCP_SECRET ? "on (/mcp, header Authorization: Bearer <MCP_SECRET>)" : "off (set MCP_SECRET)" },
     };
   }
@@ -2053,7 +2072,7 @@ function buildText(alert, env) {
   if (alert.timestamp) {
     try {
       when = new Intl.DateTimeFormat("en-US", {
-        timeZone: env.TIMEZONE || "America/New_York",
+        timeZone: ZONE,
         hour: "numeric",
         minute: "2-digit",
         month: "short",
@@ -2111,6 +2130,7 @@ async function fireClaude(env, meta, alert, light = false) {
     body: JSON.stringify({
       text: `New scanner traffic to process (${meta.talkgroupLabel || "unknown talkgroup"}, ${new Date(Number(alert.timestamp) || Date.now()).toISOString()}). Wake-up notice only.`,
     }),
+    signal: AbortSignal.timeout(20000), // a hung trigger must not stall wakes (the caller retries)
   });
   console.log(useLight ? "claude fire (light)" : "claude fire", res.status, await res.text());
   return res.ok;
@@ -2207,6 +2227,9 @@ function text(s, status = 200) {
 // automatically on first use.
 // ---------------------------------------------------------------------------
 let d1SchemaReady = null;
+// A number setting; anything blank, 0-as-unset or not a number (e.g. "60m" typed in Cloudflare) is the default,
+// so a malformed safety limit never fails open.
+function envNum(env, key, def) { const n = Number(env[key]); return env[key] !== undefined && env[key] !== "" && Number.isFinite(n) && n > 0 ? n : def; }
 function dbOf(env) { return env.DB || env.WAKELOCK || null; }
 async function store(env) {
   const db = dbOf(env);
@@ -2500,6 +2523,7 @@ async function talkgroupCheck(env, force) {
   catch (e) {
     const st = { at: now, error: String((e && e.message) || e).slice(0, 200) };
     await env.SEEN.put("tg:status", JSON.stringify(st));
+    await env.SEEN.put("tg:at", String(now - hours * 3600000 + 3600000)); // try again in an hour, not a day
     return st;
   }
   const cur = {};
@@ -2508,6 +2532,14 @@ async function talkgroupCheck(env, force) {
     cur[`${t.systemRef}/${t.talkgroupRef}`] = [String(t.systemLabel || ""), String(t.label || ""), String(t.name || "")];
   }
   const prev = safeParse((await env.SEEN.get("tg:snap")) || "null");
+  // An empty list is almost always ThinLine or the key failing, not every talkgroup being removed:
+  // keep the saved list (so the next check doesn't report them all as new) and retry in an hour.
+  if (!Object.keys(cur).length && prev && Object.keys(prev).length) {
+    const st = { at: now, error: "ThinLine returned no talkgroups; kept the saved list" };
+    await env.SEEN.put("tg:status", JSON.stringify(st));
+    await env.SEEN.put("tg:at", String(now - hours * 3600000 + 3600000));
+    return st;
+  }
   const nm = (x) => x[1] + (x[2] && x[2] !== x[1] ? ` (${x[2]})` : "");
   const lines = [];
   if (prev) {
@@ -2553,7 +2585,7 @@ async function setupPage(request, url, env, headers) {
   const row = (state, name, detail, fix) => ({ state, name, detail, fix }); // state: ok | warn | bad | info
 
   sec("Storage", [
-    dbOf(env) ? row("ok", "D1 database", env.WAKELOCK ? "bound (WAKELOCK: atomic wakes)" : "bound as DB") : row("bad", "D1 database", "missing", "Settings → Bindings → D1 database, variable name DB."),
+    dbOf(env) ? row("ok", "D1 database", env.WAKELOCK && !env.DB ? "bound as WAKELOCK (atomic wakes)" : "bound as DB (atomic wakes)") : row("bad", "D1 database", "missing", "Settings → Bindings → D1 database, variable name DB."),
     env.SEEN ? row("ok", "KV namespace SEEN", "bound") : row("bad", "KV namespace SEEN", "missing", "Settings → Bindings → KV namespace, variable name SEEN."),
   ]);
 
@@ -2634,7 +2666,7 @@ async function setupPage(request, url, env, headers) {
   const icon = { ok: "✅", warn: "⚠️", bad: "❌", info: "ℹ️" };
   const body = sections.map((s) => `<h2>${h(s.title)}</h2><table class="chk">${s.rows.map((r) => `<tr class="${r.state}"><td>${icon[r.state]}</td><td>${h(r.name)}</td><td>${h(r.detail)}${r.fix ? `<div class="fix">${h(r.fix)}</div>` : ""}</td></tr>`).join("")}</table>`).join("");
   const sysTable = systems ? `<h2>Systems this key can hear (${systems.length})</h2><table class="sys">${systems.slice().sort((a, b) => String(a.label).localeCompare(String(b.label))).map((x) => `<tr><td>${h(x.systemRef)}</td><td>${h(x.label)}</td><td>${h(x.talkgroupCount)} talkgroup${x.talkgroupCount === 1 ? "" : "s"}</td></tr>`).join("")}</table><p class="note">Only what the key's ThinLine user can hear is listed. To watch a new county, give that user its talkgroups in ThinLine.</p>` : "";
-  const changes = tg && tg.recent_changes.length ? `<h2>Recent talkgroup changes</h2>${tg.recent_changes.map((c) => `<h3>${h(new Date(c.at).toLocaleString("en-US", { timeZone: env.TIMEZONE || "America/New_York" }))}</h3><pre>${h(c.lines.join("\n"))}</pre>`).join("")}` : "";
+  const changes = tg && tg.recent_changes.length ? `<h2>Recent talkgroup changes</h2>${tg.recent_changes.map((c) => `<h3>${h(new Date(c.at).toLocaleString("en-US", { timeZone: ZONE }))}</h3><pre>${h(c.lines.join("\n"))}</pre>`).join("")}` : "";
   const pageName = h(env.PAGE_NAME || "TLR Scribe");
   // STATUS: the full /status report (recent wakes, last hour of transcripts, memory), behind this page's sign-in.
   let statusBlock = "";
@@ -2653,7 +2685,7 @@ button{font:inherit;padding:8px 14px;border-radius:8px;border:1px solid var(--li
 }
 
 function localTime(ms) {
-  return new Date(ms).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
+  return new Date(ms).toLocaleTimeString("en-US", { timeZone: ZONE, hour: "numeric", minute: "2-digit" });
 }
 const ids90 = (ids) => [...new Set((ids || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 90);
 const ph = (n, from = 1) => Array.from({ length: n }, (_, i) => "?" + (i + from)).join(",");
@@ -3612,7 +3644,7 @@ function checkLiveTimeout(env, cur, newText, now = Date.now()) {
 }
 async function checkLiveDrift(env, db, cur, newText) {
   const hourAgo = Date.now() - 3600000;
-  const maxPerHour = Number(env.LIVE_EDIT_MAX_PER_HOUR || 3);
+  const maxPerHour = envNum(env, "LIVE_EDIT_MAX_PER_HOUR", 3);
   const n = await db.prepare("SELECT COUNT(*) AS n FROM post_versions WHERE post_id = ?1 AND by = 'bot' AND at >= ?2 AND at >= ?3")
     .bind(cur.id, hourAgo, Number(cur.published_at || 0)).first();
   if (n && Number(n.n) >= maxPerHour) {
@@ -3858,7 +3890,7 @@ async function prayerBackfill(env) {
 
 async function prayerStats(env) {
   const db = await prayerDb(env);
-  const tz = env.TIMEZONE || "America/New_York", now = Date.now();
+  const tz = ZONE, now = Date.now();
   const local = new Date(new Date(now).toLocaleString("en-US", { timeZone: tz }));
   const dayStart = new Date(local).setHours(0, 0, 0, 0) - (local.getTime() - now);
   const sum = async (from) => db.prepare("SELECT COALESCE(SUM(prayers),0) AS p, COALESCE(SUM(comments),0) AS c, COUNT(*) AS n FROM prayers WHERE created_at >= ?1").bind(from).first();
@@ -4073,8 +4105,8 @@ function statsKey(r, by, env) {
   if (by === "image") return img;
   if (by === "link_comment") return link;
   if (by === "type") return statsType(r.text);
-  if (by === "hour") { const h = Number(new Date(r.published_at).toLocaleString("en-US", { timeZone: env.TIMEZONE || "America/New_York", hour: "numeric", hourCycle: "h23" })); return `${String(h - (h % 3)).padStart(2, "0")}-${String(h - (h % 3) + 3).padStart(2, "0")}h`; }
-  if (by === "day") return new Date(r.published_at).toLocaleDateString("en-US", { timeZone: env.TIMEZONE || "America/New_York", month: "short", day: "numeric" });
+  if (by === "hour") { const h = Number(new Date(r.published_at).toLocaleString("en-US", { timeZone: ZONE, hour: "numeric", hourCycle: "h23" })); return `${String(h - (h % 3)).padStart(2, "0")}-${String(h - (h % 3) + 3).padStart(2, "0")}h`; }
+  if (by === "day") return new Date(r.published_at).toLocaleDateString("en-US", { timeZone: ZONE, month: "short", day: "numeric" });
   return `${img} · ${link}`;
 }
 // Grouped averages (posts at least min_age_hours old, so young posts don't drag a group down) plus the posts.
@@ -4130,7 +4162,7 @@ async function postsCron(env) {
     const due = await db.prepare("SELECT id, version, text, image FROM posts WHERE state = 'scheduled' AND auto_post_at <= ?1 ORDER BY id LIMIT 5").bind(now).all();
     // SAFETY: cap auto-posts per hour and per day (AUTO_POST_MAX_PER_HOUR, default 6; AUTO_POST_MAX_PER_DAY, default 30).
     // Over the cap, a due auto-post becomes a draft for the owner instead.
-    const perHour = Number(env.AUTO_POST_MAX_PER_HOUR || 6), perDay = Number(env.AUTO_POST_MAX_PER_DAY || 30);
+    const perHour = envNum(env, "AUTO_POST_MAX_PER_HOUR", 6), perDay = envNum(env, "AUTO_POST_MAX_PER_DAY", 30);
     const cnt = async (ms) => Number(((await db.prepare("SELECT COUNT(*) AS n FROM posts WHERE published_by = 'worker' AND published_at > ?1").bind(now - ms).first()) || {}).n || 0);
     let hourN = (due.results || []).length ? await cnt(3600000) : 0, dayN = (due.results || []).length ? await cnt(86400000) : 0;
     for (const r of due.results || []) {
@@ -4231,15 +4263,16 @@ async function postTool(name, a, env) {
     // SAFETY (not left to the prompt): auto-posts only when the Worker's AUTO_POST is "on", and never
     // sooner than AUTO_POST_DELAY_MINUTES (default 5), so the owner always has time to hold one.
     if (scheduled && String(env.AUTO_POST || "off").toLowerCase() !== "on") scheduled = false;
-    if (scheduled) mins = Math.max(mins, Number(env.AUTO_POST_DELAY_MINUTES || 5), 1);
+    if (scheduled) mins = Math.max(mins, envNum(env, "AUTO_POST_DELAY_MINUTES", 5), 1);
     let held = scheduled ? autoPostHold(env, text, img) : null;
     // SAFETY: only a fresh incident may auto-post. An incident (or its first post) older than
     // AUTO_POST_MAX_AGE_MINUTES (default 60) stays a draft, so old drafts are never bulk-posted
     // when auto-posting is widened or new traffic touches them hours later.
     if (scheduled && !held && a.incident_id != null) {
-      const maxAge = Number(env.AUTO_POST_MAX_AGE_MINUTES || 60);
+      const maxAge = envNum(env, "AUTO_POST_MAX_AGE_MINUTES", 60);
       const inc = await db.prepare("SELECT MIN(t) AS t FROM (SELECT created_at AS t FROM incidents WHERE id = ?1 UNION ALL SELECT created_at AS t FROM posts WHERE incident_id = ?1)").bind(Number(a.incident_id)).first().catch(() => null);
-      if (inc && inc.t && now - inc.t > maxAge * 60000) held = `incident is older than ${maxAge} minutes`;
+      if (!inc || !inc.t) held = `incident ${a.incident_id} not found (its age can't be checked)`;
+      else if (now - inc.t > maxAge * 60000) held = `incident is older than ${maxAge} minutes`;
     }
     if (held) scheduled = false;
     const r = await db.prepare(`INSERT INTO posts (incident_id, state, text, image, auto_post_at, created_at, updated_at, version, last_by)
@@ -4316,10 +4349,11 @@ async function postTool(name, a, env) {
     return { id: row.id, version: row.version, state: row.state, ...(checks.length ? { checks } : {}), ...(mapNote ? { image: mapNote } : {}) };
   }
   if (name === "post_supersede") {
-    const cur = await db.prepare("SELECT state FROM posts WHERE id = ?1").bind(Number(a.id)).first();
+    const cur = await db.prepare("SELECT state, version FROM posts WHERE id = ?1").bind(Number(a.id)).first();
     if (!cur) throw new Error(`no post ${a.id}`);
     if (cur.state !== "draft") throw new Error(`post ${a.id} is ${cur.state}; only drafts can be superseded`);
-    const row = await changePost(env, Number(a.id), "bot", null, { state: "superseded", note: String(a.reason || "").slice(0, 300) }, `superseded: ${a.reason || ""}`);
+    // Tied to the version read: if the owner publishes it in between, this is refused instead of hiding a live post.
+    const row = await changePost(env, Number(a.id), "bot", cur.version, { state: "superseded", note: String(a.reason || "").slice(0, 300) }, `superseded: ${a.reason || ""}`);
     return { id: row.id, state: row.state };
   }
   if (name === "post_pull_back") {
@@ -5080,7 +5114,10 @@ async function handleReview(request, url, env, ctx) {
   // READ-ONLY TOKEN: with Cloudflare Access set up, the REVIEW_TOKEN fallback can look but not change anything
   // (publish, save, discard, pull back, corrections, radios, settings): those need an Access sign-in.
   { const b = env.__base || env;
-    if (request.method === "POST" && auth.via === "token" && b.ACCESS_TEAM && b.ACCESS_AUD) return json({ error: "Read only: sign in through Cloudflare Access to publish, edit or change anything." }, 403); }
+    const readOnly = auth.via === "token" && b.ACCESS_TEAM && b.ACCESS_AUD;
+    // GET routes that change or fetch something (prayer scan start/stop, refreshes) count as writes too.
+    const acts = url.searchParams.has("scan") || url.searchParams.has("refresh");
+    if (readOnly && (request.method === "POST" || acts)) return json({ error: "Read only: sign in through Cloudflare Access to publish, edit or change anything." }, 403); }
   const db = await postsDb(env);
   const body = request.method === "POST" ? safeParse(await request.text()) || {} : {};
   const ok = (o) => json(o);
@@ -5133,6 +5170,7 @@ async function handleReview(request, url, env, ctx) {
       if (Number(body.version) !== cur.version) return json({ error: "This post changed since you opened it (the bot added something). Go back and open it again." }, 409);
       const textNew = String(body.text || "").trim();
       if (!textNew) return json({ error: "The post text is empty." }, 400);
+      if (!["draft", "scheduled", "failed", "published"].includes(cur.state)) return json({ error: `This post is ${cur.state}; it can't be edited here.` }, 409);
       let row, swapNote = null;
       if (cur.state === "published") {
         // Text goes to Facebook. A redrawn image is swapped on Facebook where the post allows it (made with an
@@ -5200,7 +5238,7 @@ async function handleReview(request, url, env, ctx) {
     }
     if (route === "corrections" && request.method === "GET") {
       const r = await db.prepare("SELECT id, created_at, heard, means, scope, note FROM corrections WHERE active = 1 ORDER BY id DESC").all();
-      return ok({ corrections: (r.results || []).map((c) => ({ ...c, created: new Date(c.created_at).toLocaleDateString("en-US", { timeZone: env.TIMEZONE || "America/New_York", month: "short", day: "numeric" }) })) });
+      return ok({ corrections: (r.results || []).map((c) => ({ ...c, created: new Date(c.created_at).toLocaleDateString("en-US", { timeZone: ZONE, month: "short", day: "numeric" }) })) });
     }
     if (route === "corrections" && request.method === "POST") {
       const heard = String(body.heard || "").trim().slice(0, 120), means = String(body.means || "").trim().slice(0, 200);
@@ -5220,7 +5258,7 @@ async function handleReview(request, url, env, ctx) {
       const st = await prayerStats(env);
       const last = Number((await env.SEEN.get("prayer:last")) || 0);
       const bf = safeParse((await env.SEEN.get("prayer:bf")) || "null");
-      const scan = bf ? { running: !bf.done, posts: bf.posts || 0, oldest: bf.oldest ? new Date(bf.oldest).toLocaleDateString("en-US", { timeZone: env.TIMEZONE || "America/New_York", month: "short", day: "numeric", year: "numeric" }) : null } : null;
+      const scan = bf ? { running: !bf.done, posts: bf.posts || 0, oldest: bf.oldest ? new Date(bf.oldest).toLocaleDateString("en-US", { timeZone: ZONE, month: "short", day: "numeric", year: "numeric" }) : null } : null;
       return ok({ scan, today: st.today, week: st.week, all: st.all, last: last ? localTime(last) : null,
         top: st.top.map((x) => ({ ...x, when: localTime(x.created_at) })), types: st.types });
     }

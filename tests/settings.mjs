@@ -142,6 +142,10 @@ r = await rv("publish", { id: 1 }, accessEnv);
 assert.equal(r[0], 403, "token fallback cannot publish when Access is set up"); assert.match(r[1].error, /Read only/);
 r = await rv("discard", { id: 1 }, accessEnv);
 assert.equal(r[0], 403);
+r = await rv("stats?refresh=1", null, accessEnv);
+assert.equal(r[0], 403, "token fallback cannot start a stats refresh through GET");
+r = await rv("prayers?scan=start", null, accessEnv);
+assert.equal(r[0], 403, "token fallback cannot start a prayer scan through GET");
 r = await save({ PAGE_NAME: "Nope" }, accessEnv);
 assert.equal(r[0], 403);
 // Cross-site requests are refused as for every review API call.

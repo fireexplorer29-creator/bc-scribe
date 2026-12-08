@@ -78,7 +78,7 @@ assert.equal(posts().length, 1, "only the warning becomes a post");
 const p1 = posts()[0];
 assert.equal(p1.state, "published"); assert.equal(p1.published_by, "nws"); assert.equal(p1.last_by, "nws");
 const t1 = p1.text;
-assert.match(t1.split("\n")[0], /^⛈️ Severe Thunderstorm Warning · Adams County, OH · Until \d{1,2}:\d\d [AP]M$/);
+assert.match(t1.split("\n")[0], /^⛈️ Severe Thunderstorm Warning · Adams County, OH · Until \d{1,2}:\d\d [AP]M(?: [A-Z][a-z]+day)?$/);
 assert.match(t1, /The National Weather Service in Wilmington has issued a Severe Thunderstorm Warning for Adams County, OH until/);
 assert.match(t1, /Areas: Southwestern Adams County in south central Ohio\./);
 assert.match(t1, /At 8:41 PM, a severe thunderstorm was located over Peebles, moving east at 35 mph\./);
