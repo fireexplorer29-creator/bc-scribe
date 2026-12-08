@@ -68,4 +68,11 @@ assert.equal(alerts().length, 3);
 r = await hook(504, "STATION 1 RESPOND TO A STRUCTURE FIRE");
 assert.ok(!r.deferred);
 assert.equal(alerts().length, 4);
+// A structure fire page is stored urgent (get_work hands it out first); a medical page is not.
+{
+  const u = sq.prepare("SELECT urgent FROM items WHERE call_id = '504'").get();
+  assert.equal(u && u.urgent, 1, "structure fire alert stored urgent");
+  await hook(505, "MED 4 RESPOND TO 1200 MAIN STREET FOR A FALL");
+  assert.equal(sq.prepare("SELECT urgent FROM items WHERE call_id = '505'").get().urgent, 0, "medical alert not urgent");
+}
 console.log("tone ok");

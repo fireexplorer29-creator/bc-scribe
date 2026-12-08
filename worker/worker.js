@@ -375,7 +375,9 @@ async function saveAlert(alert, env) {
   }
   let postText = buildText(alert, env);
   if (!postText.trim()) return { skipped: "nothing to save (empty message)" };
-  const d1 = await storeItem(env, "alert", { callId: (alert.metadata || {}).callId, body: postText, firstTs: alert.timestamp });
+  // Urgent alerts (structure fire, entrapment, shooting...) are stored urgent, so get_work hands them out ahead of
+  // older traffic and urgent radio batches; before, only batches were marked and a fire page could wait behind them.
+  const d1 = await storeItem(env, "alert", { callId: (alert.metadata || {}).callId, body: postText, firstTs: alert.timestamp, urgent: alertUrgent(env, alert) });
   if (!d1.ok) console.error("alert: could not save to D1", (alert.metadata || {}).callId);
   return d1.ok ? { ok: true, status: 200, text: d1.duplicate ? "already saved" : `saved as ${d1.id}` } : { ok: false, status: 503, text: "D1 save failed" };
 }
@@ -2736,7 +2738,7 @@ async function mcpTool(name, a, env) {
     const picked = [];
     let counted = 0, tones = 0;
     for (const r of pool) {
-      const tonesOnly = r.kind === "alert" && /\(tones were sent, but the transcript was unreadable/.test(String(r.body || ""));
+      const tonesOnly = r.kind === "alert" && /\(tones were sent(, but the transcript was unreadable|; no transcript came through)/.test(String(r.body || ""));
       if (tonesOnly ? tones >= TONES_EXTRA : counted >= max) { if (!tonesOnly && counted >= max) break; continue; }
       picked.push(r);
       if (tonesOnly) tones++; else counted++;
