@@ -44,7 +44,7 @@ The same on every platform; only the wording of the connector name may change:
 2. Claude Code → scheduled tasks: create a task with no schedule. Attach your instance repo and only that connector. Paste the prompt. Main task on a Sonnet-class model; optional light task on a Haiku-class model.
 3. Add an API trigger to each task and save its URL and token as the Worker secrets above.
 
-## Other platforms (not yet tested)
+## Other platforms (not yet tested; planned support is in [ROADMAP.md](ROADMAP.md))
 These should work in principle, since they meet the needs above, but nobody has run TLR Scribe on them yet. If you get one working, please send the steps upstream so this page can list them.
 - **Agent frameworks with remote MCP support** (for example OpenAI's or Google's agent SDKs): run the agent from a small job (GitHub Actions on a schedule, a cron on any machine, or a relay behind the Worker's webhook) with a checkout of your repo for the files and a shell tool for `grep` and Python.
 - **Coding agents run from cron** (CLI agents that read `AGENTS.md` and support MCP): a machine with your repo checked out runs the agent CLI on a timer with the prompt above. This setup has a real shell, so the road tools work as designed.
