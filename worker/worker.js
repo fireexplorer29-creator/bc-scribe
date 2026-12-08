@@ -92,6 +92,9 @@
  *                       pairs ("21111/41") or whole systems ("21111/*"). Default: every channel.
  *   POLL_KEYWORDS       Words/phrases that make a transcript an alert. Default: DEFAULT_POLL_KEYWORDS.
  *   POLL_LOOKBACK_MINUTES  How far back each check looks. Default 20.
+ *   TONE_WAIT_MINUTES   A webhook alert sent on the tones, before its transcript exists, waits this long for the
+ *                       transcript (saved as soon as it arrives); after that it is saved as tones-only. Default 2.
+ *                       Needs POLL=on, KV and D1.
  *   POLL_MAX_PAGES      Max 200-call pages per check. Default 8.
  *   CORRECTION_WINDOW_MINUTES  Pass on transcripts corrected in TLR up to this long after. Default 45.
  *   JUNK_PHRASES        Extra Whisper hallucinations to drop, comma-separated, each matched as the
@@ -289,6 +292,7 @@ async function handleAlert(request, url, env, ctx) {
     return json({ ok: false, error: "body is not JSON" }, 400);
   }
 
+  if (!alert || typeof alert !== "object") return json({ ok: false, error: "body is not a JSON object" }, 400);
   const meta = alert.metadata || {};
 
   // Filters
@@ -312,32 +316,34 @@ async function handleAlert(request, url, env, ctx) {
 
   // ThinLine often fires the alert on the tones, before the call is transcribed. Saving it now
   // would give Claude an empty alert and mark the call as done, so the transcript would never
-  // arrive. Instead remember it; the poller saves it as an alert once the transcript exists.
+  // arrive. Instead remember it: the poller saves it as soon as the transcript exists, or after
+  // TONE_WAIT_MINUTES (default 2) as a tones-only alert so the page is never lost.
+  // (Check the raw text: the "unreadable" label below must not hide an empty transcript.)
   const webhookJunk = junkReason(alert.transcription);
-  if (webhookJunk) alert.transcription = `(tones were sent, but the transcript was unreadable: ${webhookJunk})`;
-  const hasText = String(alert.transcription || "").trim().length > 0;
-  if (!hasText && env.SEEN && callId != null && String(env.POLL || "").toLowerCase() === "on") {
-    await markSeen(env, callId, "webhook-notext");
-    await env.SEEN.put(`pending:${callId}`, JSON.stringify({ message: alert.message || "", toneSetName: meta.toneSetName || "", alertType: meta.alertType || "", at: Date.now() }), { expirationTtl: 3600 });
+  const noTextYet = webhookJunk === "empty" || webhookJunk === "tone placeholder";
+  if (noTextYet && callId != null && canWaitForTranscript(env)) {
+    await deferTone(env, callId, alert, meta);
     await noteAlert(env);
     console.log("webhook: alert has no transcript yet; waiting for it via the poller", callId, meta.talkgroupLabel);
     return json({ ok: true, deferred: `call ${callId} has no transcript yet; the poller will save it` });
   }
+  const rawTranscript = alert.transcription;
+  if (webhookJunk) alert.transcription = `(tones were sent, but the transcript was unreadable: ${webhookJunk})`;
 
   const saved = await saveAlert(alert, env);
   if (saved.skipped) return json({ ok: true, skipped: saved.skipped });
 
-  if (!saved.ok && env.SEEN && callId != null && String(env.POLL || "").toLowerCase() === "on") {
+  if (!saved.ok && callId != null && canWaitForTranscript(env)) {
     // The database refused: hand the call to the poller, which saves it next minute.
-    await markSeen(env, callId, "webhook-notext");
-    await env.SEEN.put(`pending:${callId}`, JSON.stringify({ message: alert.message || "", toneSetName: meta.toneSetName || "", alertType: meta.alertType || "", at: Date.now() }), { expirationTtl: 3600 });
+    await deferTone(env, callId, alert, meta, 0).catch((e) => console.error("webhook: could not hand the call to the poller", String(e)));
     await noteAlert(env);
     console.warn("webhook: the alert was not saved; the poller will retry it", callId, saved.status);
   }
   if (saved.ok) {
     await markSeen(env, callId, "webhook");
     await noteAlert(env, meta.systemLabel);
-    await rememberSent(env, [{ callId, transcript: alert.transcription, timestamp: alert.timestamp }]).catch(() => {});
+    // Remember ThinLine's own text (not our "unreadable" label), so a later bundle doesn't take it for a correction.
+    await rememberSent(env, [{ callId, transcript: rawTranscript, timestamp: alert.timestamp }]).catch(() => {});
   }
 
   // Wake Claude's scheduled task (batched: at most once every WAKE_EVERY_MINUTES).
@@ -380,6 +386,32 @@ async function markSeen(env, callId, source) {
   await env.SEEN.put(`call:${callId}`, source, { expirationTtl: 3 * 86400 });
 }
 
+// TONE-FIRST ALERTS: calls the webhook sent before their transcript existed wait in D1 (pending_tones)
+// until the poller finds the transcript, or TONE_WAIT_MINUTES pass and it is saved as tones-only.
+// Needs the poller (POLL=on), KV (the call marker) and D1 (the waiting list, read once a minute).
+function canWaitForTranscript(env) { return !!(env.SEEN && dbOf(env) && String(env.POLL || "").toLowerCase() === "on"); }
+function toneWaitMs(env) { const m = Number(env.TONE_WAIT_MINUTES ?? 2); return (Number.isFinite(m) && m >= 0 ? Math.min(m, 30) : 2) * 60000; }
+async function deferTone(env, callId, alert, meta, waitFrom = Date.now()) {
+  await markSeen(env, callId, "webhook-notext");
+  const data = { message: alert.message || "", toneSetName: meta.toneSetName || "", alertType: meta.alertType || "", timestamp: alert.timestamp || Date.now(),
+    systemLabel: meta.systemLabel || "", talkgroupLabel: meta.talkgroupLabel || "", systemRef: meta.systemRef ?? null, talkgroupRef: meta.talkgroupRef ?? null,
+    transcript: String(alert.transcription || "") };
+  const db = await store(env);
+  // at = when the wait started; 0 = no wait (a save the database refused: retry next minute).
+  await db.prepare("INSERT OR REPLACE INTO pending_tones (call_id, at, data) VALUES (?1, ?2, ?3)").bind(String(callId), waitFrom, JSON.stringify(data)).run();
+}
+async function pendingTones(env) {
+  const db = await store(env);
+  if (!db) return new Map();
+  await db.prepare("DELETE FROM pending_tones WHERE at > 0 AND at < ?1").bind(Date.now() - 6 * 3600000).run();
+  const r = await db.prepare("SELECT call_id, at, data FROM pending_tones ORDER BY at LIMIT 200").all();
+  return new Map((r.results || []).map((x) => [String(x.call_id), { at: Number(x.at), data: safeParse(x.data || "{}") || {} }]));
+}
+async function donePendingTone(env, callId) {
+  const db = await store(env);
+  if (db) await db.prepare("DELETE FROM pending_tones WHERE call_id = ?1").bind(String(callId)).run();
+}
+
 async function pollTranscripts(env, ctx) {
   if (String(env.POLL || "").toLowerCase() !== "on") return { skipped: "POLL is not on" };
   if (!env.SEEN) {
@@ -389,8 +421,7 @@ async function pollTranscripts(env, ctx) {
   requireEnv(env, ["TLR_HOST", "TLR_API_KEY"]);
 
   const talkgroups = list(env.POLL_TALKGROUPS ?? DEFAULT_POLL_TALKGROUPS);
-  const keywords = list(env.POLL_KEYWORDS ?? DEFAULT_POLL_KEYWORDS);
-  if (!keywords.length) return { skipped: "no POLL_KEYWORDS" };
+  const keywords = list(env.POLL_KEYWORDS ?? DEFAULT_POLL_KEYWORDS); // empty: only tone-first alerts and context
   const lookbackMin = Number(env.POLL_LOOKBACK_MINUTES || 20);
 
   const host = String(env.TLR_HOST).trim().replace(/\/+$/, "");
@@ -433,40 +464,59 @@ async function pollTranscripts(env, ctx) {
   console.log(`poll: checked ${results.length} transcript(s) from the last ${lookbackMin} min`);
   let saved = 0, urgentSaved = 0, deferred = 0, saveBlocked = false;
   const sentNow = [];
+  // Tone-first alerts waiting for their transcript: one D1 read a minute, and they are handled before the
+  // talkgroup and keyword filters (the webhook already accepted them).
+  const waiting = canWaitForTranscript(env) ? await pendingTones(env).catch((e) => { console.error("poll: pending tones", String(e)); return new Map(); }) : new Map();
+  const waitMs = toneWaitMs(env), waitMin = Math.round(waitMs / 60000);
+  const inResults = new Set(results.map((r) => String(r.callId)));
+  // A waiting call ThinLine no longer lists (outside the lookback) is saved from what the webhook sent.
+  for (const [id, w] of waiting) if (!inResults.has(id) && Date.now() - w.at >= waitMs) {
+    const d = w.data;
+    results.push({ callId: /^\d+$/.test(id) ? Number(id) : id, timestamp: d.timestamp, transcript: d.transcript || "", systemLabel: d.systemLabel, talkgroupLabel: d.talkgroupLabel, systemRef: d.systemRef, talkgroupRef: d.talkgroupRef, _stored: true });
+  }
   for (const r of results) {
     const tgLabel = String(r.talkgroupLabel || r.talkgroupName || "");
-    if (!tgListHas(talkgroups, r)) continue;
-    const seenAs = r.callId != null ? await env.SEEN.get(`call:${r.callId}`) : null;
-    let pending = null;
-    if (seenAs === "webhook-notext") {
-      if (!String(r.transcript || "").trim()) continue; // still not transcribed: try again next minute
-      pending = safeParse((await env.SEEN.get(`pending:${r.callId}`)) || "null") || {};
+    const w = r.callId != null ? waiting.get(String(r.callId)) : undefined;
+    let pending = null, seenAs = null, noText = false;
+    if (w) {
+      seenAs = await env.SEEN.get(`call:${r.callId}`);
+      if (seenAs === "webhook-notext" || seenAs == null) {
+        const j = junkReason(r.transcript);
+        noText = j === "empty" || j === "tone placeholder";
+        if (noText && Date.now() - w.at < waitMs) continue; // still not transcribed: wait (TONE_WAIT_MINUTES)
+        pending = w.data;
+      } else { await donePendingTone(env, r.callId); continue; } // already saved another way
     }
     const junk = junkReason(r.transcript);
-    if (junk && !pending) continue; // a hallucination that happens to contain a keyword: never an alert
-    const hit = pending ? "tone alert" : findKeyword(r.transcript, keywords);
-    if (!hit) continue;
-    if (!pending && seenAs != null) continue;
+    let kw = null;
+    if (!pending) {
+      if (!tgListHas(talkgroups, r)) continue;
+      if (junk) continue; // a hallucination that happens to contain a keyword: never an alert
+      if (!(kw = findKeyword(r.transcript, keywords))) continue;
+      seenAs = r.callId != null ? await env.SEEN.get(`call:${r.callId}`) : null; // only for keyword hits
+      if (seenAs != null) continue;
+    }
+    const hit = pending ? "tone alert" : kw;
     if (saveBlocked) { deferred++; continue; } // a save failed this minute: leave the rest for next minute
 
     await markSeen(env, r.callId, pending ? "poll-after-tone" : "poll"); // claim first so a late webhook won't duplicate it
-    if (pending) await kvDelete(env, `pending:${r.callId}`);
     const alert = {
       source: "thinline-radio-poll",
       severity: "info",
       message: (pending && pending.message) || [r.systemLabel, tgLabel].filter(Boolean).join(" / "),
       timestamp: r.timestamp,
-      transcription: junk ? `(tones were sent, but the transcript was unreadable: ${junk})` : r.transcript,
+      transcription: noText ? `(tones were sent; no transcript came through within ${waitMin} minute${waitMin === 1 ? "" : "s"})`
+        : junk ? `(tones were sent, but the transcript was unreadable: ${junk})` : r.transcript,
       metadata: { callId: r.callId, systemLabel: r.systemLabel, talkgroupLabel: tgLabel, systemRef: r.systemRef, talkgroupRef: r.talkgroupRef, alertType: pending ? (pending.alertType || "tone") : "poll", toneSetName: pending ? pending.toneSetName : undefined, units: r.units },
     };
     const out = await saveAlert(alert, env);
+    if (out.ok || out.skipped) { if (pending) await donePendingTone(env, r.callId).catch(() => {}); }
     if (!out.ok && !out.skipped) {
       // NEVER LOSE AN ALERT: undo the claim so the next poll (20-minute lookback) saves it.
       // Keyword lines on poll channels are kept out of context bundles, so a dropped save here
       // would mean the bot never sees the line at all.
       if (pending) {
-        await markSeen(env, r.callId, "webhook-notext");
-        await env.SEEN.put(`pending:${r.callId}`, JSON.stringify(pending), { expirationTtl: 3600 });
+        await markSeen(env, r.callId, "webhook-notext"); // its pending_tones row stays: retried next minute
       } else if (r.callId != null) {
         await kvDelete(env, `call:${r.callId}`);
       }
@@ -2175,6 +2225,7 @@ async function store(env) {
         run TEXT NOT NULL, text TEXT NOT NULL)`),
       db.prepare("CREATE TABLE IF NOT EXISTS notes (key TEXT PRIMARY KEY, text TEXT NOT NULL, updated_at INTEGER NOT NULL)"),
       db.prepare("CREATE TABLE IF NOT EXISTS ctx_calls (call_id TEXT PRIMARY KEY, ts INTEGER NOT NULL)"),
+      db.prepare("CREATE TABLE IF NOT EXISTS pending_tones (call_id TEXT PRIMARY KEY, at INTEGER NOT NULL, data TEXT NOT NULL)"),
     ]).catch((e) => { d1SchemaReady = null; throw e; });
   }
   await d1SchemaReady;
@@ -4362,6 +4413,7 @@ const SETTINGS = [
   stg("POLL_TALKGROUPS", "ThinLine", "text", "Poller talkgroups", "Labels, refs, system/talkgroup pairs or whole systems (21019/*). Empty = every channel.", { advanced: true }),
   stg("POLL_KEYWORDS", "ThinLine", "text", "Poller keywords", "Words that make a transcript an alert. Empty = the built-in list.", { advanced: true }),
   stg("POLL_LOOKBACK_MINUTES", "ThinLine", "int", "Poller look-back (minutes)", "", { def: "20", min: 1, max: 120, advanced: true }),
+  stg("TONE_WAIT_MINUTES", "ThinLine", "int", "Wait for a tone alert's transcript (minutes)", "An alert sent on the tones, before its transcript exists, is held this long for the transcript (saved as soon as it comes), then saved as tones-only.", { def: "2", min: 0, max: 30, advanced: true }),
   stg("POLL_MAX_PAGES", "ThinLine", "int", "Poller pages per check", "", { def: "8", min: 1, max: 50, advanced: true }),
   stg("CORRECTION_WINDOW_MINUTES", "ThinLine", "int", "Corrected transcripts window (minutes)", "", { def: "45", min: 0, max: 240, advanced: true }),
   stg("JUNK_PHRASES", "ThinLine", "text", "Extra junk phrases", "Comma-separated transcripts to drop.", { advanced: true }),
