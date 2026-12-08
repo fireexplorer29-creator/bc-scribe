@@ -81,6 +81,8 @@ details.sxg[open]>summary::before{content:"▾ "}
 </div>
 <div class="toast" id="toast" role="status"></div>
 <script>
+// The sign-in token (?token=) is saved as a cookie by now: drop it from the address bar and history.
+if (new URLSearchParams(location.search).has("token")) { const u = new URL(location.href); u.searchParams.delete("token"); history.replaceState(null, "", u.pathname + u.search + u.hash); }
 const API = location.pathname.replace(/\/+$/, "") + "/api/";
 const $ = (s) => document.querySelector(s);
 const esc = (x) => String(x == null ? "" : x).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));

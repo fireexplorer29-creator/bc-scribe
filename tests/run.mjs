@@ -35,7 +35,14 @@ console.log("claim main:", await tool("claim", { ids: [1, 99], run: "main" }));
 console.log("claim light:", await tool("claim", { ids: [1], run: "light" }));
 w = await tool("get_work", {});
 console.log("held:", w.claimed_by_another_run);
-console.log("mark:", await tool("mark", { items: [{ id: 1, outcome: "new private draft: Structure Fire" }] }));
+{ // a run that says who it is can't mark or release what another run holds
+  const lm = await tool("mark", { items: [{ id: 1, outcome: "light tried" }], run: "light" });
+  if (lm.marked !== 0 || !(lm.held_by_another_run || []).includes(1)) throw new TypeError("light run marked a main claim: " + JSON.stringify(lm));
+  await tool("release", { ids: [1], run: "light" });
+  if (!(await tool("get_work", {})).claimed_by_another_run.some((x) => x.id === 1)) throw new TypeError("light run released a main claim");
+  const mm = await tool("mark", { items: [{ id: 1, outcome: "new private draft: Structure Fire" }], run: "main" });
+  if (mm.marked !== 1) throw new TypeError("main run could not mark its own claim");
+  console.log("mark ownership ok"); }
 const inc = await tool("incident_save", { title: "🔥 Structure Fire · Ashland", post_ref: "abc", track: "Stations: 93" });
 console.log("inc:", inc, await tool("incident_save", { id: inc.id, title: "🔥 Structure Fire · Ashland", track: "Stations: 93, 94" }));
 console.log("recent:", (await tool("recent_items", { minutes: 10 })).items.map((i) => [i.id, i.outcome]));
