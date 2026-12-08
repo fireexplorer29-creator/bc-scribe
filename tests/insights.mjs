@@ -17,6 +17,7 @@ const calls = [];
 globalThis.fetch = async (u, init = {}) => { u = String(u); calls.push(u);
   const ok = (o) => new Response(JSON.stringify(o));
   if (u.includes("/P/photos")) return ok({ id: "PH", post_id: "P_9" });
+  if (u.includes("/P/feed")) return ok({ id: "P_9" });
   if (u.includes("/P_9/comments")) return ok({ id: "C1" });
   if (u.includes("/insights")) {
     const m = new URL(u).searchParams.get("metric").split(",");

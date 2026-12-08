@@ -3192,13 +3192,22 @@ async function fbCall(env, path, params, method = "POST", page = null) {
   const pg = page || fbPages(env)[0];
   const body = new URLSearchParams({ ...params, access_token: String(pg.token || "").trim() });
   const url = `https://graph.facebook.com/${ver}/${path}` + (method === "GET" ? `?${body}` : "");
-  const res = await fetch(url, { method, body: method === "GET" ? undefined : body, signal: AbortSignal.timeout(30000) });
+  // An error marked "unsure" (no answer, a timeout, a 5xx) may hide a change Facebook DID make: a publish must not
+  // retry or fall back after one, or the post could go out twice.
+  let res;
+  try { res = await fetch(url, { method, body: method === "GET" ? undefined : body, signal: AbortSignal.timeout(30000) }); }
+  catch (e) {
+    const err = new Error(`Facebook didn't answer (${e && e.name === "TimeoutError" ? "timed out" : "connection failed"})`);
+    err.unsure = true; throw err;
+  }
   const data = safeParse(await res.text()) || {};
   if (!res.ok || data.error) {
-    const err = data.error || {};
+    const fe = (data && typeof data.error === "object" && data.error) || {};
     // Expired or revoked token (OAuthException 190, or 102/463/467): alert the owner once every 6 hours.
-    if (err.code === 190 || err.code === 102 || [463, 467, 460].includes(err.error_subcode)) await fbTokenAlert(env, err.message || "token refused", pg);
-    throw new Error(`Facebook ${res.status}: ${err.message || "request failed"}`);
+    if (fe.code === 190 || fe.code === 102 || [463, 467, 460].includes(fe.error_subcode)) await fbTokenAlert(env, fe.message || "token refused", pg);
+    const err = new Error(`Facebook ${res.status}: ${fe.message || "request failed"}`);
+    err.status = res.status; err.unsure = res.status >= 500 || res.status === 0;
+    throw err;
   }
   return data;
 }
@@ -3224,6 +3233,10 @@ function dropLastLine(text) { return String(text).replace(/\s+$/, "").split("\n"
 function linkWasMoved(text, liveText) {
   return String(text).trim().includes("\n") && String(liveText || "").trim() !== "" && String(liveText).trim() === dropLastLine(text).trim();
 }
+function unsurePublish(e) {
+  const err = new Error(`${e.message}. The post may already be on Facebook: check the Page before publishing again`);
+  err.unsure = true; return err;
+}
 async function fbPublish(env, text, img, page = null) {
   const pg = page || fbPages(env)[0];
   const split = linkCommentSplit(env, text);
@@ -3233,12 +3246,17 @@ async function fbPublish(env, text, img, page = null) {
   if (photo && photoMode(env) === "attach") {
     // Upload the map unpublished, then post it attached: a post made this way can have its photo swapped later.
     try {
-      const m = await fbCall(env, `${pg.id}/photos`, { url: photo, published: "false" }, "POST", pg);
-      const r = await fbCall(env, `${pg.id}/feed`, { message, attached_media: JSON.stringify([{ media_fbid: m.id }]) }, "POST", pg);
-      fb_id = r.id; photoOk = !!fb_id;
-      if (fb_id) await (await postsDb(env)).prepare("INSERT OR REPLACE INTO fb_photo_posts (fb_id, page, media_id, updated_at) VALUES (?1, ?2, ?3, ?4)")
-        .bind(fb_id, pg.key || "main", m.id, Date.now()).run().catch((e) => console.warn("facebook: photo record failed", String(e)));
+      let m = null;
+      try { m = await fbCall(env, `${pg.id}/photos`, { url: photo, published: "false" }, "POST", pg); }
+      catch (e) { console.warn("facebook: photo upload failed, trying a photo post", String(e)); } // nothing public yet: safe to fall back
+      if (m && m.id) {
+        const r = await fbCall(env, `${pg.id}/feed`, { message, attached_media: JSON.stringify([{ media_fbid: m.id }]) }, "POST", pg);
+        fb_id = r.id; photoOk = !!fb_id;
+        if (fb_id) await (await postsDb(env)).prepare("INSERT OR REPLACE INTO fb_photo_posts (fb_id, page, media_id, updated_at) VALUES (?1, ?2, ?3, ?4)")
+          .bind(fb_id, pg.key || "main", m.id, Date.now()).run().catch((e) => console.warn("facebook: photo record failed", String(e)));
+      }
     } catch (e) {
+      if (e.unsure) throw unsurePublish(e); // the post may be live: never post it again another way
       console.warn("facebook: attached photo post failed, trying a photo post", String(e));
     }
   }
@@ -3248,10 +3266,11 @@ async function fbPublish(env, text, img, page = null) {
       fb_id = r.post_id || r.id;
       photoOk = !!fb_id;
     } catch (e) {
+      if (e.unsure) throw unsurePublish(e);
       console.warn("facebook: photo post failed, posting text only", String(e)); // HARD RULE 2: retry without the image
     }
   }
-  if (!fb_id) fb_id = (await fbCall(env, `${pg.id}/feed`, { message }, "POST", pg)).id;
+  if (!fb_id) { try { fb_id = (await fbCall(env, `${pg.id}/feed`, { message }, "POST", pg)).id; } catch (e) { throw e.unsure ? unsurePublish(e) : e; } }
   if (split) {
     // A failed comment never fails the publish: the post is already live.
     try { await fbCall(env, `${fb_id}/comments`, { message: split.comment }, "POST", pg); linkOk = true; }
@@ -3411,28 +3430,41 @@ async function publishPost(env, id, by, expectVersion) {
   const claim = await db.prepare("UPDATE posts SET state = 'publishing', updated_at = ?1, version = version + 1 WHERE id = ?2 AND state = ?3 AND version = ?4 RETURNING id")
     .bind(Date.now(), cur.id, cur.state, cur.version).first();
   if (!claim) throw new Error(`post ${id} is already being published or just changed; reload`);
+  let fb_id, fb_url, info = null, pages = null;
   try {
-    let fb_id, fb_url, info = null, pages = null;
     if (usePubler(env)) ({ fb_id, fb_url } = await publerPublish(env, db, cur.text, safeParse(cur.image || "null")));
     else {
       pages = pagesFor(env, routeText(cur, (await wxRows(db, [cur.id])).get(cur.id)));
       const first = pages[0];
       if (!pageReady(first)) throw new Error(`Facebook Page ${first.title} is not connected (set ${first.idVar} and ${first.tokenVar})`);
-      info = await fbPublish(env, cur.text, safeParse(cur.image || "null"), first); fb_id = info.fb_id; fb_url = await fbPermalink(env, fb_id, first);
+      info = await fbPublish(env, cur.text, safeParse(cur.image || "null"), first); fb_id = info.fb_id;
     }
-    const row = await changePost(env, cur.id, by, null, { state: "published", fb_id, fb_url, published_at: Date.now(), error: null, published_by: by }, `published by ${by}`);
-    if (info) await statsRecordPublish(env, row, info);
-    if (pages && multiPage(env)) {
-      await pageCopySave(db, row.id, pages[0].key, { fb_id, fb_url, text: row.text, published_at: row.published_at, error: null });
-      // The other Pages: a failure there never fails the publish (the post is already live); the cron retries it.
-      for (const pg of pages.slice(1)) await publishCopy(env, db, row, pg);
-    }
-    await notifyPost(env, row, "published");
-    return row;
   } catch (e) {
     await changePost(env, cur.id, "worker", null, { state: "failed", error: String(e.message || e).slice(0, 300) }, "publish failed");
     throw e;
   }
+  // The post is LIVE from here on: nothing below may mark it failed (a retry would post it twice).
+  if (!fb_url && pages) fb_url = await fbPermalink(env, fb_id, pages[0]);
+  let row;
+  for (let i = 0; !row; i++) {
+    try { row = await changePost(env, cur.id, by, null, { state: "published", fb_id, fb_url, published_at: Date.now(), error: null, published_by: by }, `published by ${by}`); }
+    catch (e) {
+      if (i < 2) continue;
+      console.error("publish: live on Facebook but not saved", cur.id, fb_id, String(e));
+      const hook = env.DISCORD_WEBHOOK_POSTS || env.DISCORD_WEBHOOK_URL;
+      if (hook) await sendDiscord(env, "⚠️ Published, but not saved", `Post ${cur.id} is live (${fb_url || fb_id}), but the database didn't record it. Don't publish it again.`, 0xe67e22, hook).catch(() => {});
+      throw new Error(`post ${cur.id} is live on Facebook (${fb_url || fb_id}) but could not be saved as published: don't publish it again`);
+    }
+  }
+  const step = async (what, fn) => { try { await fn(); } catch (e) { console.error(`publish: ${what} failed`, row.id, String(e)); } };
+  if (info) await step("stats", () => statsRecordPublish(env, row, info));
+  if (pages && multiPage(env)) {
+    await step("page copy record", () => pageCopySave(db, row.id, pages[0].key, { fb_id, fb_url, text: row.text, published_at: row.published_at, error: null }));
+    // The other Pages: a failure there never fails the publish (the post is already live); the cron retries it.
+    for (const pg of pages.slice(1)) await step("copy", () => publishCopy(env, db, row, pg));
+  }
+  await step("notice", () => notifyPost(env, row, "published"));
+  return row;
 }
 
 // --- Copies on more Pages (FB_PAGES) ---------------------------------------------
@@ -3451,7 +3483,8 @@ async function publishCopy(env, db, row, pg) {
     return true;
   } catch (e) {
     const err = String(e.message || e).slice(0, 300);
-    await pageCopySave(db, row.id, pg.key, { tries: 1, error: err });
+    // An unsure failure may have posted the copy: no automatic retry (tries 3), the owner checks that Page.
+    await pageCopySave(db, row.id, pg.key, { tries: e.unsure ? 3 : 1, error: err });
     console.warn("facebook: copy to", pg.key, "failed", err);
     const hook = env.DISCORD_WEBHOOK_POSTS || env.DISCORD_WEBHOOK_URL;
     if (hook) await sendDiscord(env, `⚠️ Not posted on ${pg.title}`, `Post ${row.id} published, but its copy on ${pg.title} failed: ${err}. The Worker retries it; the review page shows it.`, 0xe67e22, hook).catch(() => {});
