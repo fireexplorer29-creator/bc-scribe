@@ -2423,6 +2423,11 @@ const MCP_TOOLS = [
     inputSchema: { type: "object", required: ["id"], properties: { id: { type: "integer" }, note: { type: "string" } } },
   },
   {
+    name: "runlog_read",
+    description: "Read-only. Past run logs, newest first (kept 7 days), to trace why an incident was or wasn't drafted or auto-posted. contains narrows to logs whose text includes a word or post id (e.g. \"post 931\"); hours limits how far back (default 24, at most 168); limit caps how many (default 5, at most 20). Not part of a normal run.",
+    inputSchema: { type: "object", properties: { contains: { type: "string" }, hours: { type: "integer" }, limit: { type: "integer" } } },
+  },
+  {
     name: "runlog_write",
     description: "Write this run's log (step 8). run is \"main\" or \"light\". The text is the log body; the Worker adds the heading and time. Writing it tells the Worker the run has finished.",
     inputSchema: { type: "object", required: ["run", "text"], properties: { run: { type: "string", enum: ["main", "light"] }, text: { type: "string" } } },
@@ -2823,6 +2828,15 @@ async function mcpTool(name, a, env) {
       .bind(now, String(a.note || "").slice(0, 300), Number(a.id)).first();
     if (!r) throw new Error(`no incident ${a.id}`);
     return { id: r.id, ended: true };
+  }
+  if (name === "runlog_read") {
+    const hours = Math.min(Math.max(Number(a.hours) || 24, 1), 168);
+    const limit = Math.min(Math.max(Number(a.limit) || 5, 1), 20);
+    const contains = String(a.contains || "").trim().slice(0, 80);
+    const r = contains
+      ? await db.prepare("SELECT created_at, run, text FROM runlogs WHERE created_at >= ?1 AND instr(lower(text), lower(?2)) > 0 ORDER BY id DESC LIMIT ?3").bind(now - hours * 3600000, contains, limit).all()
+      : await db.prepare("SELECT created_at, run, text FROM runlogs WHERE created_at >= ?1 ORDER BY id DESC LIMIT ?2").bind(now - hours * 3600000, limit).all();
+    return { runlogs: (r.results || []).map((x) => ({ at: localTime(x.created_at), run: x.run, text: String(x.text || "").slice(0, 6000) })) };
   }
   if (name === "runlog_write") {
     const run = a.run === "light" ? "light" : "main";

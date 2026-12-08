@@ -55,6 +55,10 @@ console.log("recent:", (await tool("recent_items", { minutes: 10 })).items.map((
 kv.set("run:kind", "main");
 console.log("runlog:", await tool("runlog_write", { run: "light", text: "No new alerts." }), "run:done after light:", kv.get("run:done") ?? "unset");
 console.log("runlog:", await tool("runlog_write", { run: "main", text: "📋 RUNLOG 1:00 AM\n\nDid things." }), "run:done after main:", !!kv.get("run:done"));
+{ const rl = await tool("runlog_read", { contains: "did things" });
+  if (rl.runlogs.length !== 1 || !/Did things/.test(rl.runlogs[0].text)) throw new TypeError("runlog_read contains filter broken: " + JSON.stringify(rl));
+  if ((await tool("runlog_read", { limit: 1 })).runlogs.length !== 1) throw new TypeError("runlog_read limit broken");
+  console.log("runlog_read ok"); }
 console.log("storm:", await tool("storm_save", { text: "Storm calls: 2" }));
 w = await tool("get_work", {});
 console.log("work:", JSON.stringify({ open: w.open_incidents, storm: w.storm_tracker, last: w.last_runlog }).slice(0, 400));
