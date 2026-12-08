@@ -3996,7 +3996,7 @@ const POST_TOOLS = [
   },
   {
     name: "post_update",
-    description: "Replace a post's text (draft, scheduled or published; a published post is edited on Facebook). version must be the version you just read; if the post changed since (an owner edit), the update is refused and you must read it again and apply your change to the current text. image may be changed on drafts and scheduled posts only (a new q is looked up again; the answer's image says where the map landed). With a lat/lon image, image says what is at the point (city or village, community, Ohio township) for a place with no town. checks: header-line slips the Worker could not fix (no town, \"State Route\" outside Ohio, a block not ending in 00); fix them with post_update.",
+    description: "Replace a post's text (draft, scheduled or published; a published post is edited on Facebook). version must be the version you just read; if the post changed since (an owner edit), the update is refused and you must read it again and apply your change to the current text. image may be changed on any post (a new q is looked up again; the answer's image says where the map landed). On a published post the new image is saved for the review page only: Facebook keeps the old photo until the owner downloads the new one and replaces it by hand. When an edit to a published post changes what the image shows (place, town, label), send the matching image too. With a lat/lon image, image says what is at the point (city or village, community, Ohio township) for a place with no town. checks: header-line slips the Worker could not fix (no town, \"State Route\" outside Ohio, a block not ending in 00); fix them with post_update.",
     inputSchema: { type: "object", required: ["id", "version", "text"], properties: {
       id: { type: "integer" }, version: { type: "integer" }, text: { type: "string" }, note: { type: "string" },
       image: { type: "object", properties: { e: { type: "string" }, l1: { type: "string" }, l2: { type: "string" }, l3: { type: "string" }, mode: { type: "string" }, q: { type: "string" }, lat: { type: "string" }, lon: { type: "string" }, z: { type: "string" } } },
@@ -4078,22 +4078,35 @@ async function postTool(name, a, env) {
     const text = tidyPostText(String(a.text || "").trim(), cur.text);
     if (!text) throw new Error("text is required");
     let row, mapNote = null;
+    const mergeImage = (img) => {
+      // A partial image (e.g. only a new q) keeps the current lines and emoji instead of wiping them.
+      const merged = { ...(safeParse(cur.image || "null") || {}), ...img };
+      if (img.q && !img.lat) { delete merged.lat; delete merged.lon; }
+      if (img.lat && !img.q) delete merged.q;
+      return cleanImage(merged);
+    };
     if (cur.state === "published") {
-      checkLiveTimeout(env, cur, text);
-      await checkLiveDrift(env, db, cur, text);
-      checkLiveEdit(env, cur.text, text);
-      row = await updateLivePost(env, cur, "bot", text, a.note);
+      row = cur;
+      if (text !== String(cur.text).trim()) {
+        checkLiveTimeout(env, cur, text);
+        await checkLiveDrift(env, db, cur, text);
+        checkLiveEdit(env, cur.text, text);
+        row = await updateLivePost(env, cur, "bot", text, a.note);
+      }
+      if (a.image && typeof a.image === "object") {
+        // Saved here only, as on the review page: Facebook can't swap the photo on a live post, so the
+        // owner downloads the redrawn image from the review page and replaces it by hand.
+        const { img, note } = await locateImage(env, mergeImage(a.image));
+        const val = img ? JSON.stringify(img) : null;
+        if (val !== row.image) {
+          row = await changePost(env, cur.id, "bot", row.version, { image: val }, "image redrawn (replace the photo on Facebook by hand)");
+          mapNote = `${note || "image redrawn"}; saved on the review page only (Facebook keeps the old photo until the owner replaces it)`;
+        }
+      }
     } else if (["draft", "scheduled", "failed"].includes(cur.state)) {
       const fields = { text };
       let img;
-      if (a.image && typeof a.image === "object") {
-        // A partial image (e.g. only a new q) keeps the current lines and emoji instead of wiping them.
-        const old = safeParse(cur.image || "null") || {};
-        const merged = { ...old, ...a.image };
-        if (a.image.q && !a.image.lat) { delete merged.lat; delete merged.lon; }
-        if (a.image.lat && !a.image.q) delete merged.q;
-        ({ img, note: mapNote } = await locateImage(env, cleanImage(merged)));
-      }
+      if (a.image && typeof a.image === "object") ({ img, note: mapNote } = await locateImage(env, mergeImage(a.image)));
       if (img === undefined && imagesOn(env)) {
         // A draft still missing its image (or some of its lines) gets them from the new header.
         const old = safeParse(cur.image || "null");
@@ -4105,7 +4118,7 @@ async function postTool(name, a, env) {
     } else {
       throw new Error(`post ${cur.id} is ${cur.state}; it cannot be updated`);
     }
-    await notifyPost(env, row, "updated", null, cur.text);
+    if (row.text !== cur.text || cur.state !== "published") await notifyPost(env, row, "updated", null, cur.text);
     const checks = headerChecks(text);
     return { id: row.id, version: row.version, state: row.state, ...(checks.length ? { checks } : {}), ...(mapNote ? { image: mapNote } : {}) };
   }

@@ -232,6 +232,16 @@ console.log("off:", (await mcp.call(null, "post_list", {}, { ...env })) && "");
   if (typeof r !== "string" || !/quiet more than 3 hours/.test(r)) throw new Error("old live timeout not refused: " + JSON.stringify(r));
   r = await upd(b, (t) => t.replace("is responding to", "responded to").replace(foot, "\n\nUPDATE 5:00 PM: Ashland FD has cleared the scene." + foot));
   if (typeof r === "string") throw new Error("real end refused: " + r);
+  // A live post's image can be redrawn: saved for the review page (Facebook keeps its photo); an
+  // image-only change sends no notice and leaves the Facebook text alone.
+  let c = await cur(b);
+  r = await mcp("post_update", { id: b, version: c.version, text: c.text.replace("Ashland, Boyd", "Catlettsburg, Boyd"), image: { l3: "Catlettsburg, Boyd Co, KY", lat: "38.40480", lon: "-82.60100" } });
+  if (typeof r === "string") throw new Error("live image update refused: " + r);
+  c = await cur(b);
+  if (c.image.l3 !== "Catlettsburg, Boyd Co, KY" || c.image.lat !== "38.40480" || !/Catlettsburg/.test(c.text) || !/review page only/.test(r.image)) throw new Error("live image not saved " + JSON.stringify([c.image, r]));
+  sent.length = 0;
+  r = await mcp("post_update", { id: b, version: c.version, text: c.text, image: { l2: "Second Street" } });
+  if (typeof r === "string" || (await cur(b)).image.l2 !== "Second Street" || sent.length) throw new Error("image-only live update " + JSON.stringify([r, sent]));
   delete env.PUSHOVER_TOKEN; delete env.PUSHOVER_USER; delete env.DISCORD_WEBHOOK_DRAFTS; delete env.DISCORD_WEBHOOK_UPDATES;
   globalThis.fetch = realFetch;
   console.log("update notices ok");
