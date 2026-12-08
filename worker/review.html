@@ -123,6 +123,7 @@ function setHeader(title, showBack, showTabs) {
 async function route() {
   const m = location.hash.match(/^#post-(\d+)(\/fix)?$/);
   try {
+    if (location.hash === "#fb-swap-test") return showSwapTest();
     if (m) return m[2] ? await showFix(Number(m[1])) : await showPost(Number(m[1]));
     if (state.tab === "logs") return await showLogs();
     if (state.tab === "prayers") return await showPrayers();
@@ -132,6 +133,16 @@ async function route() {
     if (state.tab === "settings") return await showSettings();
     await showList();
   } catch (e) { $("#main").innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+// TEMPORARY: owner-run Facebook image-swap test (#fb-swap-test). Remove with fbSwapTest in the Worker.
+function showSwapTest() {
+  $("#main").innerHTML = `<div class="box"><b>Facebook image-swap test</b><p class="small">Makes two unpublished test posts on your Page (nobody else can see them), tries to swap and add a photo, then deletes everything it made. Your live posts are not touched.</p><button class="btn" id="runswap">Run test</button><pre id="swapout" class="small" style="white-space:pre-wrap"></pre></div>`;
+  $("#runswap").onclick = async () => {
+    $("#runswap").disabled = true; $("#swapout").textContent = "Running… (about 30 seconds)";
+    try { const r = await api("fb-swap-test", {}); $("#swapout").textContent = JSON.stringify(r, null, 2); }
+    catch (e) { $("#swapout").textContent = "Error: " + e.message; }
+    $("#runswap").disabled = false;
+  };
 }
 window.addEventListener("hashchange", () => { state.busy = false; route(); });
 // AUTO-REFRESH: every 20 s while the page is visible, and right away when you come back to it.
