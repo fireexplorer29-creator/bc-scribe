@@ -27,6 +27,10 @@ The Worker keeps **one run at a time**: a run counts as in progress from the wak
 
 **No webhook on your platform?** Run the agent on a schedule instead (every 3 to 5 minutes) and leave `CLAUDE_FIRE_URL` unset. A run with nothing new calls `get_work`, sees nothing and writes "No new alerts." Alerts wait up to one interval longer.
 
+**Backup account** (optional): the same main task on a second Claude account, with its own trigger (`CLAUDE_FIRE_URL_BACKUP` / `CLAUDE_FIRE_TOKEN_BACKUP`) and its own connector secret (`MCP_SECRET_BACKUP`). The Worker switches to it when the main account's trigger refuses a wake or a woken run never starts (SETUP.md step 7).
+
+**Urgent runs**: an urgent alert that arrives while a run is going wakes the main task again; that second run's get_work says `run_as: "urgent"` and holds only the urgent alerts. The platform must allow two runs of the task at once (Claude scheduled tasks do); otherwise set Urgent run to off.
+
 **Light runs** (optional): a second, cheaper agent with the same prompt plus "LIGHT RUN." and its own trigger (`CLAUDE_FIRE_URL_LIGHT` / `CLAUDE_FIRE_TOKEN_LIGHT`). The Worker sends routine radio traffic there, and alerts and ongoing incidents to the main agent.
 
 ## The prompt

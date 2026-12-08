@@ -20,6 +20,7 @@ If a file you need is missing, or the scribe connector's tools are not available
 6. You do not delete drafts or posts, and you do not edit, commit or push the repository. If a rule looks wrong, say so in the run log.
 7. Every run ends with exactly one run log (runlog_write). The Worker treats the run as finished when it arrives.
 8. Work economically: make only the tool calls the profile's steps call for. No re-checking, no commentary between calls.
+9. URGENT RUN: when get_work returns run_as "urgent", another run is still working and you were started only for the urgent alerts get_work gave you. Use run "urgent" in claim, mark, release and runlog_write, follow the profile's URGENT RUN rules (its modules/urgent-run.md), and if the profile has none, handle only those alerts and skip radio batches and sweeps.
 
 ## The files
 - `CORE.md`: this file.
