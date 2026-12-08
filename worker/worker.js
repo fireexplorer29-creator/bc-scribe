@@ -3116,24 +3116,37 @@ async function savePostVersion(db, id, version, by, text, note) {
 }
 
 // The one place posts change. by = bot | owner | worker. expectVersion guards against overwriting.
+// The write only lands on the version it was read from (WHERE version = ...), so two writers at the same moment
+// (bot, owner, cron) can never silently overwrite each other. With an expected version a lost race is refused like
+// any other stale edit; without one, the change is re-applied to the newer row (up to 3 tries).
+function postConflict(id, cur) {
+  const who = cur.last_by === "owner" ? "the owner edited it" : `it was changed by ${cur.last_by}`;
+  return new Error(`post ${id} changed since you read it (${who}; now version ${cur.version}). Read it again with post_list and apply your change to the current text; never undo the owner's edits.`);
+}
 async function changePost(env, id, by, expectVersion, fields, note) {
   const db = await postsDb(env);
-  const cur = await db.prepare("SELECT * FROM posts WHERE id = ?1").bind(Number(id)).first();
-  if (!cur) throw new Error(`no post ${id}`);
-  if (expectVersion != null && Number(expectVersion) !== cur.version) {
-    const who = cur.last_by === "owner" ? "the owner edited it" : `it was changed by ${cur.last_by}`;
-    throw new Error(`post ${id} changed since you read it (${who}; now version ${cur.version}). Read it again with post_list and apply your change to the current text; never undo the owner's edits.`);
+  for (let attempt = 0; ; attempt++) {
+    const cur = await db.prepare("SELECT * FROM posts WHERE id = ?1").bind(Number(id)).first();
+    if (!cur) throw new Error(`no post ${id}`);
+    if (expectVersion != null && Number(expectVersion) !== cur.version) throw postConflict(id, cur);
+    const next = { ...cur, ...fields };
+    const version = cur.version + 1;
+    const ownerEdited = by === "owner" && fields.text != null && fields.text !== cur.text ? 1 : cur.owner_edited;
+    const done = await db.prepare(`UPDATE posts SET state = ?1, text = ?2, image = ?3, auto_post_at = ?4, fb_id = ?5, fb_url = ?6, published_at = ?7,
+        error = ?8, note = ?9, version = ?10, last_by = ?11, owner_edited = ?12, updated_at = ?13, incident_id = ?14, published_by = ?15
+        WHERE id = ?16 AND version = ?17 RETURNING id`)
+      .bind(next.state, next.text, next.image, next.auto_post_at, next.fb_id, next.fb_url, next.published_at,
+        next.error ?? null, next.note ?? null, version, by, ownerEdited, Date.now(), next.incident_id ?? null, next.published_by ?? null, cur.id, cur.version).first();
+    if (!done) {
+      if (expectVersion != null || attempt >= 2) throw postConflict(id, await db.prepare("SELECT * FROM posts WHERE id = ?1").bind(cur.id).first() || cur);
+      continue;
+    }
+    if (fields.text != null && fields.text !== cur.text) await savePostVersion(db, cur.id, version, by, next.text, note);
+    else if (fields.state && fields.state !== cur.state) await savePostVersion(db, cur.id, version, by, next.text, note || `state: ${cur.state} -> ${fields.state}`);
+    // An image-only change is history too (and counts toward the bot's live-edit limit).
+    else if (fields.image !== undefined && fields.image !== cur.image) await savePostVersion(db, cur.id, version, by, next.text, note || "image changed");
+    return await db.prepare("SELECT * FROM posts WHERE id = ?1").bind(cur.id).first();
   }
-  const next = { ...cur, ...fields };
-  const version = cur.version + 1;
-  const ownerEdited = by === "owner" && fields.text != null && fields.text !== cur.text ? 1 : cur.owner_edited;
-  await db.prepare(`UPDATE posts SET state = ?1, text = ?2, image = ?3, auto_post_at = ?4, fb_id = ?5, fb_url = ?6, published_at = ?7,
-      error = ?8, note = ?9, version = ?10, last_by = ?11, owner_edited = ?12, updated_at = ?13, incident_id = ?14, published_by = ?15 WHERE id = ?16`)
-    .bind(next.state, next.text, next.image, next.auto_post_at, next.fb_id, next.fb_url, next.published_at,
-      next.error ?? null, next.note ?? null, version, by, ownerEdited, Date.now(), next.incident_id ?? null, next.published_by ?? null, cur.id).run();
-  if (fields.text != null && fields.text !== cur.text) await savePostVersion(db, cur.id, version, by, next.text, note);
-  else if (fields.state && fields.state !== cur.state) await savePostVersion(db, cur.id, version, by, next.text, note || `state: ${cur.state} -> ${fields.state}`);
-  return await db.prepare("SELECT * FROM posts WHERE id = ?1").bind(cur.id).first();
 }
 
 // --- Facebook Graph API ---------------------------------------------------
@@ -3394,8 +3407,10 @@ async function publishPost(env, id, by, expectVersion) {
   if (!["draft", "scheduled", "failed"].includes(cur.state)) throw new Error(`post ${id} is ${cur.state}, not a draft`);
   if (expectVersion != null && Number(expectVersion) !== cur.version) throw new Error(`post ${id} changed since you opened it; reload`);
   // Claim it so two publishes can't race (cron + button).
-  const claim = await db.prepare("UPDATE posts SET state = 'publishing', updated_at = ?1 WHERE id = ?2 AND state = ?3 RETURNING id").bind(Date.now(), cur.id, cur.state).first();
-  if (!claim) throw new Error(`post ${id} is already being published`);
+  // The version moves too, so an edit read before the claim can't write the post back to its old state.
+  const claim = await db.prepare("UPDATE posts SET state = 'publishing', updated_at = ?1, version = version + 1 WHERE id = ?2 AND state = ?3 AND version = ?4 RETURNING id")
+    .bind(Date.now(), cur.id, cur.state, cur.version).first();
+  if (!claim) throw new Error(`post ${id} is already being published or just changed; reload`);
   try {
     let fb_id, fb_url, info = null, pages = null;
     if (usePubler(env)) ({ fb_id, fb_url } = await publerPublish(env, db, cur.text, safeParse(cur.image || "null")));
@@ -3582,11 +3597,20 @@ async function checkLiveDrift(env, db, cur, newText) {
 
 // Update a live post's text, keeping edits made on Facebook itself.
 async function updateLivePost(env, cur, by, newText, note) {
+  // Every step is tied to the version read: an edit from someone else in between (owner, bot) refuses this one
+  // instead of being overwritten on Facebook.
+  const db0 = await postsDb(env);
+  let ver = cur.version;
+  const stillAt = async () => {
+    const now = await db0.prepare("SELECT * FROM posts WHERE id = ?1").bind(cur.id).first();
+    if (!now || now.version !== ver) throw postConflict(cur.id, now || cur);
+  };
   if (String(cur.fb_id || "").startsWith("publer:")) {
     // Publer can't show edits made directly on Facebook, so this update overwrites them (docs/PUBLISHING.md).
     if (!publerReady(env)) throw new Error("Publer is not connected");
+    await stillAt();
     await publerEdit(env, cur.fb_id, newText);
-    return await changePost(env, cur.id, by, null, { text: newText }, note);
+    return await changePost(env, cur.id, by, ver, { text: newText }, note);
   }
   const pg = await primaryPage(env, cur);
   if (!pageReady(pg)) throw new Error(`Facebook is not connected (${pg.title})`);
@@ -3598,13 +3622,14 @@ async function updateLivePost(env, cur, by, newText, note) {
     // If the stored last line (a link line moved to a comment) isn't on Facebook, keep it in the stored text.
     const lastLine = String(cur.text).trim().split("\n").pop().trim();
     linkMoved = String(cur.text).trim().includes("\n") && !live.split("\n").some((x) => x.trim() === lastLine);
-    await changePost(env, cur.id, "owner", null, { text: linkMoved ? live.replace(/\s+$/, "") + "\n" + lastLine : live }, "edited on Facebook");
+    ver = (await changePost(env, cur.id, "owner", ver, { text: linkMoved ? live.replace(/\s+$/, "") + "\n" + lastLine : live }, "edited on Facebook")).version;
     if (by !== "owner") throw new Error(`post ${cur.id} was edited on Facebook by the owner. Read it again with post_list and apply your change to the current text.`);
   }
+  await stillAt();
   await fbEdit(env, cur.fb_id, linkMoved ? dropLastLine(newText) : newText, pg);
   if (multiPage(env)) await (await postsDb(env)).prepare("UPDATE post_pages SET text = ?1, error = NULL, updated_at = ?2 WHERE post_id = ?3 AND page = ?4").bind(newText, Date.now(), cur.id, pg.key).run();
   const skipped = await updateCopies(env, cur, by, newText);
-  return await changePost(env, cur.id, by, null, { text: newText }, skipped.length ? `${note || "updated"} (not updated on ${skipped.join(", ")}: see the review page)` : note);
+  return await changePost(env, cur.id, by, ver, { text: newText }, skipped.length ? `${note || "updated"} (not updated on ${skipped.join(", ")}: see the review page)` : note);
 }
 
 // --- Auto-post content gate ---------------------------------------------------
@@ -3622,14 +3647,25 @@ const AUTO_HOLD_LINK = /\bhttps?:\/\/|\bwww\.|\b[a-z0-9][a-z0-9-]*\.(?:com|net|o
 // An accidental shooting is always a draft (RULES.md GUNFIRE LABELS): it can turn out self-inflicted, or a child-welfare case.
 const AUTO_HOLD_ACCIDENTAL = /\baccidental(?:ly)? (?:shooting|discharge|gunshot|shot|discharged)\b|\bhunting accident\b|\bcleaning (?:a|his|her|their|the) (?:gun|rifle|pistol|shotgun|handgun|firearm)\b/i;
 const AUTO_HOLD_PHONE = /(?<![\d.])\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}(?!\d)/;
-function autoPostHold(env, text) {
-  const t = String(text || "").split(/\nInformation is from live scanner/)[0];
+// The map image's text lines are drawn onto the published photo, so they pass the same content checks as the text.
+function imageLines(image) {
+  const img = typeof image === "string" ? safeParse(image || "null") : image;
+  return img && typeof img === "object" ? ["l1", "l2", "l3"].map((k) => String(img[k] || "")).filter(Boolean).join("\n") : "";
+}
+function contentHold(t) {
   if (AUTO_HOLD_DEATH.test(t)) return "death or patient-condition wording";
   if (AUTO_HOLD_LOCKED.test(t)) return "LOCKED-topic wording";
   if (AUTO_HOLD_TRAIN_PERSON.test(t)) return "person struck by a train (always a draft)";
   if (AUTO_HOLD_ACCIDENTAL.test(t)) return "accidental shooting (always a draft)";
   if (AUTO_HOLD_PHONE.test(t)) return "phone number";
   if (AUTO_HOLD_LINK.test(t)) return "link or web address";
+  return null;
+}
+function autoPostHold(env, text, image = null) {
+  const t = String(text || "").split(/\nInformation is from live scanner/)[0];
+  const lines = imageLines(image);
+  if (lines) { const h = contentHold(lines); if (h) return `${h} in the map image text`; }
+  { const h = contentHold(t); if (h) return h; }
   const header = t.split("\n")[0].toLowerCase();
   for (const c of String(env.AUTO_POST_DRAFT_ONLY_COUNTIES || "").split(";").map((x) => x.trim().toLowerCase()).filter(Boolean)) {
     if (header.includes(c)) return "draft-only county";
@@ -3665,10 +3701,12 @@ async function notifyPost(env, row, event, note, prevText) {
       const hook = env.DISCORD_WEBHOOK_UPDATES || env.DISCORD_WEBHOOK_DRAFTS || env.DISCORD_WEBHOOK_URL;
       const live = row.state === "published";
       // Say what changed: a new UPDATE line, a reworded summary, a new first line, or a silent timeout close.
-      const ch = prevText == null ? { kind: "update", lines: updates.slice(-1) } : postChange(prevText, text);
-      const what = { update: "New update", timeout: "Closed (timed out)", header: "Relabeled", reworded: "Reworded" }[ch.kind];
-      const icon = { update: "🔄", timeout: "🕒", header: "🏷️", reworded: "✏️" }[ch.kind];
-      const detail = ch.kind === "update" ? (ch.lines.length ? ch.lines.join("\n") : "(summary changed)") : ch.kind === "header" ? header : postSummary(text) || "(summary changed)";
+      const ch = prevText == null ? { kind: "update", lines: updates.slice(-1) }
+        : prevText === text && /^🖼️/.test(String(note || "")) ? { kind: "image" } : postChange(prevText, text);
+      const what = { update: "New update", timeout: "Closed (timed out)", header: "Relabeled", reworded: "Reworded", image: "Image redrawn" }[ch.kind];
+      const icon = { update: "🔄", timeout: "🕒", header: "🏷️", reworded: "✏️", image: "🖼️" }[ch.kind];
+      const detail = ch.kind === "update" ? (ch.lines.length ? ch.lines.join("\n") : "(summary changed)") : ch.kind === "header" ? header
+        : ch.kind === "image" ? String(note).replace(/^🖼️\s*/, "") : postSummary(text) || "(summary changed)";
       const label = `${icon} ${live ? "Live post" : "Draft"} · ${what}`;
       // A bot edit to a live post also goes to the owner's phone (PUSHOVER_LIVE_EDIT_PRIORITY, default 0), except a
       // timeout close, which adds nothing new.
@@ -4056,7 +4094,7 @@ async function postsCron(env) {
   const db = await postsDb(env);
   const now = Date.now();
   if (publisherReady(env)) {
-    const due = await db.prepare("SELECT id, text, image FROM posts WHERE state = 'scheduled' AND auto_post_at <= ?1 ORDER BY id LIMIT 5").bind(now).all();
+    const due = await db.prepare("SELECT id, version, text, image FROM posts WHERE state = 'scheduled' AND auto_post_at <= ?1 ORDER BY id LIMIT 5").bind(now).all();
     // SAFETY: cap auto-posts per hour and per day (AUTO_POST_MAX_PER_HOUR, default 6; AUTO_POST_MAX_PER_DAY, default 30).
     // Over the cap, a due auto-post becomes a draft for the owner instead.
     const perHour = Number(env.AUTO_POST_MAX_PER_HOUR || 6), perDay = Number(env.AUTO_POST_MAX_PER_DAY || 30);
@@ -4064,26 +4102,29 @@ async function postsCron(env) {
     let hourN = (due.results || []).length ? await cnt(3600000) : 0, dayN = (due.results || []).length ? await cnt(86400000) : 0;
     for (const r of due.results || []) {
       if (hourN >= perHour || dayN >= perDay || String(env.AUTO_POST || "off").toLowerCase() !== "on") {
-        await changePost(env, r.id, "worker", null, { state: "draft", auto_post_at: null }, String(env.AUTO_POST || "off").toLowerCase() !== "on" ? "held: AUTO_POST is off" : "held: auto-post limit reached");
+        await changePost(env, r.id, "worker", r.version, { state: "draft", auto_post_at: null }, String(env.AUTO_POST || "off").toLowerCase() !== "on" ? "held: AUTO_POST is off" : "held: auto-post limit reached")
+          .catch((e) => console.warn("auto-post hold skipped (post changed; next minute)", r.id, String(e)));
         console.warn("auto-post held as draft", r.id);
         continue;
       }
-      const held = autoPostHold(env, r.text) || mapHold(env, r.image);
+      const held = autoPostHold(env, r.text, r.image) || mapHold(env, r.image);
       if (held) {
-        await changePost(env, r.id, "worker", null, { state: "draft", auto_post_at: null }, `held: ${held}`);
+        await changePost(env, r.id, "worker", r.version, { state: "draft", auto_post_at: null }, `held: ${held}`)
+          .catch((e) => console.warn("auto-post hold skipped (post changed; next minute)", r.id, String(e)));
         console.warn("auto-post held by content gate", r.id, held);
         continue;
       }
       hourN++; dayN++;
-      try { await publishPost(env, r.id, "worker"); console.log("auto-post published", r.id); }
+      // Publish exactly the version the gate just checked: if the bot changed it meanwhile, it waits a minute.
+      try { await publishPost(env, r.id, "worker", r.version); console.log("auto-post published", r.id); }
       catch (e) { console.error("auto-post failed", r.id, String(e)); }
     }
     await retryCopies(env, db).catch((e) => console.warn("copy retry", String(e)));
   }
   // A publish that died mid-way (Worker restart) is retried as failed after 5 minutes.
-  await db.prepare("UPDATE posts SET state = 'failed', error = 'publish interrupted; check Facebook before retrying' WHERE state = 'publishing' AND updated_at < ?1").bind(now - 5 * 60000).run();
+  await db.prepare("UPDATE posts SET state = 'failed', error = 'publish interrupted; check Facebook before retrying', version = version + 1 WHERE state = 'publishing' AND updated_at < ?1").bind(now - 5 * 60000).run();
   const staleH = Number(env.STALE_DRAFT_HOURS || 12);
-  await db.prepare("UPDATE posts SET state = 'expired', updated_at = ?1 WHERE state = 'draft' AND updated_at < ?2").bind(now, now - staleH * 3600000).run();
+  await db.prepare("UPDATE posts SET state = 'expired', updated_at = ?1, version = version + 1 WHERE state = 'draft' AND updated_at < ?2").bind(now, now - staleH * 3600000).run();
   // Ongoing incidents keep context wakes frequent.
   const idleMs = Number(env.ACTIVE_IDLE_MINUTES ?? 90) * 60000;
   const recent = await db.prepare("SELECT text FROM posts WHERE state IN ('draft', 'scheduled', 'published') AND updated_at > ?1").bind(now - idleMs).all();
@@ -4158,7 +4199,7 @@ async function postTool(name, a, env) {
     // sooner than AUTO_POST_DELAY_MINUTES (default 5), so the owner always has time to hold one.
     if (scheduled && String(env.AUTO_POST || "off").toLowerCase() !== "on") scheduled = false;
     if (scheduled) mins = Math.max(mins, Number(env.AUTO_POST_DELAY_MINUTES || 5), 1);
-    let held = scheduled ? autoPostHold(env, text) : null;
+    let held = scheduled ? autoPostHold(env, text, img) : null;
     // SAFETY: only a fresh incident may auto-post. An incident (or its first post) older than
     // AUTO_POST_MAX_AGE_MINUTES (default 60) stays a draft, so old drafts are never bulk-posted
     // when auto-posting is widened or new traffic touches them hours later.
@@ -4189,7 +4230,7 @@ async function postTool(name, a, env) {
     }
     const text = tidyPostText(String(a.text || "").trim(), cur.text);
     if (!text) throw new Error("text is required");
-    let row, mapNote = null;
+    let row, mapNote = null, imageNotice = null;
     const mergeImage = (img) => {
       // A partial image (e.g. only a new q) keeps the current lines and emoji instead of wiping them.
       const merged = { ...(safeParse(cur.image || "null") || {}), ...img };
@@ -4211,8 +4252,14 @@ async function postTool(name, a, env) {
         const { img, note } = await locateImage(env, mergeImage(a.image));
         const val = img ? JSON.stringify(img) : null;
         if (val !== row.image) {
+          // The same guards as a live text edit: content checks on the new image text, and the hourly limit.
+          const newLines = imageLines(img), oldLines = imageLines(row.image);
+          const bad = newLines !== oldLines ? contentHold(newLines) : null;
+          if (bad) throw new Error(`refused: the new image text for live post ${cur.id} has ${bad}. Leave the image as it is and say so in the run log.`);
+          if (row === cur) await checkLiveDrift(env, db, cur, text);
           row = await changePost(env, cur.id, "bot", row.version, { image: val }, "image redrawn");
           mapNote = [note, await swapLivePhoto(env, row)].filter(Boolean).join("; ") || "image redrawn";
+          imageNotice = `🖼️ ${mapNote}`;
         }
       }
     } else if (["draft", "scheduled", "failed"].includes(cur.state)) {
@@ -4231,6 +4278,7 @@ async function postTool(name, a, env) {
       throw new Error(`post ${cur.id} is ${cur.state}; it cannot be updated`);
     }
     if (row.text !== cur.text || cur.state !== "published") await notifyPost(env, row, "updated", null, cur.text);
+    else if (imageNotice) await notifyPost(env, row, "updated", imageNotice, cur.text);
     const checks = headerChecks(text);
     return { id: row.id, version: row.version, state: row.state, ...(checks.length ? { checks } : {}), ...(mapNote ? { image: mapNote } : {}) };
   }

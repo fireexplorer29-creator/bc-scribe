@@ -236,7 +236,8 @@ console.log("off:", (await mcp.call(null, "post_list", {}, { ...env })) && "");
   r = await upd(b, (t) => t.replace("is responding to", "responded to").replace(foot, "\n\nUPDATE 5:00 PM: Ashland FD has cleared the scene." + foot));
   if (typeof r === "string") throw new Error("real end refused: " + r);
   // A live post's image can be redrawn: saved for the review page (Facebook keeps its photo); an
-  // image-only change sends no notice and leaves the Facebook text alone.
+  // image-only change leaves the Facebook text alone and sends an "Image redrawn" notice.
+  env.LIVE_EDIT_MAX_PER_HOUR = "20";
   let c = await cur(b);
   r = await mcp("post_update", { id: b, version: c.version, text: c.text.replace("Ashland, Boyd", "Catlettsburg, Boyd"), image: { l3: "Catlettsburg, Boyd Co, KY", lat: "38.40480", lon: "-82.60100" } });
   if (typeof r === "string") throw new Error("live image update refused: " + r);
@@ -244,7 +245,17 @@ console.log("off:", (await mcp.call(null, "post_list", {}, { ...env })) && "");
   if (c.image.l3 !== "Catlettsburg, Boyd Co, KY" || c.image.lat !== "38.40480" || !/Catlettsburg/.test(c.text) || !/not swapped/.test(r.image)) throw new Error("live image not saved " + JSON.stringify([c.image, r]));
   sent.length = 0;
   r = await mcp("post_update", { id: b, version: c.version, text: c.text, image: { l2: "Second Street" } });
-  if (typeof r === "string" || (await cur(b)).image.l2 !== "Second Street" || sent.length) throw new Error("image-only live update " + JSON.stringify([r, sent]));
+  if (typeof r === "string" || (await cur(b)).image.l2 !== "Second Street" || sent.filter((x) => x[0] === "discord:8").length !== 1 || !/🖼️ Live post · Image redrawn/.test(sent.find((x) => x[0] === "discord:8")[1])) throw new Error("image-only live update " + JSON.stringify([r, sent]));
+  // Image text gets the same content checks as post text.
+  c = await cur(b);
+  r = await mcp("post_update", { id: b, version: c.version, text: c.text, image: { l2: "Call 606-555-0142" } });
+  if (typeof r !== "string" || !/phone number/.test(r)) throw new Error("phone number in live image text not refused " + JSON.stringify(r));
+  // and the hourly limit counts image swaps
+  env.LIVE_EDIT_MAX_PER_HOUR = "1";
+  c = await cur(b);
+  r = await mcp("post_update", { id: b, version: c.version, text: c.text, image: { l2: "2nd Street" } });
+  if (typeof r !== "string" || !/already edited/.test(r)) throw new Error("hourly limit not applied to image swaps " + JSON.stringify(r));
+  env.LIVE_EDIT_MAX_PER_HOUR = "20";
   // Published with a map (attached photo): a redrawn image is swapped on Facebook and checked.
   env.IMAGE_BASE = "https://img.example/map.png";
   const cr = await mcp("post_create", { text: `🚗 Vehicle Crash · 300 block of Third Street · Ashland, Boyd County, KY · Dec 5, 2026, 2:00 PM\n\nAshland FD is responding to a crash.` + foot, image: { e: "🚗", l1: "VEHICLE CRASH", l2: "Third Street", l3: "Ashland, Boyd Co, KY", mode: "pin", lat: "38.47840", lon: "-82.63794" } });
@@ -266,8 +277,26 @@ console.log("off:", (await mcp.call(null, "post_list", {}, { ...env })) && "");
   c = await cur(cr.id);
   const sv = await rv("save", { id: cr.id, version: c.version, text: c.text, image: { ...c.image, l2: "Third Street" }, image_set: true });
   if (sv[0] !== 200 || !/image swapped on Facebook/.test(sv[1].image)) throw new Error("review swap " + JSON.stringify(sv));
-  delete env.IMAGE_BASE;
+  delete env.IMAGE_BASE; delete env.LIVE_EDIT_MAX_PER_HOUR;
   delete env.PUSHOVER_TOKEN; delete env.PUSHOVER_USER; delete env.DISCORD_WEBHOOK_DRAFTS; delete env.DISCORD_WEBHOOK_UPDATES;
   globalThis.fetch = realFetch;
   console.log("update notices ok");
+}
+
+// Image text passes the auto-post content gate; writes never overwrite each other; the cron publishes
+// only the version its gate checked.
+{
+  const r = await mcp("post_create", { text: "🚗 Vehicle Crash · Q\n\nAshland FD is responding.", auto_post_minutes: 10, image: { e: "🚗", l1: "VEHICLE CRASH", l2: "visit example.com", l3: "Q", mode: "pin", lat: "38.4", lon: "-82.6" } });
+  if (r.state !== "draft" || !/map image text/.test(r.held || "")) throw new Error("image text not gated: " + JSON.stringify(r));
+  // a scheduled post edited after the cron read it: the stale publish is refused, nothing goes out unchecked
+  const s1 = await mcp("post_create", { text: "🚗 Vehicle Crash · R\n\nAshland FD is responding.", auto_post_minutes: 10 });
+  if (s1.state !== "scheduled") throw new Error("not scheduled " + JSON.stringify(s1));
+  const v1 = sq.prepare("SELECT version FROM posts WHERE id = ?").get(s1.id).version;
+  sq.prepare("UPDATE posts SET version = version + 1, text = text || '\nUPDATE: x' WHERE id = ?").run(s1.id); // the bot's edit lands
+  // a write based on the old version is refused instead of overwriting
+  const pl = (await mcp("post_list", {})).posts.find((x) => x.id === s1.id);
+  const stale = await mcp("post_update", { id: s1.id, version: v1, text: "🚗 Vehicle Crash · R\n\nstale" });
+  if (typeof stale !== "string" || !/changed since you read it/.test(stale)) throw new Error("stale write accepted " + JSON.stringify(stale));
+  if (!/UPDATE: x/.test(sq.prepare("SELECT text FROM posts WHERE id = ?").get(s1.id).text) || pl.version !== v1 + 1) throw new Error("edit lost");
+  console.log("races ok");
 }
