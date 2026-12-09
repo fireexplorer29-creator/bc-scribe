@@ -26,6 +26,10 @@ function replaceChecked(from, to, expected) {
   code = code.replaceAll(from, to);
 }
 
+// Upstream now handles TIMEZONE natively. Retain legacy patches until sync succeeds.
+if (code.includes('const DEFAULT_ZONE = "America/New_York";') && code.includes("env.TIMEZONE") && code.includes("timeZone: ZONE")) {
+  if (code.includes('timeZone: "America/New_York"')) throw new Error("Mixed upstream timezone implementations");
+} else {
 replaceChecked(
   'timeZone: "America/New_York"',
   'timeZone: env.TIMEZONE || "America/New_York"',
@@ -104,6 +108,8 @@ if (/\blocalTime\((?!env, )/.test(code)) {
 
 if (/\bformatLocalTime\((?!env, )/.test(code)) {
   throw new Error("Unrecognized formatLocalTime call detected.");
+}
+
 }
 
 // Evaluate the original transcript before replacing it with a diagnostic string.
