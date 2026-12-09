@@ -1,11 +1,16 @@
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 
+import { addInitialDispatch } from "./build-initial-dispatch.mjs";
+import { compileInitialReferences } from "./initial-reference-build.mjs";
+
 const source = new URL("../worker/worker.js", import.meta.url);
 const directory = new URL("./generated/", import.meta.url);
 const output = new URL("worker.mjs", directory);
 
 mkdirSync(directory, { recursive: true });
 rmSync(output, { force: true });
+const referencesOutput = new URL("initial-references.mjs", directory);
+rmSync(referencesOutput, { force: true });
 
 let code = readFileSync(source, "utf8").replace(/\r\n/g, "\n");
 
@@ -98,5 +103,11 @@ ${autoHoldSignature}
   const countyHold = bcCountyHold(env, text);
   if (countyHold) return countyHold;`, 1);
 
+code = addInitialDispatch(code);
+const references = compileInitialReferences(
+  readFileSync(new URL("./channels.csv", import.meta.url), "utf8"),
+  readFileSync(new URL("./listen_links.csv", import.meta.url), "utf8"),
+);
+writeFileSync(referencesOutput, "export const initialReferences = " + JSON.stringify(references) + ";\n");
 writeFileSync(output, code);
 console.log("Built BC Scribe Worker with publishing safeguards");
