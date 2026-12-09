@@ -124,8 +124,11 @@ replaceChecked(
 }
 
 // Recover only untouched alerts, retaining their original metadata and size limit.
+const nativePollRecovery = '    const junk = junkReason(r.transcript);\n    let kw = null;';
+const legacyPollRecovery = '    const junk = junkReason(r.transcript);\n    if (junk && !pending) continue;';
+const recoveryAnchor = code.includes(nativePollRecovery) ? nativePollRecovery : legacyPollRecovery;
 replaceChecked(
-  '    const junk = junkReason(r.transcript);\n    if (junk && !pending) continue;',
+  recoveryAnchor,
   `    const junk = junkReason(r.transcript);
     if (!junk && r.callId != null && String(env.BC_RECOVER_TRANSCRIPTS || "").toLowerCase() === "on") {
       const db = await store(env);
@@ -145,7 +148,7 @@ replaceChecked(
         continue;
       }
     }
-    if (junk && !pending) continue;`,
+    ` + recoveryAnchor.split("\n").slice(1).join("\n"),
   1
 );
 
