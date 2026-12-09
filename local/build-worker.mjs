@@ -112,12 +112,16 @@ if (/\bformatLocalTime\((?!env, )/.test(code)) {
 
 }
 
+// Native upstream deferral checks raw transcript quality before rewriting it.
+if (!code.includes('const noTextYet = webhookJunk === "empty" || webhookJunk === "tone placeholder";') || !code.includes('if (noTextYet && callId != null && canWaitForTranscript(env))')) {
 // Evaluate the original transcript before replacing it with a diagnostic string.
 replaceChecked(
   '  const webhookJunk = junkReason(alert.transcription);\n  if (webhookJunk) alert.transcription = `(tones were sent, but the transcript was unreadable: ${webhookJunk})`;\n  const hasText = String(alert.transcription || "").trim().length > 0;',
   '  const hasText = String(alert.transcription || "").trim().length > 0;\n  const webhookJunk = junkReason(alert.transcription);\n  if (webhookJunk) alert.transcription = `(tones were sent, but the transcript was unreadable: ${webhookJunk})`;',
   1
 );
+
+}
 
 // Recover only untouched alerts, retaining their original metadata and size limit.
 replaceChecked(
