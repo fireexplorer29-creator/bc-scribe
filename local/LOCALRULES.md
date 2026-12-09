@@ -31,6 +31,7 @@ SETTINGS
 - STORM_END_HOURS: 2   (storm mode ends this long after the last storm call)
 
 CATEGORIES (what each kind of incident does on this page; RULES.md FILTER says what each one covers)
+- When post_create exposes a category field, pass the matching key below. Use unknown if the incident type is uncertain.
 post = a private draft for review · auto = a draft that may auto-post when AUTO-POST's conditions are met · skip = never posted
 - structure_fire: post      (set to auto to let confirmed working fires auto-post)
 - vehicle_fire: post
