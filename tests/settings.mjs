@@ -18,7 +18,7 @@ globalThis.fetch = async (u, init = {}) => {
     fbTokens.push(params.get("access_token"));
     return new Response(JSON.stringify({ name: "Page " + u.split("/")[4].split("?")[0] }));
   }
-  if (u.startsWith("https://api.weather.gov/")) { wxZones = new URL(u).searchParams.get("zone"); return new Response(JSON.stringify({ features: [] })); }
+  if (u.startsWith("https://api.weather.gov/")) { wxZones = new URL(u).searchParams.get("area"); return new Response(JSON.stringify({ features: [] })); }
   return new Response("{}");
 };
 const KEY = "k".repeat(40);
@@ -107,6 +107,21 @@ r = await save({ CLAUDE_FIRE_URL: "https://api.example/fire" }); // same address
 assert.equal(r[0], 200, JSON.stringify(r));
 r = await save({ CLAUDE_FIRE_URL: "https://new.example/fire", CLAUDE_FIRE_TOKEN: "new-token" });
 assert.equal(r[0], 200, JSON.stringify(r));
+// Clearing the panel secret must not hand Cloudflare's secret to the panel address.
+r = await save({ CLAUDE_FIRE_TOKEN: "" });
+assert.equal(r[0], 400); assert.match(r[1].error, /clear .* too/);
+// Even with a panel address and no panel secret in D1 (written some other way), Cloudflare's token is not merged in.
+{
+  const row = sq.prepare("SELECT * FROM settings WHERE key = 'CLAUDE_FIRE_TOKEN'").get();
+  sq.prepare("DELETE FROM settings WHERE key = 'CLAUDE_FIRE_TOKEN'").run();
+  await save({ CLAUDE_FIRE_TOKEN: "" }); // reloads the settings cache (nothing to clear now)
+  const body = JSON.stringify(await (await W.fetch(new Request("https://x/status", { headers: { "X-Status-Secret": "t" } }), env, {})).json());
+  assert.match(body, /"CLAUDE_FIRE":"MISSING"/, "panel address alone gets no Cloudflare token: " + body.slice(0, 300));
+  const cols = Object.keys(row); sq.prepare(`INSERT INTO settings (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})`).run(...cols.map((c) => row[c]));
+  await save({ CLAUDE_FIRE_TOKEN: "" }).catch(() => {}); // reload the cache again (refused: the address differs)
+  const body2 = JSON.stringify(await (await W.fetch(new Request("https://x/status", { headers: { "X-Status-Secret": "t" } }), env, {})).json());
+  assert.match(body2, /"CLAUDE_FIRE":"set"/);
+}
 
 // SETTINGS_LOCK pins a setting to Cloudflare; SETTINGS_PANEL=off ignores the panel.
 const locked = { ...env, SETTINGS_LOCK: "PAGE_NAME, AUTO_POST" };
@@ -123,6 +138,14 @@ assert.ok(html2.includes("Cloudflare Name · Review"));
 const accessEnv = { ...env, ACCESS_TEAM: "team", ACCESS_AUD: "aud", REVIEW_TOKEN_FALLBACK: "on" };
 v = await view(accessEnv);
 assert.equal(v.can_write, false);
+r = await rv("publish", { id: 1 }, accessEnv);
+assert.equal(r[0], 403, "token fallback cannot publish when Access is set up"); assert.match(r[1].error, /Read only/);
+r = await rv("discard", { id: 1 }, accessEnv);
+assert.equal(r[0], 403);
+r = await rv("stats?refresh=1", null, accessEnv);
+assert.equal(r[0], 403, "token fallback cannot start a stats refresh through GET");
+r = await rv("prayers?scan=start", null, accessEnv);
+assert.equal(r[0], 403, "token fallback cannot start a prayer scan through GET");
 r = await save({ PAGE_NAME: "Nope" }, accessEnv);
 assert.equal(r[0], 403);
 // Cross-site requests are refused as for every review API call.
@@ -202,7 +225,7 @@ assert.equal(item(await view(trimmed), "DISCORD_WEBHOOK_URL").source, "panel");
 // Weather: with WX_COUNTIES empty the coverage counties are checked, as NWS county codes.
 kv.clear();
 await cron({ ...env, WEATHER: "on" });
-assert.equal(wxZones, "OHC145,OHC053,KYC019");
+assert.equal(wxZones, "OH,KY");
 
 // Bot rules and categories: validated, handed to the bot by get_work as owner_settings (with the Worker's auto-post
 // settings, county lists and Pages); sensitive categories can't auto-post; contradictions are reported with a fix.
@@ -223,6 +246,14 @@ assert.equal(os.AUTO_POST_COUNTIES, "Scioto County, OH; Pike County, KY");
 assert.equal(os.DRAFT_ONLY_COUNTIES, "every county not in AUTO_POST_COUNTIES");
 assert.ok(!("SERIOUS_AUTO_POST" in os), "a rule not set here follows LOCALRULES.md");
 assert.ok(!("AUTO_POST_DELAY_MINUTES" in os), "an unset delay never replaces LOCALRULES.md's");
+// gas_leak_hazmat was split in two: a value saved under the old name applies to both new categories unless they have their own.
+sq.prepare("INSERT INTO settings (key, value, secret, updated_at, updated_by) VALUES ('CATEGORY_GAS_LEAK_HAZMAT', 'skip', 0, 1, 'owner')").run();
+r = await save({ CATEGORY_HAZMAT: "auto" });
+assert.equal(r[0], 200, JSON.stringify(r));
+const osg = (await mcp("get_work")).owner_settings;
+assert.equal(osg.CATEGORIES.gas_leak, "skip");
+assert.equal(osg.CATEGORIES.hazmat, "auto");
+assert.ok(!("gas_leak_hazmat" in osg.CATEGORIES));
 r = await save({ AUTO_POST_COUNTIES: null });
 const os2 = (await mcp("get_work")).owner_settings;
 assert.ok(!("AUTO_POST_COUNTIES" in os2) && !("DRAFT_ONLY_COUNTIES" in os2), "no county list set: LOCALRULES.md's list applies, never 'all'");
@@ -240,4 +271,12 @@ for (let i = 0; i < 5 && v.checks.some((c) => c.fix); i++) { const c = v.checks.
 assert.equal(v.checks.length, 0, JSON.stringify(v.checks));
 assert.ok(item(v, "COVERAGE_COUNTIES").value.includes("Pike County, KY") && item(v, "WX_COUNTIES").source === "default");
 
+// NWS alert picker: per-type modes, never Special Weather Statements, de-duped, all-off stores "none".
+r = await save({ WX_POST_EVENTS: "Special Weather Statement=auto" }); assert.equal(r[0], 400);
+r = await save({ WX_POST_EVENTS: "Tornado Warning=sometimes" }); assert.equal(r[0], 400);
+r = await save({ WX_POST_EVENTS: "Flood Warning=auto; flood warning=draft; Red Flag Warning=draft" }); assert.equal(r[0], 200);
+assert.equal(item(await view(), "WX_POST_EVENTS").value, "Flood Warning=auto; Red Flag Warning=draft");
+assert.ok(Array.isArray(item(await view(), "WX_POST_EVENTS").catalog));
+r = await save({ WX_POST_EVENTS: "Flood Warning=off" }); assert.equal(r[0], 200);
+assert.equal(item(await view(), "WX_POST_EVENTS").value, "none");
 console.log("settings: all checks passed");

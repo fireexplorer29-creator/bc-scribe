@@ -7,16 +7,19 @@ function stmt(sql, args = []) { return { bind: (...a) => stmt(sql, a), _sql: sql
 const DB = { prepare: (sql) => stmt(sql), async batch(list) { for (const s of list) sq.prepare(s._sql).run(...s._args); return []; } };
 const kv = new Map();
 const SEEN = { async get(k) { return kv.get(k) ?? null; }, async put(k, v) { kv.set(k, String(v)); }, async delete(k) { kv.delete(k); }, async list() { return { keys: [] }; } };
-let fbText = {}; let fbLog = [];
+let fbText = {}; let fbLog = []; const fbMedia = {}; let fbMediaN = 0, fbNoSwap = false;
 globalThis.fetch = async (u, init = {}) => {
   u = String(u);
   if (u.startsWith("https://graph.facebook.com/")) {
     const path = u.split("/").slice(4).join("/").split("?")[0];
     const params = new URLSearchParams(init.body || u.split("?")[1] || "");
     fbLog.push(`${init.method || "GET"} ${path}`);
+    if (path.endsWith("/photos") && params.get("published") === "false") return new Response(JSON.stringify({ id: "M_" + (++fbMediaN) }));
     if (path.endsWith("/photos")) { fbText["P_1"] = params.get("message"); return new Response(JSON.stringify({ id: "photo1", post_id: "P_1" })); }
+    if (path.endsWith("/feed") && params.get("attached_media")) { const id = "A_" + (++fbMediaN); fbText[id] = params.get("message"); fbMedia[id] = JSON.parse(params.get("attached_media"))[0].media_fbid; return new Response(JSON.stringify({ id })); }
     if (path.endsWith("/feed")) { fbText["P_2"] = params.get("message"); return new Response(JSON.stringify({ id: "P_2" })); }
-    if ((init.method || "GET") === "GET") { const f = params.get("fields"); return new Response(JSON.stringify(f === "message" ? { message: fbText[path] } : { permalink_url: "https://fb/" + path })); }
+    if ((init.method || "GET") === "GET") { const f = params.get("fields") || ""; return new Response(JSON.stringify(f === "message" ? { message: fbText[path] } : f.startsWith("attachments") ? { attachments: { data: fbMedia[path] ? [{ target: { id: fbMedia[path] } }] : [] } } : { permalink_url: "https://fb/" + path })); }
+    if (params.get("attached_media")) { if (!fbNoSwap) fbMedia[path] = JSON.parse(params.get("attached_media"))[0].media_fbid; return new Response(JSON.stringify({ success: true })); }
     fbText[path] = params.get("message"); return new Response(JSON.stringify({ success: true }));
   }
   if (u.includes("map.png")) return new Response("PNG", { headers: { "Content-Type": "image/png" } });
@@ -133,4 +136,167 @@ console.log("off:", (await mcp.call(null, "post_list", {}, { ...env })) && "");
     if (r.state !== "draft" || !/LOCKED/.test(r.held || "")) throw new Error("juvenile suspect not held: " + bad + " " + JSON.stringify(r));
   }
   console.log("juvenile hold ok");
+}
+
+// Auto-posts with a link or web address are held as drafts; ordinary wording (St., Rt., a.m., Dr.) is not.
+{
+  const ap = async (body) => (await mcp("post_create", { text: "🚗 Vehicle Crash · Q\n\n" + body, auto_post_minutes: 10 }));
+  for (const ok of ["Crews responded to Main St. near Rt. 23 at 7 a.m.", "Dr. Smith Road is closed.", "The crash was at mile 3.5 on US 23."]) {
+    const r = await ap(ok);
+    if (r.state !== "scheduled") throw new Error("plain text held as a link: " + ok + " " + JSON.stringify(r));
+  }
+  for (const bad of ["Details at https://example.org/x", "See www.example.net for more.", "Donate at example.com today.", "Visit bit.ly/abc"]) {
+    const r = await ap(bad);
+    if (r.state !== "draft" || !/link/.test(r.held || "")) throw new Error("link not held: " + bad + " " + JSON.stringify(r));
+  }
+  console.log("link hold ok");
+}
+
+// Accidental shootings are always drafts.
+{
+  for (const bad of ["🚓 Accidental Shooting · Q\n\nA juvenile male was reported with a gunshot wound.", "🚓 Shooting · Q\n\nEMS responded to an accidental discharge.", "🚓 Shooting · Q\n\nA man was hurt in a hunting accident."]) {
+    const r = await mcp("post_create", { text: bad, auto_post_minutes: 10 });
+    if (r.state !== "draft" || !/accidental/.test(r.held || "")) throw new Error("accidental shooting not held: " + bad + " " + JSON.stringify(r));
+  }
+  const ok = await mcp("post_create", { text: "🚓 Shooting · Q\n\nAn adult male was reported with a gunshot wound.", auto_post_minutes: 10 });
+  if (ok.state !== "scheduled") throw new Error("plain shooting held: " + JSON.stringify(ok));
+  console.log("accidental hold ok");
+}
+
+// Live-post limits over several bot edits: a phone notice for each, at most LIVE_EDIT_MAX_PER_HOUR an hour,
+// and a cap on how far the bot's edits together move the post from the text a person approved.
+{
+  const foot = "\n\nInformation is from live scanner transcriptions and may not be complete or accurate.";
+  const t0 = "🔥 Structure Fire · 100 block of Test Street · Ashland, Boyd County, KY · Dec 5, 2026, 1:00 PM\n\nAshland FD is responding." + foot;
+  const c = await mcp("post_create", { text: t0, image: { e: "🔥", l1: "STRUCTURE FIRE", l3: "Ashland, Boyd Co, KY", mode: "block", q: "100 Test Street, Ashland, KY" } });
+  const pv = (await rv("post?id=" + c.id))[1];
+  const pub = await rv("publish", { id: c.id, version: pv.version, text: pv.text });
+  if (pub[0] !== 200) throw new Error("publish failed " + JSON.stringify(pub));
+  const pushes = []; const realFetch = globalThis.fetch;
+  globalThis.fetch = async (u, init = {}) => { if (String(u).includes("pushover")) { pushes.push(new URLSearchParams(init.body).get("title")); return new Response("{}"); } return realFetch(u, init); };
+  env.PUSHOVER_TOKEN = "pt"; env.PUSHOVER_USER = "pu";
+  const edit = async (line) => { const cur = (await mcp("post_list", {})).posts.find((x) => x.id === c.id); return mcp("post_update", { id: c.id, version: cur.version, text: cur.text.replace(foot, `\n\n${line}` + foot) }); };
+  for (let i = 1; i <= 3; i++) { const r = await edit(`UPDATE 1:0${i} PM: Update number ${i}.`); if (typeof r === "string") throw new Error("edit " + i + " refused: " + r); }
+  if (pushes.filter((x) => /Live post · New update/.test(x)).length !== 3) throw new Error("expected 3 live-edit pushes, got " + JSON.stringify(pushes));
+  const r4 = await edit("UPDATE 1:04 PM: Update number 4.");
+  if (typeof r4 !== "string" || !/edited 3 times by the bot in the last hour/.test(r4)) throw new Error("4th edit within the hour not refused: " + JSON.stringify(r4));
+  // drift: with the hourly limit raised, small edits still stop once they add up past LIVE_EDIT_TOTAL_ADD
+  env.LIVE_EDIT_MAX_PER_HOUR = "50"; env.LIVE_EDIT_TOTAL_ADD = "300";
+  let refused = null;
+  for (let i = 5; i <= 12 && !refused; i++) { const r = await edit(`UPDATE 1:${10 + i} PM: Another small detail about the scene, number ${i}.`); if (typeof r === "string") refused = r; }
+  if (!refused || !/since a person last approved it/.test(refused)) throw new Error("drift cap not enforced: " + refused);
+  // an owner edit resets the baseline
+  const cur = (await rv("post?id=" + c.id))[1];
+  const os = await rv("save", { id: c.id, version: cur.version, text: cur.text.replace("Ashland FD is responding.", "Ashland FD responded.") });
+  if (os[0] !== 200) throw new Error("owner save failed " + JSON.stringify(os));
+  const after = await edit("UPDATE 2:00 PM: The fire is out.");
+  if (typeof after === "string") throw new Error("edit after owner approval refused: " + after);
+  delete env.LIVE_EDIT_MAX_PER_HOUR; delete env.LIVE_EDIT_TOTAL_ADD; delete env.PUSHOVER_TOKEN; delete env.PUSHOVER_USER;
+  globalThis.fetch = realFetch;
+  console.log("live edit limits ok");
+}
+
+// Notices say what changed; the timeout's past-tense switch pushes nothing; a live post quiet for
+// LIVE_TIMEOUT_HOURS is never timed out; edits go to DISCORD_WEBHOOK_UPDATES when set.
+{
+  const foot = "\n\nInformation is from live scanner transcriptions and may not be complete or accurate.";
+  const mk = async (place) => {
+    const c = await mcp("post_create", { text: `🚗 Vehicle Crash · ${place} · Ashland, Boyd County, KY · Dec 5, 2026, 1:00 PM\n\nAshland FD is responding to a crash.` + foot });
+    const pv = (await rv("post?id=" + c.id))[1];
+    if ((await rv("publish", { id: c.id, version: pv.version, text: pv.text }))[0] !== 200) throw new Error("publish failed");
+    return c.id;
+  };
+  const sent = []; const realFetch = globalThis.fetch;
+  globalThis.fetch = async (u, init = {}) => {
+    if (String(u).includes("pushover")) { sent.push(["push", new URLSearchParams(init.body).get("title")]); return new Response("{}"); }
+    if (String(u).includes("discord.com")) { const b = JSON.parse(init.body); sent.push(["discord:" + String(u).split("/")[5], b.embeds?.[0]?.title || b.content, b.embeds?.[0]?.description]); return new Response(null, { status: 204 }); }
+    return realFetch(u, init);
+  };
+  env.PUSHOVER_TOKEN = "pt"; env.PUSHOVER_USER = "pu"; env.DISCORD_WEBHOOK_DRAFTS = "https://discord.com/api/webhooks/7/d"; env.DISCORD_WEBHOOK_UPDATES = "https://discord.com/api/webhooks/8/u";
+  const cur = async (id) => (await mcp("post_list", {})).posts.find((x) => x.id === id);
+  const upd = async (id, f) => { const c = await cur(id); return mcp("post_update", { id, version: c.version, text: f(c.text) }); };
+  const a = await mk("100 block of First Street");
+  sent.length = 0;
+  let r = await upd(a, (t) => t.replace(foot, "\n\nUPDATE 1:20 PM: One person was taken to the hospital." + foot));
+  if (typeof r === "string") throw new Error(r);
+  const u1 = sent.find((x) => x[0] === "discord:8");
+  if (!u1 || !/🔄 Live post · New update/.test(u1[1]) || !/taken to the hospital/.test(u1[2]) || sent.some((x) => x[0] === "discord:7")) throw new Error("update notice " + JSON.stringify(sent));
+  if (!sent.some((x) => x[0] === "push")) throw new Error("live update should push");
+  sent.length = 0;
+  r = await upd(a, (t) => t.replace("is responding to", "responded to"));
+  if (typeof r === "string") throw new Error("fresh timeout refused: " + r);
+  const u2 = sent.find((x) => x[0] === "discord:8");
+  if (!u2 || !/🕒 Live post · Closed \(timed out\)/.test(u2[1]) || !/responded to a crash/.test(u2[2])) throw new Error("timeout notice " + JSON.stringify(sent));
+  if (sent.some((x) => x[0] === "push")) throw new Error("timeout close should not push");
+  // quiet 4 hours: the timeout is refused, a real end still goes through
+  const b = await mk("200 block of Second Street");
+  sq.prepare("UPDATE posts SET updated_at = ? WHERE id = ?").run(Date.now() - 4 * 3600000, b);
+  r = await upd(b, (t) => t.replace("is responding to", "responded to"));
+  if (typeof r !== "string" || !/quiet more than 3 hours/.test(r)) throw new Error("old live timeout not refused: " + JSON.stringify(r));
+  r = await upd(b, (t) => t.replace("is responding to", "responded to").replace(foot, "\n\nUPDATE 5:00 PM: Ashland FD has cleared the scene." + foot));
+  if (typeof r === "string") throw new Error("real end refused: " + r);
+  // A live post's image can be redrawn: saved for the review page (Facebook keeps its photo); an
+  // image-only change leaves the Facebook text alone and sends an "Image redrawn" notice.
+  env.LIVE_EDIT_MAX_PER_HOUR = "20";
+  let c = await cur(b);
+  r = await mcp("post_update", { id: b, version: c.version, text: c.text.replace("Ashland, Boyd", "Catlettsburg, Boyd"), image: { l3: "Catlettsburg, Boyd Co, KY", lat: "38.40480", lon: "-82.60100" } });
+  if (typeof r === "string") throw new Error("live image update refused: " + r);
+  c = await cur(b);
+  if (c.image.l3 !== "Catlettsburg, Boyd Co, KY" || c.image.lat !== "38.40480" || !/Catlettsburg/.test(c.text) || !/not swapped/.test(r.image)) throw new Error("live image not saved " + JSON.stringify([c.image, r]));
+  sent.length = 0;
+  r = await mcp("post_update", { id: b, version: c.version, text: c.text, image: { l2: "Second Street" } });
+  if (typeof r === "string" || (await cur(b)).image.l2 !== "Second Street" || sent.filter((x) => x[0] === "discord:8").length !== 1 || !/🖼️ Live post · Image redrawn/.test(sent.find((x) => x[0] === "discord:8")[1])) throw new Error("image-only live update " + JSON.stringify([r, sent]));
+  // Image text gets the same content checks as post text.
+  c = await cur(b);
+  r = await mcp("post_update", { id: b, version: c.version, text: c.text, image: { l2: "Call 606-555-0142" } });
+  if (typeof r !== "string" || !/phone number/.test(r)) throw new Error("phone number in live image text not refused " + JSON.stringify(r));
+  // and the hourly limit counts image swaps
+  env.LIVE_EDIT_MAX_PER_HOUR = "1";
+  c = await cur(b);
+  r = await mcp("post_update", { id: b, version: c.version, text: c.text, image: { l2: "2nd Street" } });
+  if (typeof r !== "string" || !/already edited/.test(r)) throw new Error("hourly limit not applied to image swaps " + JSON.stringify(r));
+  env.LIVE_EDIT_MAX_PER_HOUR = "20";
+  // Published with a map (attached photo): a redrawn image is swapped on Facebook and checked.
+  env.IMAGE_BASE = "https://img.example/map.png";
+  const cr = await mcp("post_create", { text: `🚗 Vehicle Crash · 300 block of Third Street · Ashland, Boyd County, KY · Dec 5, 2026, 2:00 PM\n\nAshland FD is responding to a crash.` + foot, image: { e: "🚗", l1: "VEHICLE CRASH", l2: "Third Street", l3: "Ashland, Boyd Co, KY", mode: "pin", lat: "38.47840", lon: "-82.63794" } });
+  const pv = (await rv("post?id=" + cr.id))[1];
+  if ((await rv("publish", { id: cr.id, version: pv.version, text: pv.text }))[0] !== 200) throw new Error("publish with map failed");
+  const fbId = sq.prepare("SELECT fb_id FROM posts WHERE id = ?").get(cr.id).fb_id;
+  if (!/^A_/.test(fbId) || !fbMedia[fbId]) throw new Error("not posted as an attached photo: " + fbId);
+  const first = fbMedia[fbId];
+  c = await cur(cr.id);
+  r = await mcp("post_update", { id: cr.id, version: c.version, text: c.text.replace("Ashland, Boyd", "Catlettsburg, Boyd"), image: { l3: "Catlettsburg, Boyd Co, KY" } });
+  if (typeof r === "string" || !/image swapped on Facebook/.test(r.image) || fbMedia[fbId] === first) throw new Error("swap " + JSON.stringify([r, fbMedia[fbId], first]));
+  // Facebook accepts the call but keeps the old photo: reported, not claimed as swapped.
+  fbNoSwap = true;
+  c = await cur(cr.id);
+  r = await mcp("post_update", { id: cr.id, version: c.version, text: c.text, image: { l2: "Third St" } });
+  if (typeof r === "string" || !/did not show the new photo/.test(r.image)) throw new Error("unverified swap " + JSON.stringify(r));
+  fbNoSwap = false;
+  // Review page: the save answer says whether it was swapped.
+  c = await cur(cr.id);
+  const sv = await rv("save", { id: cr.id, version: c.version, text: c.text, image: { ...c.image, l2: "Third Street" }, image_set: true });
+  if (sv[0] !== 200 || !/image swapped on Facebook/.test(sv[1].image)) throw new Error("review swap " + JSON.stringify(sv));
+  delete env.IMAGE_BASE; delete env.LIVE_EDIT_MAX_PER_HOUR;
+  delete env.PUSHOVER_TOKEN; delete env.PUSHOVER_USER; delete env.DISCORD_WEBHOOK_DRAFTS; delete env.DISCORD_WEBHOOK_UPDATES;
+  globalThis.fetch = realFetch;
+  console.log("update notices ok");
+}
+
+// Image text passes the auto-post content gate; writes never overwrite each other; the cron publishes
+// only the version its gate checked.
+{
+  const r = await mcp("post_create", { text: "🚗 Vehicle Crash · Q\n\nAshland FD is responding.", auto_post_minutes: 10, image: { e: "🚗", l1: "VEHICLE CRASH", l2: "visit example.com", l3: "Q", mode: "pin", lat: "38.4", lon: "-82.6" } });
+  if (r.state !== "draft" || !/map image text/.test(r.held || "")) throw new Error("image text not gated: " + JSON.stringify(r));
+  // a scheduled post edited after the cron read it: the stale publish is refused, nothing goes out unchecked
+  const s1 = await mcp("post_create", { text: "🚗 Vehicle Crash · R\n\nAshland FD is responding.", auto_post_minutes: 10 });
+  if (s1.state !== "scheduled") throw new Error("not scheduled " + JSON.stringify(s1));
+  const v1 = sq.prepare("SELECT version FROM posts WHERE id = ?").get(s1.id).version;
+  sq.prepare("UPDATE posts SET version = version + 1, text = text || '\nUPDATE: x' WHERE id = ?").run(s1.id); // the bot's edit lands
+  // a write based on the old version is refused instead of overwriting
+  const pl = (await mcp("post_list", {})).posts.find((x) => x.id === s1.id);
+  const stale = await mcp("post_update", { id: s1.id, version: v1, text: "🚗 Vehicle Crash · R\n\nstale" });
+  if (typeof stale !== "string" || !/changed since you read it/.test(stale)) throw new Error("stale write accepted " + JSON.stringify(stale));
+  if (!/UPDATE: x/.test(sq.prepare("SELECT text FROM posts WHERE id = ?").get(s1.id).text) || pl.version !== v1 + 1) throw new Error("edit lost");
+  console.log("races ok");
 }

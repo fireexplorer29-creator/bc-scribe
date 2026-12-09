@@ -43,7 +43,8 @@ post = a private draft for review · auto = a draft that may auto-post when AUTO
 - brush_fire: post
 - outdoor_burn: skip        (burns are still posted when spreading or threatening a structure: BURNS)
 - smoke_investigation: post
-- gas_leak_hazmat: post
+- gas_leak: post
+- hazmat: post
 - wires_trees_down: post    (storm mode rolls these into one post)
 - transformer_arcing: post
 - crash_injury: post

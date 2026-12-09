@@ -16,7 +16,8 @@
  *   POST /mcp       Scribe connector for the Claude tasks (Authorization: Bearer MCP_SECRET).
  *   GET  /review    Draft review page (Cloudflare Access). /review/api is its API.
  *   GET  /review/setup  Setup check: bindings, secrets, what the ThinLine key can do and hear, talkgroup changes.
- *   GET  /status    Settings check (header X-Status-Secret: STATUS_SECRET, or TLR_SECRET if unset).
+ *   GET  /status    Status report for monitors (header X-Status-Secret: STATUS_SECRET, or TLR_SECRET if unset; never
+ *                   in the address). People see it on /review/setup, linked from the Settings tab.
  *                   GET /privacy: privacy page for the Meta app.
  *   GET  /          Health check, returns "ok".
  *
@@ -32,6 +33,11 @@
  *                       https://<worker>/mcp/<MCP_SECRET> (claude.ai sends no custom headers); platforms that
  *                       send headers can use /mcp with Authorization: Bearer <MCP_SECRET>. Attach it to both tasks.
  *   CLAUDE_FIRE_URL / CLAUDE_FIRE_TOKEN  API trigger of the main scheduled task.
+ *   CLAUDE_FIRE_URL_BACKUP / CLAUDE_FIRE_TOKEN_BACKUP  (optional) API trigger of a BACKUP main task, on a second
+ *                       Claude account. Wakes go there when the main account's trigger refuses a wake or a woken run
+ *                       never starts (out of usage), for BACKUP_HOLD_MINUTES; AI_ACCOUNT picks auto, primary or backup.
+ *   MCP_SECRET_BACKUP   (optional) a second connector secret for the backup account's connector
+ *                       (https://<worker>/mcp/<MCP_SECRET_BACKUP>), so it can be revoked on its own.
  *   CLAUDE_FIRE_URL_LIGHT / CLAUDE_FIRE_TOKEN_LIGHT  (optional) API trigger of the light (Haiku) task.
  *                       Routine radio wakes with no ongoing incident go there; alerts, urgent traffic and
  *                       ongoing incidents go to the main task. A light run that needs the main task writes
@@ -42,7 +48,8 @@
  *   IMAGE_KEY           The image Worker's key (the Worker builds map image URLs itself).
  *   PUSHOVER_TOKEN, PUSHOVER_USER  (optional) push notices for new drafts, urgent changes and posts.
  *   DISCORD_WEBHOOK_URL (optional) Discord channel for drafts, posts and run logs; split them with
- *                       DISCORD_WEBHOOK_DRAFTS, DISCORD_WEBHOOK_POSTS and DISCORD_WEBHOOK_LOG.
+ *                       DISCORD_WEBHOOK_DRAFTS, DISCORD_WEBHOOK_UPDATES (edits; default the drafts one),
+ *                       DISCORD_WEBHOOK_POSTS and DISCORD_WEBHOOK_LOG.
  *   REVIEW_TOKEN        (optional) login without Cloudflare Access, for testing: open /review?token=<REVIEW_TOKEN> once.
  *                       Ignored once ACCESS_TEAM/ACCESS_AUD are set, unless REVIEW_TOKEN_FALLBACK=on.
  *   STATUS_SECRET       (optional) secret for /status (default: TLR_SECRET).
@@ -90,6 +97,9 @@
  *                       pairs ("21111/41") or whole systems ("21111/*"). Default: every channel.
  *   POLL_KEYWORDS       Words/phrases that make a transcript an alert. Default: DEFAULT_POLL_KEYWORDS.
  *   POLL_LOOKBACK_MINUTES  How far back each check looks. Default 20.
+ *   TONE_WAIT_MINUTES   A webhook alert sent on the tones, before its transcript exists, waits this long for the
+ *                       transcript (saved as soon as it arrives); after that it is saved as tones-only. Default 2.
+ *                       Needs POLL=on, KV and D1.
  *   POLL_MAX_PAGES      Max 200-call pages per check. Default 8.
  *   CORRECTION_WINDOW_MINUTES  Pass on transcripts corrected in TLR up to this long after. Default 45.
  *   JUNK_PHRASES        Extra Whisper hallucinations to drop, comma-separated, each matched as the
@@ -123,7 +133,11 @@
  *   WEATHER             "off" to stop checking. Default on.
  *   WX_COUNTIES         NWS UGC county codes with names, e.g. "KYC019=Boyd County, KY;KYC089=Greenup County, KY".
  *                       Empty = no weather checks.
- *   WX_EVERY_MINUTES    Default 5. WX_USER_AGENT: contact string NWS asks for.
+ *   WX_EVERY_MINUTES    Default 5 (2 while WX_POST is on). WX_USER_AGENT: contact string NWS asks for.
+ *   WX_POST             "off" (default), "draft" or "auto": the Worker posts official NWS alerts itself, cleaned up
+ *                       (NWS ALERT POSTS). WX_POST_EVENTS: which (default Tornado/Severe Thunderstorm Watch and
+ *                       Warning, Flash Flood and Flood Warning; never Special Weather Statements).
+ *                       WX_POST_MAX_PER_HOUR (10), WX_POST_FOOTER.
  *   --- Review page and Facebook ---
  *   REVIEW_URL          Where the review page is reached (links in notices),
  *                       e.g. https://review.example.com
@@ -159,6 +173,9 @@
  *                       pages_manage_engagement on the Page token. A failed comment doesn't fail the publish. Facebook only (not Publer).
  *   IMAGE_SHAPE         "tall" draws post images 4:5 portrait (1080x1350 layout, the shape phone feeds show largest);
  *                       with IMAGE_MAP=off too, a square text card (lines on top, logo centred below). Default square.
+ *   FB_PHOTO_MODE       "attach" (default): the map is uploaded unpublished and posted attached, so a redrawn image is
+ *                       swapped on the live post (bot or review page) and checked on Facebook. "photo": the older photo
+ *                       post, which can't be swapped. Posts published before attach mode keep their photo either way.
  *   IMAGE_WORKER        (optional binding, not a variable) a Service binding to the image Worker; lookups then go straight to it.
  *   STALE_DRAFT_HOURS   Drafts untouched this long expire. Default 12.
  *   --- Safety limits (enforced by the Worker, whatever the agent does) ---
@@ -176,7 +193,11 @@
  *                       (autoPostHold); a match keeps it a draft for the owner.
  *   LIVE_EDIT_MAX_ADD (700), LIVE_EDIT_MAX_REMOVE (400, or 20% of the post)  How much one agent edit may
  *                       change a published post; the footer and header emoji must stay. Every live edit is
- *                       announced in Discord.
+ *                       announced in Discord and pushed to Pushover (PUSHOVER_LIVE_EDIT_PRIORITY, 0).
+ *   LIVE_TIMEOUT_HOURS (3)  A live post quiet this long is never closed by the timeout sweep (the bot is refused).
+ *   LIVE_EDIT_MAX_PER_HOUR (3), LIVE_EDIT_TOTAL_ADD (1500), LIVE_EDIT_TOTAL_REMOVE (600, or 35%)  Limits over
+ *                       all the bot's edits to one live post: per hour, and in total since a person last
+ *                       approved its text (the published version or the owner's latest edit).
  *   PRAYERS             "on" to turn on the 🙏 prayer tracker, a just-for-fun count of "prayers" comments on your
  *                       posts (needs pages_read_user_content). Default off: no tab, no Facebook comment reads.
  *   PRAYER_EVERY_MINUTES (15), PRAYER_DAYS (3)  How often it checks and how far back posts are recounted.
@@ -203,15 +224,25 @@
  */
 
 
+// TIMEZONE: the zone of every time the Worker writes (posts, notices, run logs, weather). Set from env at the start of
+// each request and cron run; an unknown zone falls back to Eastern.
+const DEFAULT_ZONE = "America/New_York";
+let ZONE = DEFAULT_ZONE;
+function setZone(env) {
+  const z = String((env && env.TIMEZONE) || "").trim();
+  try { if (z) new Intl.DateTimeFormat("en-US", { timeZone: z }); ZONE = z || DEFAULT_ZONE; } catch { ZONE = DEFAULT_ZONE; }
+}
+
 export default {
   // Cron Trigger "* * * * *": poller, wakes, weather, run-log notices, D1 cleanup, due auto-posts.
   async scheduled(event, cfEnv, ctx) {
     ctx.waitUntil((async () => {
       const env = await withSettings(cfEnv); // values saved on the review page's Settings tab
-      loadJunkPhrases(env);
+      loadJunkPhrases(env); setZone(env);
       await Promise.all([
         pollTranscripts(env, ctx)
           .catch((e) => console.error("poll error", e && e.stack ? e.stack : e))
+          .then(() => checkRunStarted(env)).catch((e) => console.error("run start check error", e))
           .then(() => flushPendingWake(env))
           .catch((e) => console.error("wake error", e)),
         notifyRunlogs(env).catch((e) => console.error("notify error", e && e.stack ? e.stack : e)),
@@ -230,7 +261,7 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (!(request.method === "GET" && url.pathname === "/")) env = await withSettings(env); // review page Settings tab
-    loadJunkPhrases(env);
+    loadJunkPhrases(env); setZone(env);
 
     try {
       if (url.pathname === "/mcp" || url.pathname.startsWith("/mcp/")) {
@@ -276,6 +307,7 @@ async function handleAlert(request, url, env, ctx) {
     return json({ ok: false, error: "body is not JSON" }, 400);
   }
 
+  if (!alert || typeof alert !== "object") return json({ ok: false, error: "body is not a JSON object" }, 400);
   const meta = alert.metadata || {};
 
   // Filters
@@ -299,32 +331,34 @@ async function handleAlert(request, url, env, ctx) {
 
   // ThinLine often fires the alert on the tones, before the call is transcribed. Saving it now
   // would give Claude an empty alert and mark the call as done, so the transcript would never
-  // arrive. Instead remember it; the poller saves it as an alert once the transcript exists.
+  // arrive. Instead remember it: the poller saves it as soon as the transcript exists, or after
+  // TONE_WAIT_MINUTES (default 2) as a tones-only alert so the page is never lost.
+  // (Check the raw text: the "unreadable" label below must not hide an empty transcript.)
   const webhookJunk = junkReason(alert.transcription);
-  if (webhookJunk) alert.transcription = `(tones were sent, but the transcript was unreadable: ${webhookJunk})`;
-  const hasText = String(alert.transcription || "").trim().length > 0;
-  if (!hasText && env.SEEN && callId != null && String(env.POLL || "").toLowerCase() === "on") {
-    await markSeen(env, callId, "webhook-notext");
-    await env.SEEN.put(`pending:${callId}`, JSON.stringify({ message: alert.message || "", toneSetName: meta.toneSetName || "", alertType: meta.alertType || "", at: Date.now() }), { expirationTtl: 3600 });
+  const noTextYet = webhookJunk === "empty" || webhookJunk === "tone placeholder";
+  if (noTextYet && callId != null && canWaitForTranscript(env)) {
+    await deferTone(env, callId, alert, meta);
     await noteAlert(env);
     console.log("webhook: alert has no transcript yet; waiting for it via the poller", callId, meta.talkgroupLabel);
     return json({ ok: true, deferred: `call ${callId} has no transcript yet; the poller will save it` });
   }
+  const rawTranscript = alert.transcription;
+  if (webhookJunk) alert.transcription = `(tones were sent, but the transcript was unreadable: ${webhookJunk})`;
 
   const saved = await saveAlert(alert, env);
   if (saved.skipped) return json({ ok: true, skipped: saved.skipped });
 
-  if (!saved.ok && env.SEEN && callId != null && String(env.POLL || "").toLowerCase() === "on") {
+  if (!saved.ok && callId != null && canWaitForTranscript(env)) {
     // The database refused: hand the call to the poller, which saves it next minute.
-    await markSeen(env, callId, "webhook-notext");
-    await env.SEEN.put(`pending:${callId}`, JSON.stringify({ message: alert.message || "", toneSetName: meta.toneSetName || "", alertType: meta.alertType || "", at: Date.now() }), { expirationTtl: 3600 });
+    await deferTone(env, callId, alert, meta, 0).catch((e) => console.error("webhook: could not hand the call to the poller", String(e)));
     await noteAlert(env);
     console.warn("webhook: the alert was not saved; the poller will retry it", callId, saved.status);
   }
   if (saved.ok) {
     await markSeen(env, callId, "webhook");
     await noteAlert(env, meta.systemLabel);
-    await rememberSent(env, [{ callId, transcript: alert.transcription, timestamp: alert.timestamp }]).catch(() => {});
+    // Remember ThinLine's own text (not our "unreadable" label), so a later bundle doesn't take it for a correction.
+    await rememberSent(env, [{ callId, transcript: rawTranscript, timestamp: alert.timestamp }]).catch(() => {});
   }
 
   // Wake Claude's scheduled task (batched: at most once every WAKE_EVERY_MINUTES).
@@ -347,7 +381,9 @@ async function saveAlert(alert, env) {
   }
   let postText = buildText(alert, env);
   if (!postText.trim()) return { skipped: "nothing to save (empty message)" };
-  const d1 = await storeItem(env, "alert", { callId: (alert.metadata || {}).callId, body: postText, firstTs: alert.timestamp });
+  // Urgent alerts (structure fire, entrapment, shooting...) are stored urgent, so get_work hands them out ahead of
+  // older traffic and urgent radio batches; before, only batches were marked and a fire page could wait behind them.
+  const d1 = await storeItem(env, "alert", { callId: (alert.metadata || {}).callId, body: postText, firstTs: alert.timestamp, urgent: alertUrgent(env, alert) });
   if (!d1.ok) console.error("alert: could not save to D1", (alert.metadata || {}).callId);
   return d1.ok ? { ok: true, status: 200, text: d1.duplicate ? "already saved" : `saved as ${d1.id}` } : { ok: false, status: 503, text: "D1 save failed" };
 }
@@ -367,6 +403,32 @@ async function markSeen(env, callId, source) {
   await env.SEEN.put(`call:${callId}`, source, { expirationTtl: 3 * 86400 });
 }
 
+// TONE-FIRST ALERTS: calls the webhook sent before their transcript existed wait in D1 (pending_tones)
+// until the poller finds the transcript, or TONE_WAIT_MINUTES pass and it is saved as tones-only.
+// Needs the poller (POLL=on), KV (the call marker) and D1 (the waiting list, read once a minute).
+function canWaitForTranscript(env) { return !!(env.SEEN && dbOf(env) && String(env.POLL || "").toLowerCase() === "on"); }
+function toneWaitMs(env) { const m = Number(env.TONE_WAIT_MINUTES ?? 2); return (Number.isFinite(m) && m >= 0 ? Math.min(m, 30) : 2) * 60000; }
+async function deferTone(env, callId, alert, meta, waitFrom = Date.now()) {
+  await markSeen(env, callId, "webhook-notext");
+  const data = { message: alert.message || "", toneSetName: meta.toneSetName || "", alertType: meta.alertType || "", timestamp: alert.timestamp || Date.now(),
+    systemLabel: meta.systemLabel || "", talkgroupLabel: meta.talkgroupLabel || "", systemRef: meta.systemRef ?? null, talkgroupRef: meta.talkgroupRef ?? null,
+    transcript: String(alert.transcription || "") };
+  const db = await store(env);
+  // at = when the wait started; 0 = no wait (a save the database refused: retry next minute).
+  await db.prepare("INSERT OR REPLACE INTO pending_tones (call_id, at, data) VALUES (?1, ?2, ?3)").bind(String(callId), waitFrom, JSON.stringify(data)).run();
+}
+async function pendingTones(env) {
+  const db = await store(env);
+  if (!db) return new Map();
+  await db.prepare("DELETE FROM pending_tones WHERE at > 0 AND at < ?1").bind(Date.now() - 6 * 3600000).run();
+  const r = await db.prepare("SELECT call_id, at, data FROM pending_tones ORDER BY at LIMIT 200").all();
+  return new Map((r.results || []).map((x) => [String(x.call_id), { at: Number(x.at), data: safeParse(x.data || "{}") || {} }]));
+}
+async function donePendingTone(env, callId) {
+  const db = await store(env);
+  if (db) await db.prepare("DELETE FROM pending_tones WHERE call_id = ?1").bind(String(callId)).run();
+}
+
 async function pollTranscripts(env, ctx) {
   if (String(env.POLL || "").toLowerCase() !== "on") return { skipped: "POLL is not on" };
   if (!env.SEEN) {
@@ -376,8 +438,7 @@ async function pollTranscripts(env, ctx) {
   requireEnv(env, ["TLR_HOST", "TLR_API_KEY"]);
 
   const talkgroups = list(env.POLL_TALKGROUPS ?? DEFAULT_POLL_TALKGROUPS);
-  const keywords = list(env.POLL_KEYWORDS ?? DEFAULT_POLL_KEYWORDS);
-  if (!keywords.length) return { skipped: "no POLL_KEYWORDS" };
+  const keywords = list(env.POLL_KEYWORDS ?? DEFAULT_POLL_KEYWORDS); // empty: only tone-first alerts and context
   const lookbackMin = Number(env.POLL_LOOKBACK_MINUTES || 20);
 
   const host = String(env.TLR_HOST).trim().replace(/\/+$/, "");
@@ -420,40 +481,59 @@ async function pollTranscripts(env, ctx) {
   console.log(`poll: checked ${results.length} transcript(s) from the last ${lookbackMin} min`);
   let saved = 0, urgentSaved = 0, deferred = 0, saveBlocked = false;
   const sentNow = [];
+  // Tone-first alerts waiting for their transcript: one D1 read a minute, and they are handled before the
+  // talkgroup and keyword filters (the webhook already accepted them).
+  const waiting = canWaitForTranscript(env) ? await pendingTones(env).catch((e) => { console.error("poll: pending tones", String(e)); return new Map(); }) : new Map();
+  const waitMs = toneWaitMs(env), waitMin = Math.round(waitMs / 60000);
+  const inResults = new Set(results.map((r) => String(r.callId)));
+  // A waiting call ThinLine no longer lists (outside the lookback) is saved from what the webhook sent.
+  for (const [id, w] of waiting) if (!inResults.has(id) && Date.now() - w.at >= waitMs) {
+    const d = w.data;
+    results.push({ callId: /^\d+$/.test(id) ? Number(id) : id, timestamp: d.timestamp, transcript: d.transcript || "", systemLabel: d.systemLabel, talkgroupLabel: d.talkgroupLabel, systemRef: d.systemRef, talkgroupRef: d.talkgroupRef, _stored: true });
+  }
   for (const r of results) {
     const tgLabel = String(r.talkgroupLabel || r.talkgroupName || "");
-    if (!tgListHas(talkgroups, r)) continue;
-    const seenAs = r.callId != null ? await env.SEEN.get(`call:${r.callId}`) : null;
-    let pending = null;
-    if (seenAs === "webhook-notext") {
-      if (!String(r.transcript || "").trim()) continue; // still not transcribed: try again next minute
-      pending = safeParse((await env.SEEN.get(`pending:${r.callId}`)) || "null") || {};
+    const w = r.callId != null ? waiting.get(String(r.callId)) : undefined;
+    let pending = null, seenAs = null, noText = false;
+    if (w) {
+      seenAs = await env.SEEN.get(`call:${r.callId}`);
+      if (seenAs === "webhook-notext" || seenAs == null) {
+        const j = junkReason(r.transcript);
+        noText = j === "empty" || j === "tone placeholder";
+        if (noText && Date.now() - w.at < waitMs) continue; // still not transcribed: wait (TONE_WAIT_MINUTES)
+        pending = w.data;
+      } else { await donePendingTone(env, r.callId); continue; } // already saved another way
     }
     const junk = junkReason(r.transcript);
-    if (junk && !pending) continue; // a hallucination that happens to contain a keyword: never an alert
-    const hit = pending ? "tone alert" : findKeyword(r.transcript, keywords);
-    if (!hit) continue;
-    if (!pending && seenAs != null) continue;
+    let kw = null;
+    if (!pending) {
+      if (!tgListHas(talkgroups, r)) continue;
+      if (junk) continue; // a hallucination that happens to contain a keyword: never an alert
+      if (!(kw = findKeyword(r.transcript, keywords))) continue;
+      seenAs = r.callId != null ? await env.SEEN.get(`call:${r.callId}`) : null; // only for keyword hits
+      if (seenAs != null) continue;
+    }
+    const hit = pending ? "tone alert" : kw;
     if (saveBlocked) { deferred++; continue; } // a save failed this minute: leave the rest for next minute
 
     await markSeen(env, r.callId, pending ? "poll-after-tone" : "poll"); // claim first so a late webhook won't duplicate it
-    if (pending) await kvDelete(env, `pending:${r.callId}`);
     const alert = {
       source: "thinline-radio-poll",
       severity: "info",
       message: (pending && pending.message) || [r.systemLabel, tgLabel].filter(Boolean).join(" / "),
       timestamp: r.timestamp,
-      transcription: junk ? `(tones were sent, but the transcript was unreadable: ${junk})` : r.transcript,
+      transcription: noText ? `(tones were sent; no transcript came through within ${waitMin} minute${waitMin === 1 ? "" : "s"})`
+        : junk ? `(tones were sent, but the transcript was unreadable: ${junk})` : r.transcript,
       metadata: { callId: r.callId, systemLabel: r.systemLabel, talkgroupLabel: tgLabel, systemRef: r.systemRef, talkgroupRef: r.talkgroupRef, alertType: pending ? (pending.alertType || "tone") : "poll", toneSetName: pending ? pending.toneSetName : undefined, units: r.units },
     };
     const out = await saveAlert(alert, env);
+    if (out.ok || out.skipped) { if (pending) await donePendingTone(env, r.callId).catch(() => {}); }
     if (!out.ok && !out.skipped) {
       // NEVER LOSE AN ALERT: undo the claim so the next poll (20-minute lookback) saves it.
       // Keyword lines on poll channels are kept out of context bundles, so a dropped save here
       // would mean the bot never sees the line at all.
       if (pending) {
-        await markSeen(env, r.callId, "webhook-notext");
-        await env.SEEN.put(`pending:${r.callId}`, JSON.stringify(pending), { expirationTtl: 3600 });
+        await markSeen(env, r.callId, "webhook-notext"); // its pending_tones row stays: retried next minute
       } else if (r.callId != null) {
         await kvDelete(env, `call:${r.callId}`);
       }
@@ -522,16 +602,18 @@ function urgentContextRe(env) {
 // may wake Claude, so concurrent invocations in different locations can't both fire. Without it,
 // falls back to the KV timestamp (fast, but racy).
 let wakeTableReady = false;
+// The atomic wake lock lives in D1, whichever name it is bound under (DB, as the setup docs say, or WAKELOCK).
 async function wakeDb(env) {
-  if (!env.WAKELOCK) return null;
+  const db = dbOf(env);
+  if (!db) return null;
   if (!wakeTableReady) {
-    await env.WAKELOCK.batch([
-      env.WAKELOCK.prepare("CREATE TABLE IF NOT EXISTS wake (id INTEGER PRIMARY KEY, last INTEGER NOT NULL)"),
-      env.WAKELOCK.prepare("INSERT OR IGNORE INTO wake (id, last) VALUES (1, 0)"),
+    await db.batch([
+      db.prepare("CREATE TABLE IF NOT EXISTS wake (id INTEGER PRIMARY KEY, last INTEGER NOT NULL)"),
+      db.prepare("INSERT OR IGNORE INTO wake (id, last) VALUES (1, 0)"),
     ]);
     wakeTableReady = true;
   }
-  return env.WAKELOCK;
+  return db;
 }
 async function tryAcquireWake(env, gapMs) {
   const now = Date.now();
@@ -570,6 +652,113 @@ async function runInProgress(env) {
   return Date.now() - started < Number(env.MAX_RUN_MINUTES || 15) * 60000;
 }
 
+// URGENT RUN: an urgent alert (structure fire, entrapment, shooting... URGENT_ALERT) that arrives while a run is
+// going starts a second, short run of the main task at once instead of waiting for the first to finish. The
+// first get_work after that wake is the urgent run's: it gets only the waiting urgent alerts and run_as
+// "urgent", and its run log (run "urgent") ends it without ending the main run. One at a time; it counts as
+// going until its run log or URGENT_RUN_MINUTES (default 10). Only after the main run has read its work
+// (otherwise that run gets the alert itself, urgent first). URGENT_RUN=off turns this off.
+let urgentTableReady = false;
+async function urgentDb(env) {
+  const db = dbOf(env) ? await store(env) : null;
+  if (!db) return null;
+  if (!urgentTableReady) {
+    await db.batch([
+      db.prepare("CREATE TABLE IF NOT EXISTS urgent_run (id INTEGER PRIMARY KEY, fired INTEGER NOT NULL DEFAULT 0, assigned INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0)"),
+      db.prepare("INSERT OR IGNORE INTO urgent_run (id) VALUES (1)"),
+    ]);
+    urgentTableReady = true;
+  }
+  return db;
+}
+function urgentRunOn(env) { return String(env.URGENT_RUN || "on").toLowerCase() !== "off"; }
+function urgentRunMs(env) { return envNum(env, "URGENT_RUN_MINUTES", 10) * 60000; }
+async function maybeUrgentRun(env, reason) {
+  if (!urgentRunOn(env) || !env.SEEN || !env.CLAUDE_FIRE_URL || !env.CLAUDE_FIRE_TOKEN) return false;
+  if (!(await runInProgress(env))) return false;
+  const started = Number((await env.SEEN.get("run:started")) || 0);
+  if (Number((await env.SEEN.get("run:picked")) || 0) < started) return false; // that run hasn't read its work yet
+  const db = await urgentDb(env);
+  if (!db) return false;
+  const waiting = await db.prepare("SELECT COUNT(*) AS n FROM items WHERE kind = 'alert' AND COALESCE(urgent, 0) = 1 AND status = 'new'").first();
+  if (!waiting || !Number(waiting.n)) return false;
+  const now = Date.now();
+  // Atomic: one wake takes the slot (none going, or the last finished or timed out).
+  const got = await db.prepare("UPDATE urgent_run SET fired = MAX(?1, done + 1), assigned = 0 WHERE id = 1 AND (done >= fired OR fired < ?2) RETURNING fired")
+    .bind(now, now - urgentRunMs(env)).first();
+  if (!got) return false;
+  const { ok } = await fireWithFailover(env, `URGENT RUN: ${reason}`, false);
+  await logWake(env, `urgent run: ${reason}`, false, ok);
+  if (!ok) { await db.prepare("UPDATE urgent_run SET done = ?1 WHERE id = 1").bind(Date.now()).run(); return false; }
+  console.log("wake: urgent run started -", reason);
+  return true;
+}
+
+// BACKUP AI ACCOUNT: CLAUDE_FIRE_URL_BACKUP / CLAUDE_FIRE_TOKEN_BACKUP is a copy of the main task on another
+// Claude account. AI_ACCOUNT auto (default): wakes go to the main account; when its trigger refuses a wake, or a
+// woken run never reaches get_work within RUN_START_MINUTES (default 6: out of usage, or the task failed), wakes
+// switch to the other account for BACKUP_HOLD_MINUTES (default 120), then the main account is tried again.
+// primary / backup: always that one. Light wakes go to the main account's light task only while it is in use.
+function hasBackup(env) { return !!(env.CLAUDE_FIRE_URL_BACKUP && env.CLAUDE_FIRE_TOKEN_BACKUP); }
+function aiMode(env) { const m = String(env.AI_ACCOUNT || "auto").toLowerCase(); return ["primary", "backup"].includes(m) ? m : "auto"; }
+async function aiTarget(env) {
+  if (!hasBackup(env) || aiMode(env) === "primary") return "primary";
+  if (aiMode(env) === "backup") return "backup";
+  const until = env.SEEN ? Number((await env.SEEN.get("ai:backup_until")) || 0) : 0;
+  return until > Date.now() ? "backup" : "primary";
+}
+async function switchAi(env, to, why) {
+  if (!env.SEEN) return;
+  if (to === "backup") await env.SEEN.put("ai:backup_until", String(Date.now() + envNum(env, "BACKUP_HOLD_MINUTES", 120) * 60000), { expirationTtl: 7 * 86400 });
+  else await kvDelete(env, "ai:backup_until");
+  await aiNotice(env, to === "backup" ? "⚠️ Switched to the backup AI account" : "↩️ Back on the main AI account", why);
+}
+async function aiNotice(env, title, why) {
+  console.log("ai:", title, "-", why);
+  const hook = env.DISCORD_WEBHOOK_LOG || env.DISCORD_WEBHOOK_URL;
+  if (hook) await sendDiscord(env, title, why, 0xe67e22, hook).catch(() => {});
+  if (env.PUSHOVER_TOKEN && env.PUSHOVER_USER) await sendPushover(env, title, why, 0).catch(() => {});
+}
+// Fires the account in use; if the main account's trigger refuses and a backup is set (auto), fires the backup.
+async function fireWithFailover(env, reason, light) {
+  let target = await aiTarget(env);
+  let ok = false;
+  try { ok = await fireClaude(env, { talkgroupLabel: reason }, { timestamp: Date.now() }, light, target); }
+  catch (e) { console.log("claude fire error", target, String(e)); }
+  if (!ok && target === "primary" && hasBackup(env) && aiMode(env) === "auto") {
+    try { ok = await fireClaude(env, { talkgroupLabel: reason }, { timestamp: Date.now() }, false, "backup"); }
+    catch (e) { console.log("claude fire error backup", String(e)); }
+    if (ok) { target = "backup"; await switchAi(env, "backup", "The main account's task trigger refused a wake; the backup account's task was woken instead."); }
+  }
+  return { ok, target };
+}
+async function logWake(env, reason, light, ok) {
+  if (!env.SEEN) return;
+  try {
+    const log = parseList((await env.SEEN.get("wake:log")));
+    log.unshift({ at: Date.now(), reason: String(reason).slice(0, 140), light: !!light, ok });
+    await env.SEEN.put("wake:log", JSON.stringify(log.slice(0, 20)), { expirationTtl: 3 * 86400 });
+  } catch {}
+}
+// Cron: a woken run that never reached get_work within RUN_START_MINUTES did not start. Free the single-flight
+// slot, switch accounts when a backup is set (auto), and wake again at once.
+async function checkRunStarted(env) {
+  if (!env.SEEN) return;
+  const target = await env.SEEN.get("run:target");
+  if (!target) return; // woken before this check existed
+  const started = Number((await env.SEEN.get("run:started")) || 0);
+  if (!started || Number((await env.SEEN.get("run:done")) || 0) >= started || Number((await env.SEEN.get("run:picked")) || 0) >= started) return;
+  const mins = envNum(env, "RUN_START_MINUTES", 6);
+  if (Date.now() - started < mins * 60000) return;
+  await env.SEEN.put("run:done", String(Date.now()), { expirationTtl: 86400 });
+  const who = target === "backup" ? "backup" : "main";
+  const why = `The ${who} account's run did not start within ${mins} minutes (out of usage, or the task failed to start).`;
+  if (hasBackup(env) && aiMode(env) === "auto") await switchAi(env, target === "backup" ? "primary" : "backup", why);
+  else await aiNotice(env, "⚠️ A run did not start", why + (hasBackup(env) ? "" : " No backup account is set."));
+  await env.SEEN.put("wake:pending", JSON.stringify({ reason: "retry: the last run did not start", gapMin: 0, light: false, urgent: true }));
+  if (!fixedEvery(env)) await releaseWake(env);
+}
+
 // FIXED-TIME RUNS (WAKE_FIXED_MINUTES): wakes only on clock slots, at most one per slot. Slots are
 // counted from the epoch, so 15/20/30/60 line up with the local clock in whole-hour time zones.
 function fixedEvery(env) {
@@ -601,6 +790,7 @@ async function requestWake(env, reason, minGapMinutes, light = false, urgent = f
   }
   const fixed = fixedEvery(env);
   const gap = fixed ? fixedGapMs(env, urgent) : Number(minGapMinutes ?? env.WAKE_EVERY_MINUTES ?? 3) * 60000;
+  if (urgent && !light && (await maybeUrgentRun(env, reason).catch((e) => { console.log("urgent run failed", String(e)); return false; }))) return;
   if (!(await runInProgress(env)) && (await tryAcquireWake(env, gap))) {
     await kvDelete(env, "wake:pending");
     if (await wakeWithRetry(env, reason, light)) { await kvDelete(env, "wake:tries"); console.log("wake: Claude woken -", reason, light ? "(light)" : ""); }
@@ -681,7 +871,9 @@ async function notifyRunlogs(env) {
     if (await env.SEEN.get(key)) continue;
     const body = String(r.text).split("\n").slice(1).join("\n").trim();
     const esc = body.match(/ESCALATE:\s*([^\n]{0,160})/);
-    if (esc && r.created_at > Date.now() - 30 * 60000) {
+    // Once per run log (its own key), so a Discord retry below doesn't re-wake the main task every minute.
+    if (esc && r.created_at > Date.now() - 30 * 60000 && !(await env.SEEN.get(`escalated:d1-${r.id}`))) {
+      await env.SEEN.put(`escalated:d1-${r.id}`, "1", { expirationTtl: 86400 });
       await env.SEEN.put("wake:pending", JSON.stringify({ reason: `escalated by light run: ${esc[1]}`, gapMin: 0, light: false, urgent: true }));
       console.log("wake: light run escalated -", esc[1]);
     }
@@ -711,18 +903,25 @@ async function notifyRunlogs(env) {
     if (logHook) {
       const firstLine = String(r.text).split("\n")[0].replace(/^📋\s*RUNLOG\s*/u, "").trim();
       const ok = await sendDiscord(env, `Run log${firstLine ? ` · ${firstLine}` : ""}`, body || "(empty)", 0x7f8c8d, logHook);
-      if (!ok) continue; // retry next minute
+      if (!ok) {
+        // Retry next minute, at most 5 times (a broken webhook must not resend every run log forever).
+        const tk = `runlog:tries-${r.id}`, tries = Number((await env.SEEN.get(tk)) || 0) + 1;
+        if (tries < 5) { await env.SEEN.put(tk, String(tries), { expirationTtl: 86400 }); continue; }
+        console.warn("run log notice dropped after 5 tries", r.id);
+      }
     }
     await env.SEEN.put(key, "1", { expirationTtl: 7 * 86400 });
   }
 }
 
+const FAST_TYPE = /(Structure|House|Residential|Apartment|Mobile Home|Trailer|Commercial|Building) Fire|Entrapment|Ejection|Water Rescue|Vehicle in (the )?Water|Explosion/i;
 const URGENT_TYPE = /(^|\s)(Structure Fire|Entrapment|Ejection|Water Rescue|Vehicle in (the )?Water|Pedestrian Struck|Struck by (a )?Train|Train vs\.? Vehicle|Train Collision|Shots Fired|Shooting|Stabbing|Armed Robbery|Robbery|Pursuit|Aircraft|Airport Alert|Explosion)\b/i;
 const URGENT_UPDATE = /\b(working (structure )?fire|fire showing|flames showing|fully involved|entrap|ejected|ejection|air medical|aeromedical|helicopter|air evac|healthnet|medflight|med flight|life flight|in pursuit|pursuing|pursuit|fighting with|fight with (an )?officer|at gunpoint|shots fired|has been shot|officer down)/i;
 function isUrgent(env, header, updates, text) {
   const typeLine = String(header).split("·")[0];
-  const typeRe = env.NOTIFY_URGENT_TYPES ? new RegExp(env.NOTIFY_URGENT_TYPES, "i") : URGENT_TYPE;
-  const updRe = env.NOTIFY_URGENT_UPDATES ? new RegExp(env.NOTIFY_URGENT_UPDATES, "i") : URGENT_UPDATE;
+  const re = (src, def) => { if (!src) return def; try { return new RegExp(src, "i"); } catch { return def; } }; // a bad pattern falls back
+  const typeRe = re(env.NOTIFY_URGENT_TYPES, URGENT_TYPE);
+  const updRe = re(env.NOTIFY_URGENT_UPDATES, URGENT_UPDATE);
   if (!/Possible/i.test(typeLine) && typeRe.test(typeLine)) return true;
   return updates.some((u) => updRe.test(u));
 }
@@ -736,7 +935,7 @@ const WX_EVENTS = /^(Tornado|Severe Thunderstorm|Flash Flood|Flood|Winter Storm|
 
 async function weatherCheck(env) {
   if (!env.SEEN || String(env.WEATHER || "on").toLowerCase() === "off") return;
-  const every = Number(env.WX_EVERY_MINUTES || 5) * 60000;
+  const every = Number(env.WX_EVERY_MINUTES || (wxPostMode(env) !== "off" ? 2 : 5)) * 60000;
   const lastAt = Number((await env.SEEN.get("wx:at")) || 0);
   if (Date.now() - lastAt < every) return;
   await env.SEEN.put("wx:at", String(Date.now()));
@@ -747,8 +946,20 @@ async function weatherCheck(env) {
     if (code) counties.set(code.toUpperCase(), name || code);
   }
   if (!counties.size) return;
-  const res = await fetch(`https://api.weather.gov/alerts/active?zone=${[...counties.keys()].join(",")}`, {
-    headers: { "User-Agent": String(env.WX_USER_AGENT || `TLR Scribe (${env.REVIEW_URL || "github.com/msullivan1993/tlr-scribe"})`), Accept: "application/geo+json" },
+  // By state, then matched to the covered counties by county code (UGC) or county FIPS (SAME): zone-based
+  // alerts (winter storms, floods) name forecast zones, not counties, but always carry the counties' SAME codes.
+  const states = [...new Set([...counties.keys()].map((c) => c.slice(0, 2)))];
+  const sameOf = new Map();
+  for (const code of counties.keys()) {
+    const c = (countyIndex().get(code.slice(0, 2)) || []).find((x) => x.ugc === code);
+    if (c) sameOf.set("0" + c.fips, counties.get(code));
+  }
+  const labelOf = (p) => [...new Set([
+    ...((p.geocode && p.geocode.UGC) || []).map((u) => counties.get(String(u).toUpperCase())),
+    ...((p.geocode && p.geocode.SAME) || []).map((x) => sameOf.get(String(x))),
+  ].filter(Boolean))];
+  const res = await fetch(`https://api.weather.gov/alerts/active?area=${states.join(",")}`, {
+    headers: { "User-Agent": wxAgent(env), Accept: "application/geo+json" },
     signal: AbortSignal.timeout(20000),
   });
   if (!res.ok) { console.warn("weather: NWS request failed", res.status); return; }
@@ -760,9 +971,7 @@ async function weatherCheck(env) {
     if (!m || p.status === "Test" || p.messageType === "Cancel") continue;
     const level = m[2] === "Warning" ? 2 : 1;
     const ends = p.ends || p.expires || "";
-    for (const ugc of (p.geocode && p.geocode.UGC) || []) {
-      const name = counties.get(String(ugc).toUpperCase());
-      if (!name) continue;
+    for (const name of labelOf(p)) {
       if (!per.has(name)) per.set(name, []);
       const list = per.get(name);
       if (!list.some((x) => x.event === p.event)) list.push({ event: p.event, level, ends });
@@ -775,11 +984,12 @@ async function weatherCheck(env) {
   });
   // Signature ignores end times so extensions don't spam; only the set of county/event pairs.
   const sig = [...per.entries()].map(([n, l]) => n + ":" + l.map((x) => x.event).sort().join("+")).sort().join("|");
+  try { await wxPosts(env, (data && data.features) || [], labelOf); } catch (e) { console.error("NWS alert posts", e && e.stack ? e.stack : e); }
   const prevSig = (await env.SEEN.get("wx:sig")) || "";
   await env.SEEN.put("wx:latest", lines.length ? lines.join("\n") : "none");
   if (sig === prevSig) return;
 
-  const now = new Date().toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
+  const now = new Date().toLocaleTimeString("en-US", { timeZone: ZONE, hour: "numeric", minute: "2-digit" });
   const body = lines.length
     ? `Active NWS watches and warnings in covered counties (level 1 = watch, level 2 = warning):\n${lines.join("\n")}\nAll other covered counties: none.`
     : "No NWS watches or warnings are active in any covered county (weather level 0 everywhere).";
@@ -790,6 +1000,258 @@ async function weatherCheck(env) {
   if (env.PUSHOVER_TOKEN && env.PUSHOVER_USER) await sendPushover(env, "🌩️ Weather level change", summary.slice(0, 900), 0);
   const hook = env.DISCORD_WEBHOOK_LOG || env.DISCORD_WEBHOOK_URL;
   if (hook) await sendDiscord(env, "🌩️ Weather level change", summary, 0x3498db, hook);
+}
+
+// ---------------------------------------------------------------------------
+// NWS ALERT POSTS (WX_POST "draft" or "auto"): the Worker itself turns official NWS alerts for the covered
+// counties into posts, in the NWS's own words with the product formatting removed (asterisks, "...", "&&",
+// wrapped lines, all-caps county lists, "915 PM EST" times). The bot never writes, sees or edits these posts.
+// LEGITIMATE ONLY: fetched by the Worker from api.weather.gov, status Actual, sent by the NWS, not expired, an
+// event the owner chose (WX_POST_EVENTS), never a Special Weather Statement, and confirmed by fetching the alert
+// again by its own id. "auto" publishes at once (no delay: a late warning is useless) when AUTO_POST is on, a
+// county is in AUTO_POST_COUNTIES and WX_POST_MAX_PER_HOUR is not reached; otherwise it is a draft.
+// ONE POST PER ALERT: NWS updates (references) extend, shrink, grow or cancel it as UPDATE lines on the same post;
+// when it ends, a last line says so. Pages: every Page whose counties the alert covers.
+const WX_POST_DEFAULT_EVENTS = "Tornado Warning, Severe Thunderstorm Warning, Flash Flood Warning, Flood Warning, Tornado Watch, Severe Thunderstorm Watch";
+const WX_NEVER = /^(Special Weather Statement|Hazardous Weather Outlook|Short Term Forecast|Test Message|Administrative Message|Child Abduction Emergency|Law Enforcement Warning|Local Area Emergency)$/i;
+const WX_EMOJI = [[/Tornado/i, "🌪️"], [/Thunderstorm/i, "⛈️"], [/Flood/i, "🌊"], [/Winter|Snow|Ice|Blizzard|Freez|Sleet/i, "❄️"], [/Wind/i, "💨"]];
+const WX_FOOTER = "Source: National Weather Service (weather.gov).";
+// The alert types offered on the Settings tab (NWS event names), by group. Any other NWS event name may be added by hand.
+// Marine alerts are not offered: they cover marine zones, never counties, so they could not match your counties.
+const WX_EVENT_CATALOG = [
+  ["Tornado and severe storms", ["Tornado Warning", "Tornado Watch", "Severe Thunderstorm Warning", "Severe Thunderstorm Watch", "Extreme Wind Warning"]],
+  ["Flooding", ["Flash Flood Warning", "Flash Flood Watch", "Flood Warning", "Flood Watch", "Flood Advisory", "Coastal Flood Warning", "Coastal Flood Watch", "Coastal Flood Advisory", "Lakeshore Flood Warning"]],
+  ["Winter", ["Winter Storm Warning", "Winter Storm Watch", "Winter Weather Advisory", "Blizzard Warning", "Ice Storm Warning", "Snow Squall Warning", "Lake Effect Snow Warning", "Extreme Cold Warning", "Extreme Cold Watch", "Cold Weather Advisory", "Freeze Warning", "Freeze Watch", "Frost Advisory"]],
+  ["Wind", ["High Wind Warning", "High Wind Watch", "Wind Advisory"]],
+  ["Heat", ["Extreme Heat Warning", "Extreme Heat Watch", "Heat Advisory"]],
+  ["Fire and smoke", ["Fire Warning", "Red Flag Warning", "Fire Weather Watch", "Dense Smoke Advisory", "Air Quality Alert"]],
+  ["Fog and dust", ["Dense Fog Advisory", "Dust Storm Warning", "Blowing Dust Advisory"]],
+  ["Tropical", ["Hurricane Warning", "Hurricane Watch", "Tropical Storm Warning", "Tropical Storm Watch", "Storm Surge Warning", "Storm Surge Watch"]],
+  ["Emergencies (issued through the NWS)", ["Evacuation Immediate", "Shelter In Place Warning", "Civil Emergency Message", "Hazardous Materials Warning", "Nuclear Power Plant Warning", "Radiological Hazard Warning", "Earthquake Warning", "911 Telephone Outage Emergency"]],
+];
+const WX_MODES = ["off", "draft", "auto"];
+function wxPostMode(env) { const v = String(env.WX_POST || "off").trim().toLowerCase(); return v === "auto" || v === "draft" ? v : "off"; }
+// WX_POST_EVENTS: "Tornado Warning=auto; Flood Warning=draft; ..." A name with no "=mode" follows WX_POST. Returns event (lower case) -> draft | auto.
+function wxPostEvents(env) {
+  const out = new Map(), base = wxPostMode(env) === "auto" ? "auto" : "draft";
+  for (const raw of String(env.WX_POST_EVENTS || WX_POST_DEFAULT_EVENTS).split(/[,;\n]/)) {
+    const [name, m] = raw.split("=").map((x) => (x || "").trim());
+    const mode = m ? m.toLowerCase() : base;
+    if (name && name.toLowerCase() !== "none" && !WX_NEVER.test(name) && (mode === "draft" || mode === "auto")) out.set(name.toLowerCase(), mode);
+  }
+  return out;
+}
+function wxEmoji(event) { const m = WX_EMOJI.find(([re]) => re.test(event)); return m ? m[1] : "⚠️"; }
+// "915 PM EST" -> "9:15 PM", "2 AM EDT" -> "2 AM".
+function wxTimes(s) {
+  return String(s)
+    .replace(/\b(\d{1,2})(\d{2}) ?(AM|PM)(?:\s+[ECMPA][SD]T)?\b/gi, (m, h, mi, ap) => `${+h}:${mi} ${ap.toUpperCase()}`)
+    .replace(/\b(\d{1,2}) ?(AM|PM)\s+[ECMPA][SD]T\b/gi, (m, h, ap) => `${+h} ${ap.toUpperCase()}`)
+    .replace(/\b(noon|midnight)\s+[ECMPA][SD]T\b/gi, "$1");
+}
+function wxShouting(p) { const l = p.replace(/[^A-Za-z]/g, ""); return l.length >= 12 && l.replace(/[^A-Z]/g, "").length / l.length > 0.8; }
+// The NWS text as plain paragraphs. Labels ("* WHAT...", "HAZARD...") become "What: ", "Hazard: ".
+function wxParagraphs(raw, event) {
+  const t = String(raw || "").replace(/\r/g, "").replace(/^\s*(?:&&|\$\$)\s*$/gm, "").replace(/^\s*PRECAUTIONARY\/PREPAREDNESS ACTIONS\.{3}\s*$/gim, "");
+  const out = [];
+  for (let p of t.split(/\n\s*\n/)) {
+    p = p.replace(/\s*\n\s*/g, " ").replace(/^\s*\*\s*/, "").trim();
+    if (!p || wxShouting(p)) continue; // all-caps county lists and tag lines: the post's first sentence covers them
+    if (/^The National Weather Service in .{2,60} has issued an?$/i.test(p) || /^Until \d/i.test(p)) continue; // the first sentence says these
+    p = p.replace(/^([A-Za-z][A-Za-z /'-]{1,60}?)\.{3}\s*/, (m, l) => (/^[A-Z /'-]+$/.test(l) ? l.charAt(0) + l.slice(1).toLowerCase() : l) + ": ");
+    if (event && p.toLowerCase().startsWith(event.toLowerCase() + " for: ")) p = "Areas: " + p.slice(event.length + 6);
+    p = wxTimes(p).replace(/\s*\.{3,}\s*/g, ", ").replace(/\s+([,.;:])/g, "$1").replace(/,\s*,/g, ",").replace(/[ \t]{2,}/g, " ").replace(/[,;:]\s*$/, ".").trim();
+    if (p && !/[.!?)]$/.test(p)) p += ".";
+    if (p) out.push(p);
+  }
+  return out;
+}
+function wxCountyText(labels) {
+  const by = new Map();
+  for (const l of labels) { const m = /^(.+?) County, ([A-Z]{2})$/.exec(l) || [null, l, ""]; if (!by.has(m[2])) by.set(m[2], []); by.get(m[2]).push(m[1]); }
+  const and = (a) => a.length < 2 ? a.join("") : a.slice(0, -1).join(", ") + " and " + a[a.length - 1];
+  const parts = [...by.entries()].map(([st, names]) => `${and(names)} ${names.length > 1 ? "counties" : "County"}${st ? ", " + st : ""}`);
+  return parts.length < 2 ? parts.join("") : parts.slice(0, -1).join(", ") + ", and " + parts[parts.length - 1];
+}
+function wxEnds(p) { return Date.parse(p.ends || p.expires || "") || 0; }
+// "9:15 PM", or "7:00 AM Monday" when it ends on a later day.
+function wxUntil(ms) {
+  const day = (t) => new Date(t).toLocaleDateString("en-US", { timeZone: ZONE });
+  return localTime(ms) + (day(ms) !== day(Date.now()) ? " " + new Date(ms).toLocaleDateString("en-US", { timeZone: ZONE, weekday: "long" }) : "");
+}
+// One watch, one post: the local offices each issue their part of an SPC watch as a separate alert; the watch's
+// type and number (VTEC "SV.A.0615", or "WATCH 615" in the text) tie them together.
+function wxWatchKey(p) {
+  if (!/Watch$/i.test(String(p.event || ""))) return null;
+  const v = ((p.parameters && p.parameters.VTEC) || []).map((x) => /\.([A-Z]{2})\.A\.(\d{4})\./.exec(String(x))).find(Boolean);
+  const n = v ? Number(v[2]) : Number((/\bWATCH (\d{1,4})\b/i.exec(String(p.description || "")) || [])[1] || 0);
+  return n ? `watch:${p.event}:${n}:${new Date(Date.parse(p.sent || "") || Date.now()).getUTCFullYear()}` : null;
+}
+function wxOffice(p) { if (/Watch$/i.test(String(p.event || ""))) return ""; const m = /^NWS (.+?)(?: [A-Z]{2})?$/.exec(String(p.senderName || "")); return m && !/Storm Prediction/i.test(m[1]) ? m[1] : ""; }
+function wxPostText(env, p, labels) {
+  const area = wxCountyText(labels), until = wxUntil(wxEnds(p));
+  const a = /^[AEIOU]/i.test(p.event) ? "an" : "a";
+  const lead = p.messageType === "Alert"
+    ? `The National Weather Service${wxOffice(p) ? " in " + wxOffice(p) : ""} has issued ${a} ${p.event} for ${area} until ${until}.`
+    : `${a.charAt(0).toUpperCase() + a.slice(1)} ${p.event} is in effect for ${area} until ${until}.`;
+  const watchList = /Watch$/i.test(p.event) && /\bwatch (?:\d+ )?(?:remains valid|includes|is in effect)\b/i.test(String(p.description || ""));
+  const body = [lead, ...(watchList ? [] : wxParagraphs(p.description, p.event)), ...wxParagraphs(p.instruction, p.event)];
+  return `${wxEmoji(p.event)} ${p.event} · ${area} · Until ${until}\n\n${body.join("\n\n")}\n\n${String(env.WX_POST_FOOTER || WX_FOOTER).trim()}`;
+}
+function wxImage(env, p, labels) {
+  if (!imagesOn(env)) return null;
+  const short = labels.length === 1 ? labels[0].replace(/ County, /, " Co, ") : wxCountyText(labels).replace(/ count(?:y|ies), /g, " Co, ");
+  return { e: wxEmoji(p.event), l1: String(p.event).toUpperCase(), l2: `Until ${wxUntil(wxEnds(p))}`, l3: short.slice(0, 60), mode: "county", q: labels[0] };
+}
+// Legitimacy: the alert as listed, then fetched again by its own id from api.weather.gov.
+function wxLegit(p, now) {
+  if (p.status !== "Actual") return `status ${p.status}`;
+  if (!["Alert", "Update", "Cancel"].includes(p.messageType)) return `message type ${p.messageType}`;
+  if (!/^NWS\b/.test(String(p.senderName || "")) && String(p.sender || "").toLowerCase() !== "w-nws.webmaster@noaa.gov") return "not sent by the NWS";
+  if (WX_NEVER.test(String(p.event || ""))) return "never posted";
+  if (wxEnds(p) <= now) return "already ended";
+  return null;
+}
+async function wxConfirm(env, f) {
+  const url = String(f.id || "");
+  if (!url.startsWith("https://api.weather.gov/alerts/")) return "no api.weather.gov id";
+  try {
+    const r = await fetch(url, { headers: { "User-Agent": wxAgent(env), Accept: "application/geo+json" }, signal: AbortSignal.timeout(15000) });
+    if (!r.ok) return `confirm fetch ${r.status}`;
+    const q = (safeParse(await r.text()) || {}).properties || {};
+    const p = f.properties || {};
+    if (q.id !== p.id || q.event !== p.event || q.status !== "Actual" || q.messageType !== p.messageType) return "confirm mismatch";
+    return null;
+  } catch (e) { return "confirm failed: " + String(e && e.message || e).slice(0, 60); }
+}
+function wxAgent(env) { return String(env.WX_USER_AGENT || `TLR Scribe (${env.REVIEW_URL || "github.com/msullivan1993/tlr-scribe"})`); }
+async function wxRows(db, ids) {
+  ids = ids.map(Number).filter(Boolean);
+  if (!ids.length) return new Map();
+  const r = await db.prepare(`SELECT * FROM wx_posts WHERE post_id IN (${ids.map(() => "?").join(",")})`).bind(...ids).all();
+  return new Map((r.results || []).map((x) => [x.post_id, x]));
+}
+// Which Pages: an NWS post routes by its counties (its first line names them in short form).
+function routeText(row, wx) { return wx ? safeParse(wx.counties || "[]").join("; ") : row.text; }
+async function wxAppend(env, postId, line, header) {
+  for (let i = 0; i < 2; i++) {
+    const cur = await (await postsDb(env)).prepare("SELECT * FROM posts WHERE id = ?1").bind(postId).first();
+    if (!cur || !["draft", "scheduled", "failed", "published"].includes(cur.state)) return null;
+    const parts = String(cur.text).split("\n");
+    if (header) parts[0] = header;
+    const foot = String(env.WX_POST_FOOTER || WX_FOOTER).trim();
+    const body = parts.join("\n").replace(/\s+$/, "");
+    const text = body.endsWith(foot) ? body.slice(0, -foot.length).replace(/\s+$/, "") + `\n\n${line}\n\n${foot}` : `${body}\n\n${line}`;
+    try {
+      const row = cur.state === "published" ? await updateLivePost(env, cur, "nws", text, "NWS update") : await changePost(env, cur.id, "nws", null, { text }, "NWS update");
+      await notifyPost(env, row, "updated", null, cur.text);
+      return row;
+    } catch (e) { if (i) throw e; } // edited on Facebook meanwhile: read it again and add the line to the current text
+  }
+  return null;
+}
+async function wxPosts(env, features, labelOf) {
+  const mode = wxPostMode(env);
+  if (mode === "off" || !reviewOn(env)) return;
+  const db = await postsDb(env);
+  const now = Date.now(), events = wxPostEvents(env);
+  const known = ((await db.prepare("SELECT * FROM wx_posts WHERE closed = 0 OR updated_at > ?1").bind(now - 2 * 86400000).all()).results || [])
+    .map((row) => ({ row, ids: new Set(safeParse(row.ids || "[]")), msgs: [] }));
+  const fresh = [];
+  const list = (features || []).filter((f) => f && f.properties && events.has(String(f.properties.event || "").toLowerCase()))
+    .sort((a, b) => Date.parse(a.properties.sent || 0) - Date.parse(b.properties.sent || 0));
+  for (const f of list) {
+    const p = f.properties;
+    const labels = labelOf(p);
+    if (!labels.length) continue;
+    const wkey = wxWatchKey(p);
+    const refs = [...(p.references || []).map((r) => r.identifier), ...(wkey ? [wkey] : [])];
+    const msg = { f, p, labels, refs, wkey };
+    const hit = known.find((c) => c.ids.has(p.id) || refs.some((x) => c.ids.has(x)))
+      || fresh.find((c) => c.msgs.some((m) => m.p.id === p.id || refs.includes(m.p.id) || m.refs.includes(p.id) || (wkey && m.wkey === wkey)));
+    if (hit) hit.msgs.push(msg); else fresh.push({ row: null, ids: new Set(), msgs: [msg] });
+  }
+  const checked = new Map();
+  const legit = async (m) => {
+    if (!checked.has(m.p.id)) checked.set(m.p.id, wxLegit(m.p, now) || await wxConfirm(env, m.f));
+    const why = checked.get(m.p.id);
+    if (why) console.warn("NWS alert not posted:", m.p.event, m.p.id, why);
+    return !why;
+  };
+  const stamp = () => localTime(Date.now());
+  // New alerts: one post each.
+  for (const c of fresh) {
+    const ok = [];
+    for (const m of c.msgs) if (m.p.messageType !== "Cancel" && await legit(m)) ok.push(m);
+    if (!ok.length) continue;
+    const last = ok[ok.length - 1];
+    const labels = [...new Set(ok.flatMap((m) => m.labels))];
+    const text = wxPostText(env, last.p, labels);
+    let img = wxImage(env, last.p, labels);
+    if (img) img = (await locateImage(env, img)).img;
+    const r = await db.prepare(`INSERT INTO posts (incident_id, state, text, image, auto_post_at, created_at, updated_at, version, last_by)
+      VALUES (NULL, 'draft', ?1, ?2, NULL, ?3, ?3, 1, 'nws') RETURNING *`).bind(text, img ? JSON.stringify(img) : null, now).first();
+    await savePostVersion(db, r.id, 1, "nws", text, `NWS ${last.p.event} (${last.p.id})`);
+    const ids = [...new Set(c.msgs.flatMap((m) => [m.p.id, ...m.refs]))];
+    await db.prepare("INSERT INTO wx_posts (post_id, ids, event, counties, ends, closed, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6)")
+      .bind(r.id, JSON.stringify(ids), last.p.event, JSON.stringify(labels), wxEnds(last.p), now).run();
+    const allowed = countyList(env.AUTO_POST_COUNTIES);
+    const inArea = !allowed.length || labels.some((l) => allowed.includes(l.toLowerCase()));
+    const perHour = Number(env.WX_POST_MAX_PER_HOUR || 10);
+    const recent = Number(((await db.prepare("SELECT COUNT(*) AS n FROM posts WHERE published_by = 'nws' AND published_at > ?1").bind(now - 3600000).first()) || {}).n || 0);
+    const evMode = events.get(String(last.p.event).toLowerCase());
+    const why = evMode !== "auto" ? null : String(env.AUTO_POST || "off").toLowerCase() !== "on" ? "AUTO_POST is off" : !inArea ? "no county in AUTO_POST_COUNTIES" : recent >= perHour ? "WX_POST_MAX_PER_HOUR reached" : !publisherReady(env) ? "publisher not connected" : null;
+    if (evMode === "auto" && !why) {
+      try { await publishPost(env, r.id, "nws"); console.log("NWS alert published", r.id, last.p.event); continue; }
+      catch (e) { console.error("NWS alert publish failed", r.id, String(e)); }
+    }
+    if (why) await changePost(env, r.id, "nws", null, { note: `held: ${why}` }, `held: ${why}`);
+    await notifyPost(env, await db.prepare("SELECT * FROM posts WHERE id = ?1").bind(r.id).first(), "created", why ? `held: ${why}` : "");
+  }
+  // Known alerts: extended, shortened, grown, shrunk, cancelled or ended.
+  for (const c of known) {
+    const row = c.row;
+    const ids = new Set(c.ids);
+    const newMsgs = c.msgs.filter((m) => !ids.has(m.p.id));
+    for (const m of c.msgs) { ids.add(m.p.id); m.refs.forEach((x) => ids.add(x)); }
+    if (row.closed) { if (newMsgs.length) await db.prepare("UPDATE wx_posts SET ids = ?1, updated_at = ?2 WHERE post_id = ?3").bind(JSON.stringify([...ids]), now, row.post_id).run(); continue; }
+    const good = [];
+    for (const m of newMsgs) if (await legit(m)) good.push(m);
+    const oldLabels = safeParse(row.counties || "[]");
+    const live = c.msgs.filter((m) => m.p.messageType !== "Cancel" && wxEnds(m.p) > now && (!newMsgs.includes(m) || good.includes(m)));
+    const latest = live.length ? live.reduce((a, b) => (Date.parse(b.p.sent || 0) > Date.parse(a.p.sent || 0) ? b : a)) : null;
+    let line = null, closed = 0, labels = oldLabels, ends = row.ends, header = null;
+    if (good.length && !live.length && good.some((m) => m.p.messageType === "Cancel")) {
+      line = `UPDATE ${stamp()}: The National Weather Service has cancelled the ${row.event}.`; closed = 1;
+    } else if (!c.msgs.length || (!live.length && !good.length)) {
+      if (now < Number(row.ends || 0)) continue; // missing from one check before its end: wait for the end time
+      line = `UPDATE ${localTime(Number(row.ends) || now)}: The ${row.event} has expired.`; closed = 1;
+    } else if (good.length && latest) {
+      labels = [...new Set(live.flatMap((m) => m.labels))];
+      ends = wxEnds(latest.p);
+      const gone = oldLabels.filter((l) => !labels.includes(l)), added = labels.filter((l) => !oldLabels.includes(l));
+      const said = [];
+      if (added.length) said.push(`The ${row.event} now also includes ${wxCountyText(added)}.`);
+      if (gone.length) said.push(`The ${row.event} has been cancelled for ${wxCountyText(gone)}.`);
+      if (ends && row.ends && Math.abs(ends - row.ends) >= 60000) said.push(ends > row.ends ? `The ${row.event} has been extended until ${wxUntil(ends)}.` : `The ${row.event} now ends at ${wxUntil(ends)}.`);
+      if (said.length) {
+        line = `UPDATE ${stamp()}: ${said.join(" ")}`;
+        header = `${wxEmoji(row.event)} ${row.event} · ${wxCountyText(labels)} · Until ${wxUntil(ends)}`;
+      }
+    }
+    if (line) {
+      let updated;
+      try { updated = await wxAppend(env, row.post_id, line, header); }
+      catch (e) { console.error("NWS update failed", row.post_id, String(e)); continue; }
+      // Grown into another Page's counties (another office's part of the same watch): post it on that Page too.
+      if (updated && updated.state === "published" && multiPage(env) && !closed) {
+        const have = new Set(((await db.prepare("SELECT page FROM post_pages WHERE post_id = ?1").bind(updated.id).all()).results || []).map((x) => x.page));
+        for (const pg of pagesFor(env, labels.join("; "))) if (!have.has(pg.key)) await publishCopy(env, db, updated, pg);
+      }
+    }
+    await db.prepare("UPDATE wx_posts SET ids = ?1, counties = ?2, ends = ?3, closed = ?4, updated_at = ?5 WHERE post_id = ?6")
+      .bind(JSON.stringify([...ids]), JSON.stringify(labels), ends || row.ends, closed, now, row.post_id).run();
+  }
 }
 
 async function sendDiscord(env, title, text, color, hookUrl, link) {
@@ -818,11 +1280,27 @@ async function sendDiscord(env, title, text, color, hookUrl, link) {
   }
 }
 
+// Review page banner: the NWS watches and warnings the Worker last saw for the covered counties,
+// and the storm tracker the bot keeps (only while it changed in the last 6 hours).
+async function weatherOut(env) {
+  const out = { weather: null, storm: null };
+  try {
+    const w = env.SEEN ? await env.SEEN.get("wx:latest") : null;
+    if (w && w !== "none") out.weather = w;
+    const st = await noteGet(env, "storm");
+    if (st && st.text && Date.now() - Number(st.updated_at || 0) < 6 * 3600000) {
+      const lines = String(st.text).split("\n").filter((x) => x.trim());
+      out.storm = { status: lines[0] || "", calls: Math.max(0, lines.length - 1), updated: localTime(st.updated_at), text: st.text };
+    }
+  } catch (e) { console.warn("weatherOut", e && e.message); }
+  return out;
+}
+
 function formatLocalTime(iso) {
   if (!iso) return "";
   const d = new Date(iso);
   if (isNaN(d)) return "";
-  return d.toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
+  return d.toLocaleTimeString("en-US", { timeZone: ZONE, hour: "numeric", minute: "2-digit" });
 }
 
 async function sendPushover(env, title, message, priority, link) {
@@ -900,6 +1378,20 @@ const STILL_GOING = /\b(requested|responding|en route|on scene|still|working|shu
 function closesPost(line) {
   if (STRONG_CLOSED.test(line)) return true;
   return CLOSED_WORDS.test(line) && !STILL_GOING.test(line);
+}
+function postSummary(text) {
+  const lines = String(text || "").split("\n").map((x) => x.trim()).filter(Boolean);
+  return lines.find((x, i) => i >= 1 && !isUpdateLine(x) && !x.startsWith("📍") && !(i === 1 && OLD_HEAD2.test(x))) || "";
+}
+// What an edit changed, for the owner's notices: "update" (new UPDATE lines), "timeout" (an ongoing post closed
+// with nothing added: the TIMEOUT SWEEP's past-tense switch), "header" (first line changed) or "reworded".
+function postChange(prevText, text) {
+  const old = new Set(String(prevText || "").split("\n").map((x) => x.trim()).filter(isUpdateLine));
+  const added = String(text || "").split("\n").map((x) => x.trim()).filter((x) => isUpdateLine(x) && !old.has(x));
+  if (added.length) return { kind: "update", lines: added };
+  if (isOngoingText(prevText) && !isOngoingText(text)) return { kind: "timeout" };
+  if (String(prevText || "").split("\n")[0] !== String(text || "").split("\n")[0]) return { kind: "header" };
+  return { kind: "reworded" };
 }
 
 async function noteAlert(env, systemLabel) {
@@ -1064,7 +1556,7 @@ async function collectContext(env, results, keywords) {
 function formatWhen(ts, env) {
   try {
     return new Intl.DateTimeFormat("en-US", {
-      timeZone: env.TIMEZONE || "America/New_York",
+      timeZone: ZONE,
       hour: "numeric", minute: "2-digit", month: "short", day: "numeric",
     }).format(new Date(Number(ts)));
   } catch {
@@ -1102,13 +1594,18 @@ const DEFAULT_POLL_KEYWORDS =
   "traffic accident,traffic accidents,traffic collision,vehicle collision,crash unknown injuries,crash with reported injuries,crash with entrapment,crash with fatality,hit and run,pedestrian struck,motor vehicle accident,mva,rollover,vehicle rollover,head-on collision,motorcycle accident,bicycle struck,vehicle into structure,vehicle into building,vehicle in water,multi-vehicle,semi rollover,jaws of life,entrapment,ejection,freeway closed,lanes blocked,structure fire,residential structure fire,commercial structure fire,apartment fire,house fire,vehicle fire,brush/grass fire,brush fire,grass fire,wildfire,wildland fire,appliance fire,chimney fire,dumpster fire,electrical fire,transformer fire,explosion,smoke investigation,working fire,fully involved,flames showing,smoke showing,heavy smoke,second alarm,third alarm,defensive operations,offensive attack,fire attack,primary search,knockdown,fire under control,mayday,mutual aid fire,pursuit,subject pursuit,vehicle pursuit,foot pursuit,in pursuit,fleeing vehicle,fleeing suspect,evading,refused to stop,failed to stop,spike strips,stop sticks,pit maneuver,terminate pursuit,pursuit terminated,wrong way driver,reckless driver,stolen vehicle,attempt to locate,atl,active shooter,active shooter incident,officer down,assist officer,shots fired,shooting,stabbing,homicide,homicide or possible homicide,hostage situation,barricaded subject,bomb threat,abduction or kidnapping,amber alert,home invasion,person with gun,person with knife,swat,mass casualties incident,drowning,water rescue,building collapse,aircraft crash,train derailment,hazmat,electrocution,shots being heard,officer needs assistance,officer injured,suspicious package,prisoner escape,civil disturbance/riot,missing juvenile,endangered missing adult,firefighter down,emergency traffic,trapped,gas leak,confined space rescue,trench rescue,high angle rescue,struck by a train,struck by train,hit by a train,hit by train,train vs pedestrian,train vs person,train vs vehicle,train vs car,train versus,pedestrian vs train,person vs train,vehicle vs train,car vs train,vehicle struck by train,train collision";
 
 // ---------------------------------------------------------------------------
-// GET /status?secret=...  — health check for every piece
+// GET /status — health check for every piece, for monitors only: header X-Status-Secret (never in the
+// address, so the secret stays out of logs and browser history). People read the same report on the
+// setup page (/review/setup, behind the review sign-in), linked from the Settings tab.
 // ---------------------------------------------------------------------------
 async function handleStatus(request, url, env, ctx) {
-  const given = request.headers.get("X-Status-Secret") || url.searchParams.get("secret");
-  if (!(await secretMatches(given, env.STATUS_SECRET || env.TLR_SECRET))) {
+  const given = request.headers.get("X-Status-Secret");
+  if (!given || !(await secretMatches(given, env.STATUS_SECRET || env.TLR_SECRET))) {
     return json({ ok: false, error: "forbidden" }, 403);
   }
+  return json(await statusReport(env));
+}
+async function statusReport(env) {
   const out = { checkedAt: new Date().toISOString() };
 
   const flag = (v) => String(v || "").toLowerCase() === "on";
@@ -1120,16 +1617,18 @@ async function handleStatus(request, url, env, ctx) {
     TLR_HOST: env.TLR_HOST ? String(env.TLR_HOST) : "MISSING",
     TLR_API_KEY: env.TLR_API_KEY ? "set" : "MISSING",
     CLAUDE_FIRE: env.CLAUDE_FIRE_URL && env.CLAUDE_FIRE_TOKEN ? "set" : "MISSING",
+    CLAUDE_FIRE_BACKUP: hasBackup(env) ? `set (AI_ACCOUNT ${aiMode(env)}, in use: ${await aiTarget(env)})` : "not set",
     REVIEW_URL: env.REVIEW_URL || "not set (notice links go nowhere)",
     REVIEW_ACCESS: env.ACCESS_TEAM && env.ACCESS_AUD ? (env.REVIEW_TOKEN && String(env.REVIEW_TOKEN_FALLBACK || "").toLowerCase() === "on" ? "Cloudflare Access + REVIEW_TOKEN fallback" : "Cloudflare Access") : env.REVIEW_TOKEN ? "token only" : "NOT PROTECTED: set ACCESS_TEAM and ACCESS_AUD",
     IMAGE_KEY: env.IMAGE_KEY ? "set" : "MISSING (no map images)",
     PUSHOVER: env.PUSHOVER_TOKEN && env.PUSHOVER_USER ? "set" : "OFF",
     DISCORD: env.DISCORD_WEBHOOK_URL ? "set" : "OFF",
     DISCORD_DRAFTS: env.DISCORD_WEBHOOK_DRAFTS ? "set" : "default",
+    DISCORD_UPDATES: env.DISCORD_WEBHOOK_UPDATES ? "set" : "drafts",
     DISCORD_POSTS: env.DISCORD_WEBHOOK_POSTS ? "set" : "default",
     DISCORD_LOG: env.DISCORD_WEBHOOK_LOG ? "set" : "default",
     WAKES: fixedEvery(env) ? `fixed every ${fixedEvery(env)} min, urgent within ${Number(env.WAKE_FIXED_URGENT_MINUTES ?? 3) || "the slot"}` : `event-driven (every ${env.WAKE_EVERY_MINUTES ?? 3} min at most)`,
-    recent_wakes: env.SEEN ? (safeParse((await env.SEEN.get("wake:log")) || "[]") || []).map((w) => `${localTime(w.at)} ${w.ok ? "" : "FAILED "}${w.light ? "(light) " : ""}${w.reason}`) : [],
+    recent_wakes: env.SEEN ? (parseList((await env.SEEN.get("wake:log")))).map((w) => `${localTime(w.at)} ${w.ok ? "" : "FAILED "}${w.light ? "(light) " : ""}${w.reason}`) : [],
     ACTIVE_INCIDENT: env.SEEN ? (Date.now() - Number((await env.SEEN.get("ctx:active")) || 0) < 300000 ? "yes (wakes every " + (env.ACTIVE_FIRE_EVERY_MINUTES ?? 2) + " min or faster)" : "no") : "n/a",
   };
 
@@ -1148,7 +1647,7 @@ async function handleStatus(request, url, env, ctx) {
       out.facebook_main_counties = fbPages(env)[0].counties.length ? fbPages(env)[0].counties.join("; ") : "every post no other Page takes";
     }
   } else out.facebook = usePubler(env) ? "not used (PUBLISHER=publer)" : "not connected (set FB_PAGE_ID and FB_PAGE_TOKEN)";
-  if (insightsOn(env)) { const st = safeParse((await env.SEEN.get("ins:status")) || "null"); out.post_stats = st ? { last: localTime(st.at), read: st.read, errors: st.errors, error: st.error, skipped_metrics: st.skipped_metrics } : "on, no check yet"; }
+  if (insightsOn(env) && env.SEEN) { const st = safeParse((await env.SEEN.get("ins:status")) || "null"); out.post_stats = st ? { last: localTime(st.at), read: st.read, errors: st.errors, error: st.error, skipped_metrics: st.skipped_metrics } : "on, no check yet"; }
   if (usePubler(env)) {
     if (!publerReady(env)) out.publer = "not connected (set PUBLER_KEY, PUBLER_WORKSPACE and PUBLER_ACCOUNTS)";
     else {
@@ -1206,16 +1705,16 @@ async function handleStatus(request, url, env, ctx) {
       return v ? new Date(Number(v)).toISOString() : null;
     };
     out.memory = {
-      callsRemembered: keys.keys.length,
+      callsRemembered: keys.list_complete === false ? `${keys.keys.length}+` : keys.keys.length,
       lastAlertSavedAt: await t("ctx:lastAlertAt"),
       contextCursor: await t("ctx:cursor"),
       lastClaudeWake: await t("wake:last"),
       weather: (await env.SEEN.get("wx:latest")) || "not checked yet",
-      wakeLock: env.WAKELOCK ? "D1 (atomic)" : "KV only (can double-wake; add the WAKELOCK D1 binding)",
+      wakeLock: dbOf(env) ? "D1 (atomic)" : "KV only (can double-wake; bind a D1 database as DB)",
       store: { d1: dbOf(env) ? await d1Counts(env) : "MISSING: bind a D1 database as DB or WAKELOCK", connector: env.MCP_SECRET ? "on (/mcp, header Authorization: Bearer <MCP_SECRET>)" : "off (set MCP_SECRET)" },
     };
   }
-  return json(out);
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -1240,7 +1739,7 @@ function unitsText(units) {
     if (ref == null || ref === 0 || ref === "0") continue;
     // Labels can be free text from a radio's talker alias: keep only short unit-like text (letters, digits, - . /),
     // so a label can't carry instructions to the agent.
-    let label = u && typeof u === "object" ? String(u.label || "").replace(/[^A-Za-z0-9 .\/-]/g, "").replace(/\s+/g, " ").trim().slice(0, 16) : "";
+    let label = u && typeof u === "object" ? cleanRadioLabel(u.label) : "";
     if (label && u.learned) label = "~" + label; // learned by the Worker (RADIO IDs below), not confirmed
     const t = label ? `${ref} (${label})` : String(ref);
     if (!out.includes(t)) out.push(t);
@@ -1450,18 +1949,27 @@ async function radioLearn(env, results) {
     s.tg = radioTop(s.tg, 8, (v) => v.n);
     n = Math.round(n * 1000) / 1000;
     const j = radioJudge({ n }, s, tgTotals);
-    const last = Math.max(...x.calls.map((c) => c.ts));
+    const last = Math.max(...x.calls.map((c) => c.ts)), first = Math.min(...x.calls.map((c) => c.ts));
     writes.push(db.prepare(`INSERT INTO radio_ids (k, network, unit_ref, system_label, n, first_seen, last_seen, stats, learned_role, learned_label, learned_tgs)
       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
       ON CONFLICT(k) DO UPDATE SET system_label = excluded.system_label, n = excluded.n, last_seen = excluded.last_seen, stats = excluded.stats,
         learned_role = excluded.learned_role, learned_label = excluded.learned_label, learned_tgs = excluded.learned_tgs`)
-      .bind(k, x.network, x.ref, x.sys.slice(0, 60), n, prev ? prev.first_seen : last, last, JSON.stringify(s), j.role, j.label, j.tgs.length ? JSON.stringify(j.tgs) : null));
+      .bind(k, x.network, x.ref, x.sys.slice(0, 60), n, prev ? prev.first_seen : first, last, JSON.stringify(s), j.role, j.label, j.tgs.length ? JSON.stringify(j.tgs) : null));
   }
   // Talkgroup totals: drop ones that faded out, keep the busiest 400.
   const tgKeep = Object.entries(tgTotals).filter(([, v]) => v[0] >= 0.5).sort((a, b) => b[1][0] - a[1][0]).slice(0, 400);
-  for (let i = 0; i < writes.length; i += 50) await db.batch(writes.slice(i, i + 50));
+  const done = () => env.SEEN.put("radio:cursor", String(Math.max(...fresh.map((r) => Number(r.timestamp || 0)))));
+  for (let i = 0; i < writes.length; i += 50) {
+    try { await db.batch(writes.slice(i, i + 50)); }
+    catch (e) {
+      // Earlier chunks are saved: move the cursor anyway, so the next run doesn't count those calls twice
+      // (missing a few calls' worth of learning is better than inflating the scores).
+      if (i > 0) await done().catch(() => {});
+      throw e;
+    }
+  }
   await noteSet(env, "radio:tg", JSON.stringify(Object.fromEntries(tgKeep)));
-  await env.SEEN.put("radio:cursor", String(Math.max(...fresh.map((r) => Number(r.timestamp || 0)))));
+  await done();
   return writes.length;
 }
 
@@ -1497,7 +2005,7 @@ async function radioLabelCalls(env, calls) {
         if (row.owner_state === "ignored") return { unitRef: ref };
         if (row.owner_state === "set") return { unitRef: ref, label: row.owner_label || (row.owner_role === "dispatch" ? "Dispatch" : "") };
         if (tlrLabel) return u;
-        if (row.learned_role === "dispatch" && (safeParse(row.learned_tgs || "[]") || []).includes(tg)) return { unitRef: ref, label: "Dispatch", learned: true };
+        if (row.learned_role === "dispatch" && (parseList(row.learned_tgs)).includes(tg)) return { unitRef: ref, label: "Dispatch", learned: true };
         if (row.learned_role === "unit" && unitsOn && row.learned_label) return { unitRef: ref, label: row.learned_label, learned: true };
         return u;
       });
@@ -1564,7 +2072,7 @@ async function radioReviewApi(route, request, url, body, env) {
         const tgs = Object.entries(st.tg || {}).sort((a, b) => b[1].n - a[1].n).slice(0, 4).map(([tg, v]) => ({ tg, label: v.l || "", n: Math.round(v.n) }));
         const top = Object.entries(st.nums || {}).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => `${k} ×${Math.round(v)}`);
         return { k: r.k, network: r.network, unit_ref: r.unit_ref, system: r.system_label, heard: Math.round(r.n), last: r.last_seen ? localTime(r.last_seen) : "", last_ms: r.last_seen || 0,
-          learned_role: r.learned_role, learned_label: r.learned_label, learned_tgs: safeParse(r.learned_tgs || "[]") || [],
+          learned_role: r.learned_role, learned_label: r.learned_label, learned_tgs: parseList(r.learned_tgs),
           owner_state: r.owner_state, owner_role: r.owner_role, owner_label: r.owner_label, talkgroups: tgs, says: top };
       }),
     });
@@ -1691,7 +2199,7 @@ function buildText(alert, env) {
   if (alert.timestamp) {
     try {
       when = new Intl.DateTimeFormat("en-US", {
-        timeZone: env.TIMEZONE || "America/New_York",
+        timeZone: ZONE,
         hour: "numeric",
         minute: "2-digit",
         month: "short",
@@ -1714,7 +2222,7 @@ function buildText(alert, env) {
   const includeTranscript = String(env.INCLUDE_TRANSCRIPT ?? "true").toLowerCase() !== "false";
   const raw = includeTranscript && alert.transcription ? String(alert.transcription).trim() : "";
   if (raw) {
-    const room = max - fixed.length - 3; // newline + two quote marks
+    const room = max - fixed.length - 6; // newline + "📻" (2 UTF-16 units) + space + two quote marks
     if (room >= 20) {
       transcript = raw.length > room ? raw.slice(0, room - 1).trimEnd() + "…" : raw;
       transcript = `📻 "${transcript}"`;
@@ -1735,13 +2243,17 @@ function buildText(alert, env) {
   return out;
 }
 
-async function fireClaude(env, meta, alert, light = false) {
+async function fireClaude(env, meta, alert, light = false, target = "primary") {
   // LIGHT runs (a second scheduled task on a smaller model) handle routine radio-traffic wakes only.
-  const useLight = light && env.CLAUDE_FIRE_URL_LIGHT && env.CLAUDE_FIRE_TOKEN_LIGHT;
-  const res = await fetch((useLight ? env.CLAUDE_FIRE_URL_LIGHT : env.CLAUDE_FIRE_URL).trim(), {
+  // BACKUP: the backup account's main task (no light task there).
+  const backup = target === "backup" && hasBackup(env);
+  const useLight = !backup && light && env.CLAUDE_FIRE_URL_LIGHT && env.CLAUDE_FIRE_TOKEN_LIGHT;
+  const url = backup ? env.CLAUDE_FIRE_URL_BACKUP : useLight ? env.CLAUDE_FIRE_URL_LIGHT : env.CLAUDE_FIRE_URL;
+  const token = backup ? env.CLAUDE_FIRE_TOKEN_BACKUP : useLight ? env.CLAUDE_FIRE_TOKEN_LIGHT : env.CLAUDE_FIRE_TOKEN;
+  const res = await fetch(String(url).trim(), {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${(useLight ? env.CLAUDE_FIRE_TOKEN_LIGHT : env.CLAUDE_FIRE_TOKEN).trim()}`,
+      Authorization: `Bearer ${String(token).trim()}`,
       "anthropic-beta": "experimental-cc-routine-2026-04-01",
       "anthropic-version": "2023-06-01",
       "Content-Type": "application/json",
@@ -1749,29 +2261,23 @@ async function fireClaude(env, meta, alert, light = false) {
     body: JSON.stringify({
       text: `New scanner traffic to process (${meta.talkgroupLabel || "unknown talkgroup"}, ${new Date(Number(alert.timestamp) || Date.now()).toISOString()}). Wake-up notice only.`,
     }),
+    signal: AbortSignal.timeout(20000), // a hung trigger must not stall wakes (the caller retries)
   });
-  console.log(useLight ? "claude fire (light)" : "claude fire", res.status, await res.text());
+  console.log(backup ? "claude fire (backup)" : useLight ? "claude fire (light)" : "claude fire", res.status, (await res.text()).slice(0, 300));
   return res.ok;
 }
 
 // Wakes Claude; if Claude is busy or down, queues a retry for the next cron minute (up to 10 tries).
 async function wakeWithRetry(env, reason, light = false) {
-  let ok = false;
-  try { ok = await fireClaude(env, { talkgroupLabel: reason }, { timestamp: Date.now() }, light); }
-  catch (e) { console.log("claude fire error", String(e)); }
-  if (env.SEEN) {
-    // Last 20 wakes with their reason, for /status (why did Claude run at 6:41?).
-    try {
-      const log = safeParse((await env.SEEN.get("wake:log")) || "[]") || [];
-      log.unshift({ at: Date.now(), reason: String(reason).slice(0, 140), light: !!light, ok });
-      await env.SEEN.put("wake:log", JSON.stringify(log.slice(0, 20)), { expirationTtl: 3 * 86400 });
-    } catch {}
-  }
+  const { ok, target } = await fireWithFailover(env, reason, light);
+  // Last 20 wakes with their reason, for /status (why did Claude run at 6:41?).
+  await logWake(env, target === "backup" ? `(backup) ${reason}` : reason, light, ok);
   if (ok && env.SEEN) {
     // Remember WHICH task was woken: only that task's run log ends the run (a light run's log, or a
     // manual run of the other task, must not let a second run start while this one is still going).
-    const usedLight = !!(light && env.CLAUDE_FIRE_URL_LIGHT && env.CLAUDE_FIRE_TOKEN_LIGHT);
+    const usedLight = !!(target !== "backup" && light && env.CLAUDE_FIRE_URL_LIGHT && env.CLAUDE_FIRE_TOKEN_LIGHT);
     await env.SEEN.put("run:kind", usedLight ? "light" : "main", { expirationTtl: 86400 });
+    await env.SEEN.put("run:target", target, { expirationTtl: 86400 });
     await env.SEEN.put("run:started", String(Date.now()), { expirationTtl: 86400 });
   }
   if (ok || !env.SEEN) return ok;
@@ -1826,6 +2332,9 @@ function safeParse(s) {
     return s;
   }
 }
+// Strict versions: null (or []) on bad JSON, never the raw string.
+function strictParse(s) { try { return JSON.parse(s); } catch { return null; } }
+function parseList(s) { const v = strictParse(s || "[]"); return Array.isArray(v) ? v : []; }
 
 function json(obj, status = 200) {
   return new Response(JSON.stringify(obj, null, 2), {
@@ -1845,6 +2354,9 @@ function text(s, status = 200) {
 // automatically on first use.
 // ---------------------------------------------------------------------------
 let d1SchemaReady = null;
+// A number setting; anything blank, 0-as-unset or not a number (e.g. "60m" typed in Cloudflare) is the default,
+// so a malformed safety limit never fails open.
+function envNum(env, key, def) { const n = Number(env[key]); return env[key] !== undefined && env[key] !== "" && Number.isFinite(n) && n > 0 ? n : def; }
 function dbOf(env) { return env.DB || env.WAKELOCK || null; }
 async function store(env) {
   const db = dbOf(env);
@@ -1863,6 +2375,7 @@ async function store(env) {
         run TEXT NOT NULL, text TEXT NOT NULL)`),
       db.prepare("CREATE TABLE IF NOT EXISTS notes (key TEXT PRIMARY KEY, text TEXT NOT NULL, updated_at INTEGER NOT NULL)"),
       db.prepare("CREATE TABLE IF NOT EXISTS ctx_calls (call_id TEXT PRIMARY KEY, ts INTEGER NOT NULL)"),
+      db.prepare("CREATE TABLE IF NOT EXISTS pending_tones (call_id TEXT PRIMARY KEY, at INTEGER NOT NULL, data TEXT NOT NULL)"),
     ]).catch((e) => { d1SchemaReady = null; throw e; });
   }
   await d1SchemaReady;
@@ -1917,7 +2430,8 @@ async function rememberBundled(env, calls) {
 async function d1Cleanup(env) {
   if (!dbOf(env) || !env.SEEN) return;
   const hourKey = new Date().toISOString().slice(0, 13);
-  if (new Date().getUTCMinutes() < Number(env.CLEANUP_MINUTE ?? 30)) return;
+  const cm = Number(env.CLEANUP_MINUTE ?? 30);
+  if (new Date().getUTCMinutes() < (Number.isFinite(cm) ? Math.min(Math.max(Math.floor(cm), 0), 59) : 30)) return;
   if ((await env.SEEN.get("d1clean:last")) === hourKey) return;
   await env.SEEN.put("d1clean:last", hourKey, { expirationTtl: 7200 });
   const db = await store(env);
@@ -1930,6 +2444,15 @@ async function d1Cleanup(env) {
     db.prepare("DELETE FROM runlogs WHERE created_at < ?1").bind(days(7)),
     db.prepare("DELETE FROM ctx_calls WHERE ts < ?1").bind(days(1)),
   ]);
+  // Weather-post tracking is only read for recent posts; photo-swap records only matter while a post is
+  // still being edited. Post history (post_versions) and post_stats are kept: they're the owner's record.
+  try {
+    const pdb = await postsDb(env);
+    await pdb.batch([
+      pdb.prepare("DELETE FROM wx_posts WHERE updated_at < ?1").bind(days(30)),
+      pdb.prepare("DELETE FROM fb_photo_posts WHERE updated_at < ?1").bind(days(90)),
+    ]);
+  } catch (e) { console.warn("d1 cleanup: posts tables", String(e)); }
   if (radiosOn(env)) {
     const rdb = await radioDb(env);
     await rdb.prepare("DELETE FROM radio_ids WHERE owner_state IS NULL AND last_seen < ?1").bind(days(30)).run();
@@ -1953,30 +2476,51 @@ async function d1Counts(env) {
 }
 
 // ---------------------------------------------------------------------------
-// SCRIBE CONNECTOR: a small MCP server (Streamable HTTP, JSON responses, no auth beyond the secret
-// in the path) that the Claude tasks use.
+// SCRIBE CONNECTOR: a small MCP server (Streamable HTTP, JSON responses) that the Claude tasks use. Its only
+// auth is MCP_SECRET: an Authorization header when the client can send one, else the secret in the path.
 // Add it in claude.ai as a custom connector: https://<worker>/mcp/<MCP_SECRET>
 // ---------------------------------------------------------------------------
+// MODULE HINTS: get_work tags an item whose text looks like it needs a rules module the bot loads only on
+// demand, so the code, not the bot's judgment, decides when that module is read. "mile marker" = a mile
+// marker, exit, interstate, radio marker shorthand ("64 eastbound at the 181", "the 172 marker", "181 yard")
+// or a distance along a road ("2 miles up Ritter Hollow"): RULES.md LOCATION 8, modules/mile-markers.md.
+const HINT_MILE = new RegExp([
+  "\\bmile ?(?:markers?|marks?|posts?|points?)\\b", "\\bmm ?\\d", "\\bm\\.m\\.", "\\bmarker\\b", "\\bexits?\\b", "\\bramps?\\b",
+  "\\binterstates?\\b", "\\bi[- ]?(?:64|77|79|70|71|73|74|75|81|275|470|564)\\b", "\\bturnpike\\b",
+  "\\b(?:64|77|79)\\s+(?:east|west|north|south)",
+  "\\b(?:east|west|north|south)(?:bound)?\\s+(?:at|near|by|close to)\\s+(?:the\\s+)?\\d{1,3}\\b",
+  "\\b(?:at|near|past|close to|between) the \\d{1,3}(?:\\s+(?:and|to) (?:the )?\\d{1,3})?\\b(?!\\s*(?:block|street|st|road|rd|avenue|ave|drive|dr|lane|ln))",
+  "\\b\\d{1,3} yard\\b",
+  "\\b(?:\\d+(?:\\.\\d+)?|a|one|two|three|four|five|six|seven|eight|nine|ten|half a|a half|a quarter|quarter)(?: and a half)?(?: or so)? miles? (?:up|out|down|in|past|from|off|on|beyond|east|west|north|south|before|after)\\b",
+].join("|"), "i");
+function itemHints(text) {
+  const t = String(text || "");
+  const h = [];
+  if (HINT_MILE.test(t)) h.push("mile marker");
+  return h;
+}
+function withHints(o, text) { const h = itemHints(text); if (h.length) o.hints = h; return o; }
+
 const MCP_TOOLS = [
   {
     name: "get_work",
-    description: "Everything a run needs to start: new alerts and new radio-traffic batches (oldest first), items another run has claimed, open incidents with their tracking notes, the latest weather levels, the storm tracker and the last run log. Read-only.",
+    description: "Everything a run needs to start: new alerts and new radio-traffic batches (oldest first; an item may carry hints: the rules modules its text calls for), items another run has claimed, open incidents with their tracking notes, the latest weather levels, the storm tracker and the last run log. Read-only.",
     inputSchema: { type: "object", properties: { max_items: { type: "integer", description: "Most alerts plus batches to return (default RUN_MAX_ITEMS, 15). Urgent items come first." } } },
   },
   {
     name: "claim",
     description: "Claim alerts or batches for this run so no other run handles them. Returns the ids you got and the ids another run already holds. A claim older than 15 minutes counts as abandoned and can be taken.",
-    inputSchema: { type: "object", required: ["ids", "run"], properties: { ids: { type: "array", items: { type: "integer" } }, run: { type: "string", enum: ["main", "light"] } } },
+    inputSchema: { type: "object", required: ["ids", "run"], properties: { ids: { type: "array", items: { type: "integer" } }, run: { type: "string", enum: ["main", "light", "urgent"] } } },
   },
   {
     name: "mark",
     description: "Mark alerts or batches as handled, each with a one-line outcome (e.g. \"skipped, medical call\" or \"new private draft: Structure Fire, Ashland\"). Handled items never come back in get_work.",
-    inputSchema: { type: "object", required: ["items"], properties: { items: { type: "array", items: { type: "object", required: ["id", "outcome"], properties: { id: { type: "integer" }, outcome: { type: "string" } } } } } },
+    inputSchema: { type: "object", required: ["items"], properties: { items: { type: "array", items: { type: "object", required: ["id", "outcome"], properties: { id: { type: "integer" }, outcome: { type: "string" } } } }, run: { type: "string", enum: ["main", "light", "urgent"], description: "this run; with it, items another run is holding are left alone (returned in held_by_another_run)" } } },
   },
   {
     name: "release",
     description: "Give back claimed items without handling them (they become new again).",
-    inputSchema: { type: "object", required: ["ids"], properties: { ids: { type: "array", items: { type: "integer" } } } },
+    inputSchema: { type: "object", required: ["ids"], properties: { ids: { type: "array", items: { type: "integer" } }, run: { type: "string", enum: ["main", "light", "urgent"], description: "this run; with it, only this run's own claims are released" } } },
   },
   {
     name: "recent_items",
@@ -1994,9 +2538,14 @@ const MCP_TOOLS = [
     inputSchema: { type: "object", required: ["id"], properties: { id: { type: "integer" }, note: { type: "string" } } },
   },
   {
+    name: "runlog_read",
+    description: "Read-only. Past run logs, newest first (kept 7 days), to trace why an incident was or wasn't drafted or auto-posted. contains narrows to logs whose text includes a word or post id (e.g. \"post 931\"); hours limits how far back (default 24, at most 168); limit caps how many (default 5, at most 20). Not part of a normal run.",
+    inputSchema: { type: "object", properties: { contains: { type: "string" }, hours: { type: "integer" }, limit: { type: "integer" } } },
+  },
+  {
     name: "runlog_write",
-    description: "Write this run's log (step 8). run is \"main\" or \"light\". The text is the log body; the Worker adds the heading and time. Writing it tells the Worker the run has finished.",
-    inputSchema: { type: "object", required: ["run", "text"], properties: { run: { type: "string", enum: ["main", "light"] }, text: { type: "string" } } },
+    description: "Write this run's log (step 8). run is \"main\", \"light\" or \"urgent\" (get_work's run_as). The text is the log body; the Worker adds the heading and time. Writing it tells the Worker the run has finished.",
+    inputSchema: { type: "object", required: ["run", "text"], properties: { run: { type: "string", enum: ["main", "light", "urgent"] }, text: { type: "string" } } },
   },
   {
     name: "talkgroups",
@@ -2015,12 +2564,14 @@ async function handleMcp(request, url, env) {
   // The secret comes in a request header (preferred: "Authorization: Bearer <MCP_SECRET>") or,
   // as a fallback, in the path (/mcp/<MCP_SECRET>).
   const auth = String(request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
-  const inPath = url.pathname.startsWith("/mcp/") ? decodeURIComponent(url.pathname.slice("/mcp/".length)) : "";
-  if (!(await secretMatches(auth || inPath, env.MCP_SECRET))) return text("not found", 404);
+  let inPath = "";
+  try { inPath = url.pathname.startsWith("/mcp/") ? decodeURIComponent(url.pathname.slice("/mcp/".length)) : ""; } catch { return text("not found", 404); }
+  const given = auth || inPath;
+  if (!(await secretMatches(given, env.MCP_SECRET)) && !(env.MCP_SECRET_BACKUP && (await secretMatches(given, env.MCP_SECRET_BACKUP)))) return text("not found", 404);
   if (request.method === "GET") return text("method not allowed", 405); // no server-sent stream
   if (request.method === "DELETE") return new Response(null, { status: 204 });
   if (request.method !== "POST") return text("method not allowed", 405);
-  const msg = safeParse(await request.text());
+  const msg = strictParse(await request.text());
   if (msg == null) return json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } }, 400);
   const many = Array.isArray(msg);
   const out = [];
@@ -2116,6 +2667,7 @@ async function talkgroupCheck(env, force) {
   catch (e) {
     const st = { at: now, error: String((e && e.message) || e).slice(0, 200) };
     await env.SEEN.put("tg:status", JSON.stringify(st));
+    await env.SEEN.put("tg:at", String(now - hours * 3600000 + 3600000)); // try again in an hour, not a day
     return st;
   }
   const cur = {};
@@ -2124,6 +2676,14 @@ async function talkgroupCheck(env, force) {
     cur[`${t.systemRef}/${t.talkgroupRef}`] = [String(t.systemLabel || ""), String(t.label || ""), String(t.name || "")];
   }
   const prev = safeParse((await env.SEEN.get("tg:snap")) || "null");
+  // An empty list is almost always ThinLine or the key failing, not every talkgroup being removed:
+  // keep the saved list (so the next check doesn't report them all as new) and retry in an hour.
+  if (!Object.keys(cur).length && prev && Object.keys(prev).length) {
+    const st = { at: now, error: "ThinLine returned no talkgroups; kept the saved list" };
+    await env.SEEN.put("tg:status", JSON.stringify(st));
+    await env.SEEN.put("tg:at", String(now - hours * 3600000 + 3600000));
+    return st;
+  }
   const nm = (x) => x[1] + (x[2] && x[2] !== x[1] ? ` (${x[2]})` : "");
   const lines = [];
   if (prev) {
@@ -2138,7 +2698,7 @@ async function talkgroupCheck(env, force) {
   const st = { at: now, talkgroups: Object.keys(cur).length, systems: new Set(Object.keys(cur).map((k) => k.split("/")[0])).size, baseline: !prev, changed: lines.length };
   await env.SEEN.put("tg:status", JSON.stringify(st));
   if (lines.length) {
-    const log = safeParse((await env.SEEN.get("tg:changes")) || "[]") || [];
+    const log = parseList((await env.SEEN.get("tg:changes")));
     log.unshift({ at: now, lines: lines.slice(0, 200) });
     await env.SEEN.put("tg:changes", JSON.stringify(log.slice(0, 10)));
     const hook = env.DISCORD_WEBHOOK_LOG || env.DISCORD_WEBHOOK_URL;
@@ -2152,7 +2712,7 @@ async function talkgroupCheck(env, force) {
 async function talkgroupCheckInfo(env) {
   if (!env.SEEN) return null;
   const st = safeParse((await env.SEEN.get("tg:status")) || "null");
-  const changes = safeParse((await env.SEEN.get("tg:changes")) || "[]") || [];
+  const changes = parseList((await env.SEEN.get("tg:changes")));
   return { status: st ? { ...st, at: localTime(st.at) } : "not checked yet", recent_changes: changes.slice(0, 5).map((c) => ({ at: new Date(c.at).toISOString(), lines: c.lines.slice(0, 60) })) };
 }
 
@@ -2169,7 +2729,7 @@ async function setupPage(request, url, env, headers) {
   const row = (state, name, detail, fix) => ({ state, name, detail, fix }); // state: ok | warn | bad | info
 
   sec("Storage", [
-    dbOf(env) ? row("ok", "D1 database", env.WAKELOCK ? "bound (WAKELOCK: atomic wakes)" : "bound as DB") : row("bad", "D1 database", "missing", "Settings → Bindings → D1 database, variable name DB."),
+    dbOf(env) ? row("ok", "D1 database", env.WAKELOCK && !env.DB ? "bound as WAKELOCK (atomic wakes)" : "bound as DB (atomic wakes)") : row("bad", "D1 database", "missing", "Settings → Bindings → D1 database, variable name DB."),
     env.SEEN ? row("ok", "KV namespace SEEN", "bound") : row("bad", "KV namespace SEEN", "missing", "Settings → Bindings → KV namespace, variable name SEEN."),
   ]);
 
@@ -2190,12 +2750,13 @@ async function setupPage(request, url, env, headers) {
   tl.push(env.TLR_SECRET ? row("ok", "Webhook secret (TLR_SECRET)", "set") : row("bad", "Webhook secret (TLR_SECRET)", "missing", "Set TLR_SECRET and enter the same value in ThinLine's custom alert webhook."));
   const lastAlert = await kv("ctx:lastAlertAt");
   tl.push(row(lastAlert && Date.now() - lastAlert < 86400000 ? "ok" : "warn", "Last alert received", ago(lastAlert), lastAlert ? "" : `In ThinLine add a custom alert webhook to ${url.origin}/ with the TLR_SECRET as its secret.`));
-  tl.push(on(env.POLL) ? row("ok", "Transcript poller (POLL)", `on, context ${h(contextMode(env) || "off")}`) : row("warn", "Transcript poller (POLL)", "off", "⚙️ Settings → ThinLine → Transcript poller = on, and the Worker needs the cron trigger * * * * * (Cloudflare: Settings → Trigger events)."));
+  tl.push(on(env.POLL) ? row("ok", "Transcript poller (POLL)", `on, context ${contextMode(env) || "off"}`) : row("warn", "Transcript poller (POLL)", "off", "⚙️ Settings → ThinLine → Transcript poller = on, and the Worker needs the cron trigger * * * * * (Cloudflare: Settings → Trigger events)."));
   sec("ThinLine", tl);
 
   sec("Claude", [
     env.MCP_SECRET ? row("ok", "Scribe connector", `${url.origin}/mcp/•••• (MCP_SECRET)`) : row("bad", "Scribe connector", "off", "Set MCP_SECRET, then add https://<worker>/mcp/<MCP_SECRET> as a custom connector in claude.ai."),
     env.CLAUDE_FIRE_URL && env.CLAUDE_FIRE_TOKEN ? row("ok", "Main task trigger", "set") : row("bad", "Main task trigger", "missing", "⚙️ Settings → Wakes: the main task trigger address and token, from the scheduled task's API trigger."),
+    hasBackup(env) ? row((await aiTarget(env)) === "backup" ? "warn" : "ok", "Backup task trigger", `set · ${aiMode(env)} · in use: ${(await aiTarget(env)) === "backup" ? "BACKUP account" : "main account"}`) : row("info", "Backup task trigger", "not set (optional: a second account's task, used when this one runs out)"),
     env.CLAUDE_FIRE_URL_LIGHT && env.CLAUDE_FIRE_TOKEN_LIGHT ? row("ok", "Light task trigger", "set") : row("info", "Light task trigger", "not set (optional: routine traffic goes to the main task)"),
     row("info", "Last wake", ago(await kv("wake:last"))),
   ]);
@@ -2250,23 +2811,28 @@ async function setupPage(request, url, env, headers) {
   const icon = { ok: "✅", warn: "⚠️", bad: "❌", info: "ℹ️" };
   const body = sections.map((s) => `<h2>${h(s.title)}</h2><table class="chk">${s.rows.map((r) => `<tr class="${r.state}"><td>${icon[r.state]}</td><td>${h(r.name)}</td><td>${h(r.detail)}${r.fix ? `<div class="fix">${h(r.fix)}</div>` : ""}</td></tr>`).join("")}</table>`).join("");
   const sysTable = systems ? `<h2>Systems this key can hear (${systems.length})</h2><table class="sys">${systems.slice().sort((a, b) => String(a.label).localeCompare(String(b.label))).map((x) => `<tr><td>${h(x.systemRef)}</td><td>${h(x.label)}</td><td>${h(x.talkgroupCount)} talkgroup${x.talkgroupCount === 1 ? "" : "s"}</td></tr>`).join("")}</table><p class="note">Only what the key's ThinLine user can hear is listed. To watch a new county, give that user its talkgroups in ThinLine.</p>` : "";
-  const changes = tg && tg.recent_changes.length ? `<h2>Recent talkgroup changes</h2>${tg.recent_changes.map((c) => `<h3>${h(new Date(c.at).toLocaleString("en-US", { timeZone: env.TIMEZONE || "America/New_York" }))}</h3><pre>${h(c.lines.join("\n"))}</pre>`).join("")}` : "";
+  const changes = tg && tg.recent_changes.length ? `<h2>Recent talkgroup changes</h2>${tg.recent_changes.map((c) => `<h3>${h(new Date(c.at).toLocaleString("en-US", { timeZone: ZONE }))}</h3><pre>${h(c.lines.join("\n"))}</pre>`).join("")}` : "";
   const pageName = h(env.PAGE_NAME || "TLR Scribe");
+  // STATUS: the full /status report (recent wakes, last hour of transcripts, memory), behind this page's sign-in.
+  let statusBlock = "";
+  try { statusBlock = `<h2>Status</h2><details><summary>Full status report (wakes, last hour of transcripts, memory)</summary><pre>${h(JSON.stringify(await statusReport(env), null, 2))}</pre></details>`; }
+  catch (e) { statusBlock = `<h2>Status</h2><p class="note">Status report failed: ${h(String((e && e.message) || e).slice(0, 200))}</p>`; }
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${pageName} · Setup</title>
 <style>:root{color-scheme:light dark;--bg:#fff;--fg:#1d1f23;--mut:#666;--line:#ddd;--warn:#fff6db;--bad:#fde8e8}@media (prefers-color-scheme:dark){:root{--bg:#0f1115;--fg:#e6e6e6;--mut:#9aa;--line:#2a2e36;--warn:#3a3214;--bad:#3d1b1b}}
 body{background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,sans-serif;margin:0 auto;max-width:860px;padding:16px}h1{font-size:22px}h2{font-size:17px;margin:24px 0 6px}h3{font-size:14px;margin:12px 0 4px;color:var(--mut)}
 table{border-collapse:collapse;width:100%}td{border-top:1px solid var(--line);padding:6px 8px;vertical-align:top;overflow-wrap:anywhere}table.chk td:first-child{width:28px}table.chk td:nth-child(2){width:32%}table.sys td:first-child{width:90px;white-space:nowrap}tr.warn{background:var(--warn)}tr.bad{background:var(--bad)}
 .fix{color:var(--mut);font-size:13px;margin-top:2px}.note{color:var(--mut);font-size:13px}pre{white-space:pre-wrap;font-size:13px;border:1px solid var(--line);padding:8px;border-radius:6px}
 button{font:inherit;padding:8px 14px;border-radius:8px;border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer}a{color:inherit}</style></head><body>
-<h1>${pageName} · Setup</h1><p><a href="./">← Review page</a> · <button id="tg">Check talkgroups now</button> <span id="tgmsg" class="note"></span></p>${body}${sysTable}${changes}
-<script>document.getElementById("tg").onclick=async()=>{const m=document.getElementById("tgmsg");m.textContent="Checking…";try{const r=await fetch("api/talkgroups-check",{method:"POST",headers:{"X-Scribe":"1","Content-Type":"application/json"},body:"{}"});const j=await r.json();if(j.error){m.textContent=j.error;return;}location.reload();}catch(e){m.textContent=String(e);}};</script>
+<h1>${pageName} · Setup</h1><p><a href="./">← Review page</a> · <button id="tg">Check talkgroups now</button> <span id="tgmsg" class="note"></span></p>${body}${sysTable}${changes}${statusBlock}
+<script>if(new URLSearchParams(location.search).has("token")){const u=new URL(location.href);u.searchParams.delete("token");history.replaceState(null,"",u.pathname+u.search+u.hash);}document.getElementById("tg").onclick=async()=>{const m=document.getElementById("tgmsg");m.textContent="Checking…";try{const r=await fetch("api/talkgroups-check",{method:"POST",headers:{"X-Scribe":"1","Content-Type":"application/json"},body:"{}"});const j=await r.json();if(j.error){m.textContent=j.error;return;}location.reload();}catch(e){m.textContent=String(e);}};</script>
 </body></html>`;
   return new Response(html, { headers });
 }
 
 function localTime(ms) {
-  return new Date(ms).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
+  return new Date(ms).toLocaleTimeString("en-US", { timeZone: ZONE, hour: "numeric", minute: "2-digit" });
 }
+function runName(r) { return r === "main" || r === "light" || r === "urgent" ? r : null; }
 const ids90 = (ids) => [...new Set((ids || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 90);
 const ph = (n, from = 1) => Array.from({ length: n }, (_, i) => "?" + (i + from)).join(",");
 
@@ -2283,12 +2849,20 @@ async function mcpTool(name, a, env) {
     // Tones-only alerts (no readable transcript) take seconds to handle, so they ride along without counting
     // toward max (up to TONES_EXTRA more); on busy dispatch channels they were half of every run's budget.
     const TONES_EXTRA = 30;
-    const pool = (await db.prepare(`SELECT id, kind, created_at, urgent, body FROM items WHERE status = 'new' OR (status = 'claimed' AND claimed_at < ?1)
+    // URGENT RUN: the first get_work after an urgent-run wake takes that role (only waiting urgent alerts).
+    let urgentRun = false;
+    if (urgentRunOn(env)) {
+      const udb = await urgentDb(env);
+      if (udb) urgentRun = !!(await udb.prepare("UPDATE urgent_run SET assigned = ?1 WHERE id = 1 AND fired > 0 AND assigned = 0 AND done < fired AND fired >= ?2 RETURNING fired")
+        .bind(now, now - urgentRunMs(env)).first());
+    }
+    if (!urgentRun && env.SEEN) await env.SEEN.put("run:picked", String(now), { expirationTtl: 86400 }); // the woken run started (BACKUP check)
+    const pool = (await db.prepare(`SELECT id, kind, created_at, urgent, body FROM items WHERE ${urgentRun ? "kind = 'alert' AND COALESCE(urgent, 0) = 1 AND " : ""}(status = 'new' OR (status = 'claimed' AND claimed_at < ?1))
       ORDER BY COALESCE(urgent, 0) DESC, id LIMIT ?2`).bind(now - STALE, max + TONES_EXTRA + 1).all()).results || [];
     const picked = [];
     let counted = 0, tones = 0;
     for (const r of pool) {
-      const tonesOnly = r.kind === "alert" && /\(tones were sent, but the transcript was unreadable/.test(String(r.body || ""));
+      const tonesOnly = r.kind === "alert" && /\(tones were sent(, but the transcript was unreadable|; no transcript came through)/.test(String(r.body || ""));
       if (tonesOnly ? tones >= TONES_EXTRA : counted >= max) { if (!tonesOnly && counted >= max) break; continue; }
       picked.push(r);
       if (tonesOnly) tones++; else counted++;
@@ -2308,8 +2882,9 @@ async function mcpTool(name, a, env) {
     const rows = fresh.results || [];
     return {
       now: localTime(now),
-      new_alerts: rows.filter((r) => r.kind === "alert").map((r) => ({ id: r.id, saved: localTime(r.created_at), text: r.body })),
-      new_context: rows.filter((r) => r.kind === "context").map((r) => ({ id: r.id, saved: localTime(r.created_at), urgent: !!r.urgent, text: r.body })),
+      ...(urgentRun ? { run_as: "urgent" } : {}),
+      new_alerts: rows.filter((r) => r.kind === "alert").map((r) => withHints({ id: r.id, saved: localTime(r.created_at), text: r.body }, r.body)),
+      new_context: rows.filter((r) => r.kind === "context").map((r) => withHints({ id: r.id, saved: localTime(r.created_at), urgent: !!r.urgent, text: r.body }, r.body)),
       more_waiting: rows.length < pool.length,
       claimed_by_another_run: (held.results || []).map((r) => ({ id: r.id, kind: r.kind, run: r.claimed_by, since: localTime(r.claimed_at) })),
       open_incidents: (inc.results || []).map((r) => ({ id: r.id, title: r.title, post_ref: r.post_ref, track: r.track, started: localTime(r.created_at), updated: localTime(r.updated_at) })),
@@ -2322,7 +2897,7 @@ async function mcpTool(name, a, env) {
   }
   if (name === "claim") {
     const list = ids90(a.ids);
-    const run = a.run === "light" ? "light" : "main";
+    const run = runName(a.run) || "main";
     if (!list.length) return { claimed: [], held_by_another_run: [] };
     const got = await db.prepare(`UPDATE items SET status = 'claimed', claimed_by = ?1, claimed_at = ?2
       WHERE id IN (${ph(list.length, 4)}) AND (status = 'new' OR (status = 'claimed' AND claimed_at < ?3)) RETURNING id`)
@@ -2333,13 +2908,20 @@ async function mcpTool(name, a, env) {
   if (name === "mark") {
     const items = (a.items || []).filter((x) => x && Number.isInteger(Number(x.id))).slice(0, 90);
     if (!items.length) return { marked: 0 };
-    await db.batch(items.map((x) => db.prepare("UPDATE items SET status = 'done', outcome = ?1, done_at = ?2 WHERE id = ?3")
-      .bind(String(x.outcome || "").slice(0, 500), now, Number(x.id))));
-    return { marked: items.length };
+    // With run given, an item another run holds (a live claim) is left alone.
+    const run = runName(a.run);
+    const res = await db.batch(items.map((x) => run
+      ? db.prepare("UPDATE items SET status = 'done', outcome = ?1, done_at = ?2 WHERE id = ?3 AND NOT (status = 'claimed' AND claimed_by <> ?4 AND claimed_at >= ?5) RETURNING id")
+        .bind(String(x.outcome || "").slice(0, 500), now, Number(x.id), run, now - STALE)
+      : db.prepare("UPDATE items SET status = 'done', outcome = ?1, done_at = ?2 WHERE id = ?3 RETURNING id")
+        .bind(String(x.outcome || "").slice(0, 500), now, Number(x.id))));
+    const skipped = items.filter((x, i) => !(res[i] && (res[i].results || []).length)).map((x) => Number(x.id));
+    return { marked: items.length - skipped.length, ...(run && skipped.length ? { held_by_another_run: skipped } : {}) };
   }
   if (name === "release") {
     const list = ids90(a.ids);
-    if (list.length) await db.prepare(`UPDATE items SET status = 'new', claimed_by = NULL, claimed_at = NULL WHERE status = 'claimed' AND id IN (${ph(list.length)})`).bind(...list).run();
+    const run = runName(a.run);
+    if (list.length) await db.prepare(`UPDATE items SET status = 'new', claimed_by = NULL, claimed_at = NULL WHERE status = 'claimed'${run ? ` AND claimed_by = ?${list.length + 1}` : ""} AND id IN (${ph(list.length)})`).bind(...list, ...(run ? [run] : [])).run();
     return { released: list.length };
   }
   if (name === "recent_items") {
@@ -2352,7 +2934,7 @@ async function mcpTool(name, a, env) {
     if (kind) { where.push("kind = ?"); args.push(kind); }
     if (contains) { where.push("instr(lower(body), lower(?)) > 0"); args.push(contains); }
     const rows = await db.prepare(`SELECT id, kind, created_at, done_at, outcome, body FROM items WHERE ${where.join(" AND ")} ORDER BY id DESC LIMIT 60`).bind(...args).all();
-    return { items: (rows.results || []).map((r) => ({ id: r.id, kind: r.kind, saved: localTime(r.created_at), outcome: r.outcome, text: r.kind === "alert" ? r.body : r.body.slice(0, 3000) })) };
+    return { items: (rows.results || []).map((r) => withHints({ id: r.id, kind: r.kind, saved: localTime(r.created_at), outcome: r.outcome, text: r.kind === "alert" ? r.body : r.body.slice(0, 3000) }, r.body)) };
   }
   if (name === "incident_save") {
     const title = String(a.title || "").trim().slice(0, 300);
@@ -2374,12 +2956,29 @@ async function mcpTool(name, a, env) {
     if (!r) throw new Error(`no incident ${a.id}`);
     return { id: r.id, ended: true };
   }
+  if (name === "runlog_read") {
+    const hours = Math.min(Math.max(Number(a.hours) || 24, 1), 168);
+    const limit = Math.min(Math.max(Number(a.limit) || 5, 1), 20);
+    const contains = String(a.contains || "").trim().slice(0, 80);
+    const r = contains
+      ? await db.prepare("SELECT created_at, run, text FROM runlogs WHERE created_at >= ?1 AND instr(lower(text), lower(?2)) > 0 ORDER BY id DESC LIMIT ?3").bind(now - hours * 3600000, contains, limit).all()
+      : await db.prepare("SELECT created_at, run, text FROM runlogs WHERE created_at >= ?1 ORDER BY id DESC LIMIT ?2").bind(now - hours * 3600000, limit).all();
+    return { runlogs: (r.results || []).map((x) => ({ at: localTime(x.created_at), run: x.run, text: String(x.text || "").slice(0, 6000) })) };
+  }
   if (name === "runlog_write") {
-    const run = a.run === "light" ? "light" : "main";
+    const run = runName(a.run) || "main";
     let body = String(a.text || "").trim().slice(0, 12000) || "No new alerts.";
     body = body.replace(/^📋\s*RUNLOG[^\n]*\n+/u, "");
-    const textOut = `📋 RUNLOG${run === "light" ? " LIGHT" : ""} ${localTime(now)}\n\n${body}`;
+    const textOut = `📋 RUNLOG${run === "main" ? "" : " " + run.toUpperCase()} ${localTime(now)}\n\n${body}`;
     const r = await db.prepare("INSERT INTO runlogs (created_at, run, text) VALUES (?1, ?2, ?3) RETURNING id").bind(now, run, textOut).first();
+    if (run === "urgent") {
+      // URGENT RUN: ends only the urgent run; another urgent alert that came in meanwhile starts the next one.
+      const udb = await urgentDb(env);
+      if (udb) await udb.prepare("UPDATE urgent_run SET done = ?1 WHERE id = 1").bind(now).run();
+      await maybeUrgentRun(env, "urgent alert waiting after the urgent run").catch(() => {});
+      if (env.SEEN) await flushPendingWake(env).catch(() => {});
+      return { id: r.id, saved: true };
+    }
     // SINGLE FLIGHT: the woken task's own run log ends its run.
     if (env.SEEN) {
       const runKind = (await env.SEEN.get("run:kind")) || run;
@@ -2489,6 +3088,11 @@ async function postsDb(env) {
       // copy; text is what the Worker last wrote there, to spot edits made on Facebook to that copy.
       db.prepare(`CREATE TABLE IF NOT EXISTS post_pages (post_id INTEGER NOT NULL, page TEXT NOT NULL, fb_id TEXT, fb_url TEXT,
         text TEXT, published_at INTEGER, updated_at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, error TEXT, PRIMARY KEY (post_id, page))`),
+      // NWS alert posts (WX_POST): which alert messages each post follows. The bot never sees these posts.
+      db.prepare(`CREATE TABLE IF NOT EXISTS wx_posts (post_id INTEGER PRIMARY KEY, ids TEXT NOT NULL, event TEXT NOT NULL, counties TEXT NOT NULL,
+        ends INTEGER, closed INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`),
+      // Facebook posts made as a feed post with an attached photo (FB_PHOTO_MODE=attach): their photo can be swapped.
+      db.prepare("CREATE TABLE IF NOT EXISTS fb_photo_posts (fb_id TEXT PRIMARY KEY, page TEXT, media_id TEXT, updated_at INTEGER NOT NULL)"),
       db.prepare(`CREATE TABLE IF NOT EXISTS corrections (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL,
         heard TEXT NOT NULL, means TEXT NOT NULL, scope TEXT, note TEXT, active INTEGER NOT NULL DEFAULT 1)`),
     ]).catch((e) => { postsSchemaReady = null; throw e; });
@@ -2723,24 +3327,37 @@ async function savePostVersion(db, id, version, by, text, note) {
 }
 
 // The one place posts change. by = bot | owner | worker. expectVersion guards against overwriting.
+// The write only lands on the version it was read from (WHERE version = ...), so two writers at the same moment
+// (bot, owner, cron) can never silently overwrite each other. With an expected version a lost race is refused like
+// any other stale edit; without one, the change is re-applied to the newer row (up to 3 tries).
+function postConflict(id, cur) {
+  const who = cur.last_by === "owner" ? "the owner edited it" : `it was changed by ${cur.last_by}`;
+  return new Error(`post ${id} changed since you read it (${who}; now version ${cur.version}). Read it again with post_list and apply your change to the current text; never undo the owner's edits.`);
+}
 async function changePost(env, id, by, expectVersion, fields, note) {
   const db = await postsDb(env);
-  const cur = await db.prepare("SELECT * FROM posts WHERE id = ?1").bind(Number(id)).first();
-  if (!cur) throw new Error(`no post ${id}`);
-  if (expectVersion != null && Number(expectVersion) !== cur.version) {
-    const who = cur.last_by === "owner" ? "the owner edited it" : `it was changed by ${cur.last_by}`;
-    throw new Error(`post ${id} changed since you read it (${who}; now version ${cur.version}). Read it again with post_list and apply your change to the current text; never undo the owner's edits.`);
+  for (let attempt = 0; ; attempt++) {
+    const cur = await db.prepare("SELECT * FROM posts WHERE id = ?1").bind(Number(id)).first();
+    if (!cur) throw new Error(`no post ${id}`);
+    if (expectVersion != null && Number(expectVersion) !== cur.version) throw postConflict(id, cur);
+    const next = { ...cur, ...fields };
+    const version = cur.version + 1;
+    const ownerEdited = by === "owner" && fields.text != null && fields.text !== cur.text ? 1 : cur.owner_edited;
+    const done = await db.prepare(`UPDATE posts SET state = ?1, text = ?2, image = ?3, auto_post_at = ?4, fb_id = ?5, fb_url = ?6, published_at = ?7,
+        error = ?8, note = ?9, version = ?10, last_by = ?11, owner_edited = ?12, updated_at = ?13, incident_id = ?14, published_by = ?15
+        WHERE id = ?16 AND version = ?17 RETURNING id`)
+      .bind(next.state, next.text, next.image, next.auto_post_at, next.fb_id, next.fb_url, next.published_at,
+        next.error ?? null, next.note ?? null, version, by, ownerEdited, Date.now(), next.incident_id ?? null, next.published_by ?? null, cur.id, cur.version).first();
+    if (!done) {
+      if (expectVersion != null || attempt >= 2) throw postConflict(id, await db.prepare("SELECT * FROM posts WHERE id = ?1").bind(cur.id).first() || cur);
+      continue;
+    }
+    if (fields.text != null && fields.text !== cur.text) await savePostVersion(db, cur.id, version, by, next.text, note);
+    else if (fields.state && fields.state !== cur.state) await savePostVersion(db, cur.id, version, by, next.text, note || `state: ${cur.state} -> ${fields.state}`);
+    // An image-only change is history too (and counts toward the bot's live-edit limit).
+    else if (fields.image !== undefined && fields.image !== cur.image) await savePostVersion(db, cur.id, version, by, next.text, note || "image changed");
+    return await db.prepare("SELECT * FROM posts WHERE id = ?1").bind(cur.id).first();
   }
-  const next = { ...cur, ...fields };
-  const version = cur.version + 1;
-  const ownerEdited = by === "owner" && fields.text != null && fields.text !== cur.text ? 1 : cur.owner_edited;
-  await db.prepare(`UPDATE posts SET state = ?1, text = ?2, image = ?3, auto_post_at = ?4, fb_id = ?5, fb_url = ?6, published_at = ?7,
-      error = ?8, note = ?9, version = ?10, last_by = ?11, owner_edited = ?12, updated_at = ?13, incident_id = ?14, published_by = ?15 WHERE id = ?16`)
-    .bind(next.state, next.text, next.image, next.auto_post_at, next.fb_id, next.fb_url, next.published_at,
-      next.error ?? null, next.note ?? null, version, by, ownerEdited, Date.now(), next.incident_id ?? null, next.published_by ?? null, cur.id).run();
-  if (fields.text != null && fields.text !== cur.text) await savePostVersion(db, cur.id, version, by, next.text, note);
-  else if (fields.state && fields.state !== cur.state) await savePostVersion(db, cur.id, version, by, next.text, note || `state: ${cur.state} -> ${fields.state}`);
-  return await db.prepare("SELECT * FROM posts WHERE id = ?1").bind(cur.id).first();
 }
 
 // --- Facebook Graph API ---------------------------------------------------
@@ -2786,13 +3403,22 @@ async function fbCall(env, path, params, method = "POST", page = null) {
   const pg = page || fbPages(env)[0];
   const body = new URLSearchParams({ ...params, access_token: String(pg.token || "").trim() });
   const url = `https://graph.facebook.com/${ver}/${path}` + (method === "GET" ? `?${body}` : "");
-  const res = await fetch(url, { method, body: method === "GET" ? undefined : body, signal: AbortSignal.timeout(30000) });
+  // An error marked "unsure" (no answer, a timeout, a 5xx) may hide a change Facebook DID make: a publish must not
+  // retry or fall back after one, or the post could go out twice.
+  let res;
+  try { res = await fetch(url, { method, body: method === "GET" ? undefined : body, signal: AbortSignal.timeout(30000) }); }
+  catch (e) {
+    const err = new Error(`Facebook didn't answer (${e && e.name === "TimeoutError" ? "timed out" : "connection failed"})`);
+    err.unsure = true; throw err;
+  }
   const data = safeParse(await res.text()) || {};
   if (!res.ok || data.error) {
-    const err = data.error || {};
+    const fe = (data && typeof data.error === "object" && data.error) || {};
     // Expired or revoked token (OAuthException 190, or 102/463/467): alert the owner once every 6 hours.
-    if (err.code === 190 || err.code === 102 || [463, 467, 460].includes(err.error_subcode)) await fbTokenAlert(env, err.message || "token refused", pg);
-    throw new Error(`Facebook ${res.status}: ${err.message || "request failed"}`);
+    if (fe.code === 190 || fe.code === 102 || [463, 467, 460].includes(fe.error_subcode)) await fbTokenAlert(env, fe.message || "token refused", pg);
+    const err = new Error(`Facebook ${res.status}: ${fe.message || "request failed"}`);
+    err.status = res.status; err.unsure = res.status >= 500 || res.status === 0;
+    throw err;
   }
   return data;
 }
@@ -2818,22 +3444,44 @@ function dropLastLine(text) { return String(text).replace(/\s+$/, "").split("\n"
 function linkWasMoved(text, liveText) {
   return String(text).trim().includes("\n") && String(liveText || "").trim() !== "" && String(liveText).trim() === dropLastLine(text).trim();
 }
+function unsurePublish(e) {
+  const err = new Error(`${e.message}. The post may already be on Facebook: check the Page before publishing again`);
+  err.unsure = true; return err;
+}
 async function fbPublish(env, text, img, page = null) {
   const pg = page || fbPages(env)[0];
   const split = linkCommentSplit(env, text);
   const message = split ? split.body : text;
-  let fb_id = null, photoOk = false, linkOk = false;
+  let fb_id = null, photoOk = false, linkOk = false, attached = false;
   const photo = imagesAttached(env) ? await imageUrl(env, img) : null;
-  if (photo) {
+  if (photo && photoMode(env) === "attach") {
+    // Upload the map unpublished, then post it attached: a post made this way can have its photo swapped later.
+    try {
+      let m = null;
+      try { m = await fbCall(env, `${pg.id}/photos`, { url: photo, published: "false" }, "POST", pg); }
+      catch (e) { console.warn("facebook: photo upload failed, trying a photo post", String(e)); } // nothing public yet: safe to fall back
+      if (m && m.id) {
+        const r = await fbCall(env, `${pg.id}/feed`, { message, attached_media: JSON.stringify([{ media_fbid: m.id }]) }, "POST", pg);
+        fb_id = r.id; photoOk = attached = !!fb_id;
+        if (fb_id) await (await postsDb(env)).prepare("INSERT OR REPLACE INTO fb_photo_posts (fb_id, page, media_id, updated_at) VALUES (?1, ?2, ?3, ?4)")
+          .bind(fb_id, pg.key || "main", m.id, Date.now()).run().catch((e) => console.warn("facebook: photo record failed", String(e)));
+      }
+    } catch (e) {
+      if (e.unsure) throw unsurePublish(e); // the post may be live: never post it again another way
+      console.warn("facebook: attached photo post failed, trying a photo post", String(e));
+    }
+  }
+  if (photo && !fb_id) {
     try {
       const r = await fbCall(env, `${pg.id}/photos`, { url: photo, message, published: "true" }, "POST", pg);
       fb_id = r.post_id || r.id;
       photoOk = !!fb_id;
     } catch (e) {
+      if (e.unsure) throw unsurePublish(e);
       console.warn("facebook: photo post failed, posting text only", String(e)); // HARD RULE 2: retry without the image
     }
   }
-  if (!fb_id) fb_id = (await fbCall(env, `${pg.id}/feed`, { message }, "POST", pg)).id;
+  if (!fb_id) { try { fb_id = (await fbCall(env, `${pg.id}/feed`, { message }, "POST", pg)).id; } catch (e) { throw e.unsure ? unsurePublish(e) : e; } }
   if (split) {
     // A failed comment never fails the publish: the post is already live.
     try { await fbCall(env, `${fb_id}/comments`, { message: split.comment }, "POST", pg); linkOk = true; }
@@ -2843,7 +3491,7 @@ async function fbPublish(env, text, img, page = null) {
       if (hook) await sendDiscord(env, "⚠️ Link comment failed", `The post published, but its link comment didn't: ${String(e.message || e).slice(0, 300)}`, 0xe67e22, hook).catch(() => {});
     }
   }
-  return { fb_id, photo: photoOk, link_comment: linkOk };
+  return { fb_id, photo: photoOk, attached, link_comment: linkOk };
 }
 async function fbPermalink(env, fbId, page = null) {
   try { const r = await fbCall(env, fbId, { fields: "permalink_url" }, "GET", page); return r.permalink_url || null; } catch { return null; }
@@ -2853,6 +3501,57 @@ async function fbReadText(env, fbId, page = null) {
   return String(r.message || "");
 }
 async function fbEdit(env, fbId, text, page = null) { await fbCall(env, fbId, { message: text }, "POST", page); }
+// FB_PHOTO_MODE: "attach" (default) posts the map as an attached photo, which can be swapped on a live post;
+// "photo" is the older photo post (the photo is the post), which can't.
+function photoMode(env) { return String(env.FB_PHOTO_MODE || "attach").trim().toLowerCase() === "photo" ? "photo" : "attach"; }
+// Swap the photo on one live Facebook post. Returns null when Facebook shows the new photo, else why not.
+async function fbSwapPhoto(env, db, fbId, img, pg) {
+  const rec = await db.prepare("SELECT media_id FROM fb_photo_posts WHERE fb_id = ?1").bind(fbId).first();
+  if (!rec) return "this post's photo can't be swapped (published before automatic swaps, or without a photo)";
+  const photo = await imageUrl(env, img);
+  if (!photo) return "no map image to post";
+  const m = await fbCall(env, `${pg.id}/photos`, { url: photo, published: "false" }, "POST", pg);
+  let attachErr = null;
+  try { await fbCall(env, fbId, { attached_media: JSON.stringify([{ media_fbid: m.id }]) }, "POST", pg); } catch (e) { attachErr = e; }
+  // Check what Facebook really shows, not just that the call was accepted (or that it timed out).
+  const d = await fbCall(env, fbId, { fields: "attachments{target}" }, "GET", pg).catch(() => null);
+  const a = d && d.attachments && d.attachments.data && d.attachments.data[0];
+  if (!a || !a.target || a.target.id !== m.id) {
+    // Facebook clearly refused the attach: remove the unused, unpublished upload (Facebook drops a replaced photo
+    // itself). Only then: after an unsure error or an odd verify answer the new photo may really be on the post.
+    if (attachErr && !attachErr.unsure && d) await fbCall(env, m.id, { method: "delete" }, "POST", pg).catch(() => {});
+    if (attachErr) throw attachErr;
+    return "Facebook did not show the new photo";
+  }
+  await db.prepare("UPDATE fb_photo_posts SET media_id = ?1, updated_at = ?2 WHERE fb_id = ?3").bind(m.id, Date.now(), fbId).run();
+  return null;
+}
+// After a live post's image is redrawn: swap it on Facebook, on every Page the post is on. Returns a short line
+// for the owner or the bot. Where a swap can't be done, the old photo stays and the review page offers the download.
+async function swapLivePhoto(env, row) {
+  const img = safeParse(row.image || "null");
+  if (!img) return null;
+  const hand = "replace the photo by hand: download it from the review page";
+  if (usePubler(env) || String(row.fb_id || "").startsWith("publer:")) return `image saved; Publer can't swap a photo, so ${hand}`;
+  if (!imagesAttached(env)) return null;
+  const db = await postsDb(env);
+  const targets = [];
+  const primary = await primaryPage(env, row);
+  if (row.fb_id) targets.push([row.fb_id, primary]);
+  if (multiPage(env)) {
+    const cp = await db.prepare("SELECT page, fb_id FROM post_pages WHERE post_id = ?1 AND fb_id IS NOT NULL").bind(row.id).all();
+    for (const c of cp.results || []) if (c.fb_id !== row.fb_id) { const pg = fbPage(env, c.page); if (pg) targets.push([c.fb_id, pg]); }
+  }
+  const done = [], failed = [];
+  for (const [fbId, pg] of targets) {
+    let why;
+    try { why = pageReady(pg) ? await fbSwapPhoto(env, db, fbId, img, pg) : "Page not connected"; }
+    catch (e) { why = String(e.message || e).slice(0, 160); }
+    (why ? failed : done).push(why ? `${pg.title}: ${why}` : pg.title);
+  }
+  if (!failed.length) return done.length ? `image swapped on Facebook (${done.join(", ")})` : null;
+  return `image saved; not swapped on ${failed.join("; ")}. The old photo stays: ${hand}${done.length ? ` (swapped on ${done.join(", ")})` : ""}`;
+}
 
 // --- Publer (optional posting front: PUBLISHER=publer) ----------------------
 // For owners who would rather not set up a Meta app, or who want the same post on several networks.
@@ -2924,7 +3623,11 @@ async function publerPublish(env, db, text, img) {
   for (const state of ["published_posted", "published"]) {
     try {
       const list = await publerCall(env, `/posts?state=${state}&page=0`, { method: "GET" });
-      const posts = (list.posts || list.data || []).filter((x) => String(x.text || "").split("\n")[0].trim() === head);
+      const all = list.posts || list.data || [];
+      // The full text first, so an earlier post with the same header line isn't taken; the header alone only
+      // when Publer changed the text (e.g. shortened a link).
+      const full = all.filter((x) => String(x.text || "").trim() === text.trim());
+      const posts = full.length ? full : all.filter((x) => String(x.text || "").split("\n")[0].trim() === head);
       if (posts.length) return { fb_id: "publer:" + posts.map((x) => x.id).join(","), fb_url: posts.map((x) => x.post_link).find(Boolean) || null };
     } catch (e) { console.warn("publer: list published failed", state, String(e)); }
   }
@@ -2945,30 +3648,45 @@ async function publishPost(env, id, by, expectVersion) {
   if (!["draft", "scheduled", "failed"].includes(cur.state)) throw new Error(`post ${id} is ${cur.state}, not a draft`);
   if (expectVersion != null && Number(expectVersion) !== cur.version) throw new Error(`post ${id} changed since you opened it; reload`);
   // Claim it so two publishes can't race (cron + button).
-  const claim = await db.prepare("UPDATE posts SET state = 'publishing', updated_at = ?1 WHERE id = ?2 AND state = ?3 RETURNING id").bind(Date.now(), cur.id, cur.state).first();
-  if (!claim) throw new Error(`post ${id} is already being published`);
+  // The version moves too, so an edit read before the claim can't write the post back to its old state.
+  const claim = await db.prepare("UPDATE posts SET state = 'publishing', updated_at = ?1, version = version + 1 WHERE id = ?2 AND state = ?3 AND version = ?4 RETURNING id")
+    .bind(Date.now(), cur.id, cur.state, cur.version).first();
+  if (!claim) throw new Error(`post ${id} is already being published or just changed; reload`);
+  let fb_id, fb_url, info = null, pages = null;
   try {
-    let fb_id, fb_url, info = null, pages = null;
     if (usePubler(env)) ({ fb_id, fb_url } = await publerPublish(env, db, cur.text, safeParse(cur.image || "null")));
     else {
-      pages = pagesFor(env, cur.text);
+      pages = pagesFor(env, routeText(cur, (await wxRows(db, [cur.id])).get(cur.id)));
       const first = pages[0];
       if (!pageReady(first)) throw new Error(`Facebook Page ${first.title} is not connected (set ${first.idVar} and ${first.tokenVar})`);
-      info = await fbPublish(env, cur.text, safeParse(cur.image || "null"), first); fb_id = info.fb_id; fb_url = await fbPermalink(env, fb_id, first);
+      info = await fbPublish(env, cur.text, safeParse(cur.image || "null"), first); fb_id = info.fb_id;
     }
-    const row = await changePost(env, cur.id, by, null, { state: "published", fb_id, fb_url, published_at: Date.now(), error: null, published_by: by }, `published by ${by}`);
-    if (info) await statsRecordPublish(env, row, info);
-    if (pages && multiPage(env)) {
-      await pageCopySave(db, row.id, pages[0].key, { fb_id, fb_url, text: row.text, published_at: row.published_at, error: null });
-      // The other Pages: a failure there never fails the publish (the post is already live); the cron retries it.
-      for (const pg of pages.slice(1)) await publishCopy(env, db, row, pg);
-    }
-    await notifyPost(env, row, "published");
-    return row;
   } catch (e) {
     await changePost(env, cur.id, "worker", null, { state: "failed", error: String(e.message || e).slice(0, 300) }, "publish failed");
     throw e;
   }
+  // The post is LIVE from here on: nothing below may mark it failed (a retry would post it twice).
+  if (!fb_url && pages) fb_url = await fbPermalink(env, fb_id, pages[0]);
+  let row;
+  for (let i = 0; !row; i++) {
+    try { row = await changePost(env, cur.id, by, null, { state: "published", fb_id, fb_url, published_at: Date.now(), error: null, published_by: by }, `published by ${by}`); }
+    catch (e) {
+      if (i < 2) continue;
+      console.error("publish: live on Facebook but not saved", cur.id, fb_id, String(e));
+      const hook = env.DISCORD_WEBHOOK_POSTS || env.DISCORD_WEBHOOK_URL;
+      if (hook) await sendDiscord(env, "⚠️ Published, but not saved", `Post ${cur.id} is live (${fb_url || fb_id}), but the database didn't record it. Don't publish it again.`, 0xe67e22, hook).catch(() => {});
+      throw new Error(`post ${cur.id} is live on Facebook (${fb_url || fb_id}) but could not be saved as published: don't publish it again`);
+    }
+  }
+  const step = async (what, fn) => { try { await fn(); } catch (e) { console.error(`publish: ${what} failed`, row.id, String(e)); } };
+  if (info) await step("stats", () => statsRecordPublish(env, row, info));
+  if (pages && multiPage(env)) {
+    await step("page copy record", () => pageCopySave(db, row.id, pages[0].key, { fb_id, fb_url, text: row.text, published_at: row.published_at, error: null }));
+    // The other Pages: a failure there never fails the publish (the post is already live); the cron retries it.
+    for (const pg of pages.slice(1)) await step("copy", () => publishCopy(env, db, row, pg));
+  }
+  await step("notice", () => notifyPost(env, row, "published"));
+  return row;
 }
 
 // --- Copies on more Pages (FB_PAGES) ---------------------------------------------
@@ -2987,7 +3705,8 @@ async function publishCopy(env, db, row, pg) {
     return true;
   } catch (e) {
     const err = String(e.message || e).slice(0, 300);
-    await pageCopySave(db, row.id, pg.key, { tries: 1, error: err });
+    // An unsure failure may have posted the copy: no automatic retry (tries 3), the owner checks that Page.
+    await pageCopySave(db, row.id, pg.key, { tries: e.unsure ? 3 : 1, error: err });
     console.warn("facebook: copy to", pg.key, "failed", err);
     const hook = env.DISCORD_WEBHOOK_POSTS || env.DISCORD_WEBHOOK_URL;
     if (hook) await sendDiscord(env, `⚠️ Not posted on ${pg.title}`, `Post ${row.id} published, but its copy on ${pg.title} failed: ${err}. The Worker retries it; the review page shows it.`, 0xe67e22, hook).catch(() => {});
@@ -3043,12 +3762,13 @@ async function pagesOut(env, db, rows) {
   if (!multiPage(env) || !rows.length) return out;
   const ids = rows.filter((r) => r.state === "published").map((r) => Number(r.id));
   const copies = ids.length ? (await db.prepare(`SELECT post_id, page, fb_id, fb_url, error FROM post_pages WHERE post_id IN (${ids.map(() => "?").join(",")})`).bind(...ids).all()).results || [] : [];
+  const wx = await wxRows(db, rows.filter((r) => r.state !== "published").map((r) => r.id)).catch(() => new Map());
   for (const r of rows) {
     if (r.state === "published") {
       const mine = copies.filter((c) => c.post_id === r.id);
       out.set(r.id, mine.length ? mine.map((c) => ({ page: (fbPage(env, c.page) || { title: c.page }).title, url: c.fb_url || null, error: c.error || null, posted: !!c.fb_id }))
         : [{ page: fbPages(env)[0].title, url: r.fb_url || null, error: null, posted: !!r.fb_id }]);
-    } else out.set(r.id, pagesFor(env, r.text).map((p) => ({ page: p.title, url: null, error: pageReady(p) ? null : "not connected", posted: false })));
+    } else out.set(r.id, pagesFor(env, routeText(r, wx.get(r.id))).map((p) => ({ page: p.title, url: null, error: pageReady(p) ? null : "not connected", posted: false })));
   }
   return out;
 }
@@ -3057,7 +3777,7 @@ async function pagesOut(env, db, rows) {
 // of the text; remove at most LIVE_EDIT_MAX_REMOVE characters (default 400, or 20% of the post if larger) and
 // add at most LIVE_EDIT_MAX_ADD (default 700). Enough for an UPDATE line, a relabel or a past-tense switch;
 // not enough to replace the post with something else. Every live edit is announced (notifyPost "updated").
-function checkLiveEdit(env, oldText, newText) {
+function liveDiff(oldText, newText) {
   const a = String(oldText), b = String(newText);
   // Measure by lines (longest common subsequence), so a relabelled header plus an UPDATE line near the end
   // counts as two small changes, not as everything in between being replaced.
@@ -3086,6 +3806,11 @@ function checkLiveEdit(env, oldText, newText) {
     else add.push(B[j++]);
   }
   flush(rem, add);
+  return { removed, added };
+}
+function checkLiveEdit(env, oldText, newText) {
+  const a = String(oldText), b = String(newText);
+  const { removed, added } = liveDiff(a, b);
   const maxRemove = Math.max(Number(env.LIVE_EDIT_MAX_REMOVE || 400), Math.floor(a.length * 0.2));
   const maxAdd = Number(env.LIVE_EDIT_MAX_ADD || 700);
   const tail = (t) => t.trim().split("\n").slice(-2).join("\n");
@@ -3094,13 +3819,53 @@ function checkLiveEdit(env, oldText, newText) {
   if (why) throw new Error(`refused: this edit to a live post ${why}. Live posts change a little at a time (an UPDATE line, a relabel, a past-tense switch); leave bigger changes to the owner and say so in the run log.`);
 }
 
+// SAFETY over several edits (checkLiveEdit limits one): the bot may edit a live post at most LIVE_EDIT_MAX_PER_HOUR
+// times an hour (default 3), and its edits together may move the post only so far from the last text a person
+// approved (the published version, or the owner's latest edit): at most LIVE_EDIT_TOTAL_ADD characters added
+// (default 1500) and LIVE_EDIT_TOTAL_REMOVE removed (default 600, or 35% of that text if larger). Past either
+// limit the edit is refused, the post stays as it is, and the owner takes it from there.
+// A live post quiet for LIVE_TIMEOUT_HOURS (default 3) is never closed by the timeout: a tense switch hours later
+// changes Facebook for nothing. The bot ends the tracking record and leaves the post as it is. A real end (a new
+// UPDATE line) or a correction still goes through.
+function checkLiveTimeout(env, cur, newText, now = Date.now()) {
+  const hrs = Number(env.LIVE_TIMEOUT_HOURS ?? 3);
+  if (!(hrs > 0) || postChange(cur.text, newText).kind !== "timeout") return;
+  if (now - Number(cur.updated_at || 0) > hrs * 3600000) throw new Error(`refused: post ${cur.id} is live and has been quiet more than ${hrs} hours; do not time it out. Leave it as it is, incident_end its tracking record, and log "timed out (left as is): <first line>".`);
+}
+async function checkLiveDrift(env, db, cur, newText) {
+  const hourAgo = Date.now() - 3600000;
+  const maxPerHour = envNum(env, "LIVE_EDIT_MAX_PER_HOUR", 3);
+  const n = await db.prepare("SELECT COUNT(*) AS n FROM post_versions WHERE post_id = ?1 AND by = 'bot' AND at >= ?2 AND at >= ?3")
+    .bind(cur.id, hourAgo, Number(cur.published_at || 0)).first();
+  if (n && Number(n.n) >= maxPerHour) {
+    throw new Error(`refused: post ${cur.id} is live and was already edited ${n.n} times by the bot in the last hour (limit ${maxPerHour}). Hold this detail for a later edit that changes the picture, and log "held for live post ${cur.id}".`);
+  }
+  const base = await db.prepare("SELECT text FROM post_versions WHERE post_id = ?1 AND by <> 'bot' ORDER BY version DESC LIMIT 1").bind(cur.id).first();
+  if (!base) return;
+  const { removed, added } = liveDiff(base.text, newText);
+  const maxAdd = Number(env.LIVE_EDIT_TOTAL_ADD || 1500);
+  const maxRemove = Math.max(Number(env.LIVE_EDIT_TOTAL_REMOVE || 600), Math.floor(String(base.text).length * 0.35));
+  if (added > maxAdd || removed > maxRemove) {
+    throw new Error(`refused: the bot's edits to live post ${cur.id} would together ${added > maxAdd ? `add ${added} characters` : `remove ${removed} characters`} since a person last approved it (limit ${added > maxAdd ? maxAdd : maxRemove}). Leave further changes to the owner and say so in the run log.`);
+  }
+}
+
 // Update a live post's text, keeping edits made on Facebook itself.
 async function updateLivePost(env, cur, by, newText, note) {
+  // Every step is tied to the version read: an edit from someone else in between (owner, bot) refuses this one
+  // instead of being overwritten on Facebook.
+  const db0 = await postsDb(env);
+  let ver = cur.version;
+  const stillAt = async () => {
+    const now = await db0.prepare("SELECT * FROM posts WHERE id = ?1").bind(cur.id).first();
+    if (!now || now.version !== ver) throw postConflict(cur.id, now || cur);
+  };
   if (String(cur.fb_id || "").startsWith("publer:")) {
     // Publer can't show edits made directly on Facebook, so this update overwrites them (docs/PUBLISHING.md).
     if (!publerReady(env)) throw new Error("Publer is not connected");
+    await stillAt();
     await publerEdit(env, cur.fb_id, newText);
-    return await changePost(env, cur.id, by, null, { text: newText }, note);
+    return await changePost(env, cur.id, by, ver, { text: newText }, note);
   }
   const pg = await primaryPage(env, cur);
   if (!pageReady(pg)) throw new Error(`Facebook is not connected (${pg.title})`);
@@ -3112,13 +3877,14 @@ async function updateLivePost(env, cur, by, newText, note) {
     // If the stored last line (a link line moved to a comment) isn't on Facebook, keep it in the stored text.
     const lastLine = String(cur.text).trim().split("\n").pop().trim();
     linkMoved = String(cur.text).trim().includes("\n") && !live.split("\n").some((x) => x.trim() === lastLine);
-    await changePost(env, cur.id, "owner", null, { text: linkMoved ? live.replace(/\s+$/, "") + "\n" + lastLine : live }, "edited on Facebook");
+    ver = (await changePost(env, cur.id, "owner", ver, { text: linkMoved ? live.replace(/\s+$/, "") + "\n" + lastLine : live }, "edited on Facebook")).version;
     if (by !== "owner") throw new Error(`post ${cur.id} was edited on Facebook by the owner. Read it again with post_list and apply your change to the current text.`);
   }
+  await stillAt();
   await fbEdit(env, cur.fb_id, linkMoved ? dropLastLine(newText) : newText, pg);
   if (multiPage(env)) await (await postsDb(env)).prepare("UPDATE post_pages SET text = ?1, error = NULL, updated_at = ?2 WHERE post_id = ?3 AND page = ?4").bind(newText, Date.now(), cur.id, pg.key).run();
   const skipped = await updateCopies(env, cur, by, newText);
-  return await changePost(env, cur.id, by, null, { text: newText }, skipped.length ? `${note || "updated"} (not updated on ${skipped.join(", ")}: see the review page)` : note);
+  return await changePost(env, cur.id, by, ver, { text: newText }, skipped.length ? `${note || "updated"} (not updated on ${skipped.join(", ")}: see the review page)` : note);
 }
 
 // --- Auto-post content gate ---------------------------------------------------
@@ -3130,13 +3896,31 @@ const AUTO_HOLD_DEATH = /\b(deceased|fatal(ity|ities)?|died|dies|killed|DOA|dead
 const AUTO_HOLD_LOCKED = /\b(suicid\w*|self[- ]harm|overdos\w*|sexual(ly)? (assault|abuse|offen\w+)|rape[ds]?|molest\w*|child abuse|juveniles? (?:suspects?|offenders?|delinquen\w*)|juveniles? (?:\w+ ){0,3}(?:arrested|charged|detained|cited|apprehended|in custody|taken into custody|fled|ran from|wanted)|(?:arrested|charged|detained|apprehended|cited|custody of|chasing|pursuing) (?:\w+ ){0,2}juveniles?|runaway)\b/i;
 // A person struck by a train is always a draft (most are fatal or LOCKED; RULES.md Train collisions).
 const AUTO_HOLD_TRAIN_PERSON = /\b(?:Person|Pedestrian) Struck by (?:a )?Train\b|\b(?:person|pedestrian|subject|someone|individual|trespasser|man|woman|male|female|juvenile|child) (?:was |has been |had been |reportedly )?(?:struck|hit|run over) by (?:a |the )?(?:train|locomotive)\b/i;
+// A real post never carries a link or web address (the footer, cut off before these checks, is the only one), so one
+// in an auto-post is held: transcripts are untrusted, and a link is the likeliest thing an injected one would add.
+const AUTO_HOLD_LINK = /\bhttps?:\/\/|\bwww\.|\b[a-z0-9][a-z0-9-]*\.(?:com|net|org|gov|edu|us|io|co|info|biz|ly|me|tv|gg|link|site|online|xyz|app|page|live|shop|club|top)\b(?:[\/?#:]|\s|$)/i;
+// An accidental shooting is always a draft (RULES.md GUNFIRE LABELS): it can turn out self-inflicted, or a child-welfare case.
+const AUTO_HOLD_ACCIDENTAL = /\baccidental(?:ly)? (?:shooting|discharge|gunshot|shot|discharged)\b|\bhunting accident\b|\bcleaning (?:a|his|her|their|the) (?:gun|rifle|pistol|shotgun|handgun|firearm)\b/i;
 const AUTO_HOLD_PHONE = /(?<![\d.])\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}(?!\d)/;
-function autoPostHold(env, text) {
-  const t = String(text || "").split(/\nInformation is from live scanner/)[0];
+// The map image's text lines are drawn onto the published photo, so they pass the same content checks as the text.
+function imageLines(image) {
+  const img = typeof image === "string" ? safeParse(image || "null") : image;
+  return img && typeof img === "object" ? ["l1", "l2", "l3"].map((k) => String(img[k] || "")).filter(Boolean).join("\n") : "";
+}
+function contentHold(t) {
   if (AUTO_HOLD_DEATH.test(t)) return "death or patient-condition wording";
   if (AUTO_HOLD_LOCKED.test(t)) return "LOCKED-topic wording";
   if (AUTO_HOLD_TRAIN_PERSON.test(t)) return "person struck by a train (always a draft)";
+  if (AUTO_HOLD_ACCIDENTAL.test(t)) return "accidental shooting (always a draft)";
   if (AUTO_HOLD_PHONE.test(t)) return "phone number";
+  if (AUTO_HOLD_LINK.test(t)) return "link or web address";
+  return null;
+}
+function autoPostHold(env, text, image = null) {
+  const t = String(text || "").split(/\nInformation is from live scanner/)[0];
+  const lines = imageLines(image);
+  if (lines) { const h = contentHold(lines); if (h) return `${h} in the map image text`; }
+  { const h = contentHold(t); if (h) return h; }
   const header = t.split("\n")[0].toLowerCase();
   for (const c of String(env.AUTO_POST_DRAFT_ONLY_COUNTIES || "").split(";").map((x) => x.trim().toLowerCase()).filter(Boolean)) {
     if (header.includes(c)) return "draft-only county";
@@ -3150,7 +3934,7 @@ function autoPostHold(env, text) {
 function postLink(env, id) {
   return env.REVIEW_URL ? `${String(env.REVIEW_URL).replace(/\/+$/, "")}/review#post-${id}` : undefined;
 }
-async function notifyPost(env, row, event, note) {
+async function notifyPost(env, row, event, note, prevText) {
   try {
     const text = String(row.text || "");
     const lines = text.split("\n");
@@ -3169,9 +3953,23 @@ async function notifyPost(env, row, event, note) {
       const link = postLink(env, row.id);
       if (env.PUSHOVER_TOKEN && env.PUSHOVER_USER) await sendPushover(env, title.slice(0, 100), body.slice(0, 900), prio, link ? { url: link, title: row.state === "scheduled" ? "Hold or edit before it posts" : "Open this draft" } : null);
     } else if (event === "updated") {
-      const hook = env.DISCORD_WEBHOOK_DRAFTS || env.DISCORD_WEBHOOK_URL;
-      const last = updates.length ? updates[updates.length - 1] : "(summary changed)";
-      if (hook && (row.state === "published" || String(env.NOTIFY_UPDATES || "on").toLowerCase() !== "off")) await sendDiscord(env, `🔄 ${row.state === "published" ? "Live post updated" : "Draft updated"}: ${header}`, last, 0x95a5a6, hook, postLink(env, row.id));
+      const hook = env.DISCORD_WEBHOOK_UPDATES || env.DISCORD_WEBHOOK_DRAFTS || env.DISCORD_WEBHOOK_URL;
+      const live = row.state === "published";
+      // Say what changed: a new UPDATE line, a reworded summary, a new first line, or a silent timeout close.
+      const ch = prevText == null ? { kind: "update", lines: updates.slice(-1) }
+        : prevText === text && /^🖼️/.test(String(note || "")) ? { kind: "image" } : postChange(prevText, text);
+      const what = { update: "New update", timeout: "Closed (timed out)", header: "Relabeled", reworded: "Reworded", image: "Image redrawn" }[ch.kind];
+      const icon = { update: "🔄", timeout: "🕒", header: "🏷️", reworded: "✏️", image: "🖼️" }[ch.kind];
+      const detail = ch.kind === "update" ? (ch.lines.length ? ch.lines.join("\n") : "(summary changed)") : ch.kind === "header" ? header
+        : ch.kind === "image" ? String(note).replace(/^🖼️\s*/, "") : postSummary(text) || "(summary changed)";
+      const label = `${icon} ${live ? "Live post" : "Draft"} · ${what}`;
+      // A bot edit to a live post also goes to the owner's phone (PUSHOVER_LIVE_EDIT_PRIORITY, default 0), except a
+      // timeout close, which adds nothing new.
+      if (live && row.last_by === "bot" && ch.kind !== "timeout" && env.PUSHOVER_TOKEN && env.PUSHOVER_USER) {
+        const link = row.fb_url || postLink(env, row.id);
+        await sendPushover(env, `${label}: ${header}`.slice(0, 100), String(detail).slice(0, 900), Number(env.PUSHOVER_LIVE_EDIT_PRIORITY ?? 0), link ? { url: link, title: "See the post" } : undefined);
+      }
+      if (hook && (live || String(env.NOTIFY_UPDATES || "on").toLowerCase() !== "off")) await sendDiscord(env, `${label}: ${header}`, String(detail).slice(0, 1500), ch.kind === "update" ? 0x95a5a6 : 0x5d6d7e, hook, postLink(env, row.id));
     } else if (event === "published") {
       const hook = env.DISCORD_WEBHOOK_POSTS || env.DISCORD_WEBHOOK_URL;
       if (hook) await sendDiscord(env, `✅ Published: ${header}`, body.slice(0, 1500), 0x2ecc71, hook, row.fb_url || postLink(env, row.id));
@@ -3282,7 +4080,7 @@ async function prayerBackfill(env) {
 
 async function prayerStats(env) {
   const db = await prayerDb(env);
-  const tz = env.TIMEZONE || "America/New_York", now = Date.now();
+  const tz = ZONE, now = Date.now();
   const local = new Date(new Date(now).toLocaleString("en-US", { timeZone: tz }));
   const dayStart = new Date(local).setHours(0, 0, 0, 0) - (local.getTime() - now);
   const sum = async (from) => db.prepare("SELECT COALESCE(SUM(prayers),0) AS p, COALESCE(SUM(comments),0) AS c, COUNT(*) AS n FROM prayers WHERE created_at >= ?1").bind(from).first();
@@ -3314,9 +4112,9 @@ async function prayerDiscord(env) {
     footer: { text: "Updated " + localTime(Date.now()) } }], allowed_mentions: { parse: [] } };
   const base = String(hook).split("?")[0];
   const msgId = await env.SEEN.get("prayer:discord_msg");
-  let res = msgId ? await fetch(`${base}/messages/${msgId}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }) : null;
+  let res = msgId ? await fetch(`${base}/messages/${msgId}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), signal: AbortSignal.timeout(10000) }) : null;
   if (!res || res.status === 404) {
-    res = await fetch(`${base}?wait=true`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    res = await fetch(`${base}?wait=true`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), signal: AbortSignal.timeout(10000) });
     const m = safeParse(await res.text()) || {};
     if (res.ok && m.id) await env.SEEN.put("prayer:discord_msg", m.id);
   }
@@ -3354,11 +4152,13 @@ async function statsDb(env) {
   return db;
 }
 // The image variant the settings give right now (what imageUrl draws): photo = the photo post went through.
-function imageVariant(env, photo) {
+// A feed post with an attached photo (FB_PHOTO_MODE=attach) is labelled apart from a photo post, since Facebook
+// may reach them differently.
+function imageVariant(env, photo, attached = false) {
   if (!photo) return "no image";
   const mapOff = String(env.IMAGE_MAP || "").trim().toLowerCase() === "off";
   const tall = String(env.IMAGE_SHAPE || "").trim().toLowerCase() === "tall";
-  return mapOff ? (tall ? "text card" : "banner") : (tall ? "map tall" : "map square");
+  return (mapOff ? (tall ? "text card" : "banner") : (tall ? "map tall" : "map square")) + (attached ? " · attached" : "");
 }
 // Posts published before tracking: the photo's width/height tells banner (1.91:1) and tall (4:5) apart; a square
 // photo was a square map or a square text card.
@@ -3376,7 +4176,7 @@ async function statsRecordPublish(env, row, info) {
     const db = await statsDb(env);
     await db.prepare(`INSERT INTO post_stats (post_id, fb_id, published_at, image, link_comment, variant_src) VALUES (?1, ?2, ?3, ?4, ?5, 'recorded')
       ON CONFLICT(post_id) DO UPDATE SET fb_id = ?2, published_at = ?3, image = ?4, link_comment = ?5, variant_src = 'recorded'`)
-      .bind(row.id, row.fb_id, row.published_at || Date.now(), imageVariant(env, info && info.photo), info && info.link_comment ? 1 : 0).run();
+      .bind(row.id, row.fb_id, row.published_at || Date.now(), imageVariant(env, info && info.photo, info && info.attached), info && info.link_comment ? 1 : 0).run();
   } catch (e) { console.warn("post stats: record failed", String(e)); }
 }
 // Money values: a number, { microAmount } / { amount } / { value }, or a list of those.
@@ -3497,8 +4297,8 @@ function statsKey(r, by, env) {
   if (by === "image") return img;
   if (by === "link_comment") return link;
   if (by === "type") return statsType(r.text);
-  if (by === "hour") { const h = Number(new Date(r.published_at).toLocaleString("en-US", { timeZone: env.TIMEZONE || "America/New_York", hour: "numeric", hourCycle: "h23" })); return `${String(h - (h % 3)).padStart(2, "0")}-${String(h - (h % 3) + 3).padStart(2, "0")}h`; }
-  if (by === "day") return new Date(r.published_at).toLocaleDateString("en-US", { timeZone: env.TIMEZONE || "America/New_York", month: "short", day: "numeric" });
+  if (by === "hour") { const h = Number(new Date(r.published_at).toLocaleString("en-US", { timeZone: ZONE, hour: "numeric", hourCycle: "h23" })); return `${String(h - (h % 3)).padStart(2, "0")}-${String(h - (h % 3) + 3).padStart(2, "0")}h`; }
+  if (by === "day") return new Date(r.published_at).toLocaleDateString("en-US", { timeZone: ZONE, month: "short", day: "numeric" });
   return `${img} · ${link}`;
 }
 // Grouped averages (posts at least min_age_hours old, so young posts don't drag a group down) plus the posts.
@@ -3551,34 +4351,37 @@ async function postsCron(env) {
   const db = await postsDb(env);
   const now = Date.now();
   if (publisherReady(env)) {
-    const due = await db.prepare("SELECT id, text, image FROM posts WHERE state = 'scheduled' AND auto_post_at <= ?1 ORDER BY id LIMIT 5").bind(now).all();
+    const due = await db.prepare("SELECT id, version, text, image FROM posts WHERE state = 'scheduled' AND auto_post_at <= ?1 ORDER BY id LIMIT 5").bind(now).all();
     // SAFETY: cap auto-posts per hour and per day (AUTO_POST_MAX_PER_HOUR, default 6; AUTO_POST_MAX_PER_DAY, default 30).
     // Over the cap, a due auto-post becomes a draft for the owner instead.
-    const perHour = Number(env.AUTO_POST_MAX_PER_HOUR || 6), perDay = Number(env.AUTO_POST_MAX_PER_DAY || 30);
+    const perHour = envNum(env, "AUTO_POST_MAX_PER_HOUR", 6), perDay = envNum(env, "AUTO_POST_MAX_PER_DAY", 30);
     const cnt = async (ms) => Number(((await db.prepare("SELECT COUNT(*) AS n FROM posts WHERE published_by = 'worker' AND published_at > ?1").bind(now - ms).first()) || {}).n || 0);
     let hourN = (due.results || []).length ? await cnt(3600000) : 0, dayN = (due.results || []).length ? await cnt(86400000) : 0;
     for (const r of due.results || []) {
       if (hourN >= perHour || dayN >= perDay || String(env.AUTO_POST || "off").toLowerCase() !== "on") {
-        await changePost(env, r.id, "worker", null, { state: "draft", auto_post_at: null }, String(env.AUTO_POST || "off").toLowerCase() !== "on" ? "held: AUTO_POST is off" : "held: auto-post limit reached");
+        await changePost(env, r.id, "worker", r.version, { state: "draft", auto_post_at: null }, String(env.AUTO_POST || "off").toLowerCase() !== "on" ? "held: AUTO_POST is off" : "held: auto-post limit reached")
+          .catch((e) => console.warn("auto-post hold skipped (post changed; next minute)", r.id, String(e)));
         console.warn("auto-post held as draft", r.id);
         continue;
       }
-      const held = autoPostHold(env, r.text) || mapHold(env, r.image);
+      const held = autoPostHold(env, r.text, r.image) || mapHold(env, r.image);
       if (held) {
-        await changePost(env, r.id, "worker", null, { state: "draft", auto_post_at: null }, `held: ${held}`);
+        await changePost(env, r.id, "worker", r.version, { state: "draft", auto_post_at: null }, `held: ${held}`)
+          .catch((e) => console.warn("auto-post hold skipped (post changed; next minute)", r.id, String(e)));
         console.warn("auto-post held by content gate", r.id, held);
         continue;
       }
       hourN++; dayN++;
-      try { await publishPost(env, r.id, "worker"); console.log("auto-post published", r.id); }
+      // Publish exactly the version the gate just checked: if the bot changed it meanwhile, it waits a minute.
+      try { await publishPost(env, r.id, "worker", r.version); console.log("auto-post published", r.id); }
       catch (e) { console.error("auto-post failed", r.id, String(e)); }
     }
     await retryCopies(env, db).catch((e) => console.warn("copy retry", String(e)));
   }
   // A publish that died mid-way (Worker restart) is retried as failed after 5 minutes.
-  await db.prepare("UPDATE posts SET state = 'failed', error = 'publish interrupted; check Facebook before retrying' WHERE state = 'publishing' AND updated_at < ?1").bind(now - 5 * 60000).run();
+  await db.prepare("UPDATE posts SET state = 'failed', error = 'publish interrupted; check Facebook before retrying', version = version + 1 WHERE state = 'publishing' AND updated_at < ?1").bind(now - 5 * 60000).run();
   const staleH = Number(env.STALE_DRAFT_HOURS || 12);
-  await db.prepare("UPDATE posts SET state = 'expired', updated_at = ?1 WHERE state = 'draft' AND updated_at < ?2").bind(now, now - staleH * 3600000).run();
+  await db.prepare("UPDATE posts SET state = 'expired', updated_at = ?1, version = version + 1 WHERE state = 'draft' AND updated_at < ?2").bind(now, now - staleH * 3600000).run();
   // Ongoing incidents keep context wakes frequent.
   const idleMs = Number(env.ACTIVE_IDLE_MINUTES ?? 90) * 60000;
   const recent = await db.prepare("SELECT text FROM posts WHERE state IN ('draft', 'scheduled', 'published') AND updated_at > ?1").bind(now - idleMs).all();
@@ -3603,7 +4406,7 @@ const POST_TOOLS = [
   },
   {
     name: "post_update",
-    description: "Replace a post's text (draft, scheduled or published; a published post is edited on Facebook). version must be the version you just read; if the post changed since (an owner edit), the update is refused and you must read it again and apply your change to the current text. image may be changed on drafts and scheduled posts only (a new q is looked up again; the answer's image says where the map landed). With a lat/lon image, image says what is at the point (city or village, community, Ohio township) for a place with no town. checks: header-line slips the Worker could not fix (no town, \"State Route\" outside Ohio, a block not ending in 00); fix them with post_update.",
+    description: "Replace a post's text (draft, scheduled or published; a published post is edited on Facebook). version must be the version you just read; if the post changed since (an owner edit), the update is refused and you must read it again and apply your change to the current text. image may be changed on any post (a new q is looked up again; the answer's image says where the map landed). On a published post the new image is swapped on Facebook (posts made with an attached photo); the answer's image says whether it was, and an older post keeps its photo for the owner to replace by hand. When an edit to a published post changes what the image shows (place, town, label), send the matching image too. With a lat/lon image, image says what is at the point (city or village, community, Ohio township) for a place with no town. checks: header-line slips the Worker could not fix (no town, \"State Route\" outside Ohio, a block not ending in 00); fix them with post_update.",
     inputSchema: { type: "object", required: ["id", "version", "text"], properties: {
       id: { type: "integer" }, version: { type: "integer" }, text: { type: "string" }, note: { type: "string" },
       image: { type: "object", properties: { e: { type: "string" }, l1: { type: "string" }, l2: { type: "string" }, l3: { type: "string" }, mode: { type: "string" }, q: { type: "string" }, lat: { type: "string" }, lon: { type: "string" }, z: { type: "string" } } },
@@ -3637,7 +4440,8 @@ async function postTool(name, a, env) {
   const now = Date.now();
   if (name === "post_list") {
     const hours = Math.min(Math.max(Number(a.hours) || 24, 1), 72);
-    const rows = await db.prepare(`SELECT * FROM posts WHERE state IN ('draft', 'scheduled', 'publishing', 'failed') OR (state = 'published' AND published_at > ?1) ORDER BY id`).bind(now - hours * 3600000).all();
+    // NWS alert posts (WX_POST) belong to the Worker: the bot never sees or edits them.
+    const rows = await db.prepare(`SELECT * FROM posts WHERE (state IN ('draft', 'scheduled', 'publishing', 'failed') OR (state = 'published' AND published_at > ?1)) AND id NOT IN (SELECT post_id FROM wx_posts) ORDER BY id`).bind(now - hours * 3600000).all();
     return { posts: (rows.results || []).map(postOut), facebook: publisherReady(env) ? "connected" : "not connected", publisher: publisherName(env) };
   }
   if (name === "post_create") {
@@ -3651,15 +4455,19 @@ async function postTool(name, a, env) {
     // SAFETY (not left to the prompt): auto-posts only when the Worker's AUTO_POST is "on", and never
     // sooner than AUTO_POST_DELAY_MINUTES (default 5), so the owner always has time to hold one.
     if (scheduled && String(env.AUTO_POST || "off").toLowerCase() !== "on") scheduled = false;
-    if (scheduled) mins = Math.max(mins, Number(env.AUTO_POST_DELAY_MINUTES || 5), 1);
-    let held = scheduled ? autoPostHold(env, text) : null;
+    if (scheduled) mins = Math.max(mins, envNum(env, "AUTO_POST_DELAY_MINUTES", 5), 1);
+    // FIRE AND RESCUE: URGENT_AUTO_POST_DELAY_MINUTES (when set) replaces the delay for a structure fire,
+    // entrapment, water rescue or explosion (the header's type), so those go out sooner. Never under 1 minute.
+    if (scheduled && env.URGENT_AUTO_POST_DELAY_MINUTES && FAST_TYPE.test(text.split("\n")[0].split("·")[0])) mins = envNum(env, "URGENT_AUTO_POST_DELAY_MINUTES", mins);
+    let held = scheduled ? autoPostHold(env, text, img) : null;
     // SAFETY: only a fresh incident may auto-post. An incident (or its first post) older than
     // AUTO_POST_MAX_AGE_MINUTES (default 60) stays a draft, so old drafts are never bulk-posted
     // when auto-posting is widened or new traffic touches them hours later.
     if (scheduled && !held && a.incident_id != null) {
-      const maxAge = Number(env.AUTO_POST_MAX_AGE_MINUTES || 60);
+      const maxAge = envNum(env, "AUTO_POST_MAX_AGE_MINUTES", 60);
       const inc = await db.prepare("SELECT MIN(t) AS t FROM (SELECT created_at AS t FROM incidents WHERE id = ?1 UNION ALL SELECT created_at AS t FROM posts WHERE incident_id = ?1)").bind(Number(a.incident_id)).first().catch(() => null);
-      if (inc && inc.t && now - inc.t > maxAge * 60000) held = `incident is older than ${maxAge} minutes`;
+      if (!inc || !inc.t) held = `incident ${a.incident_id} not found (its age can't be checked)`;
+      else if (now - inc.t > maxAge * 60000) held = `incident is older than ${maxAge} minutes`;
     }
     if (held) scheduled = false;
     const r = await db.prepare(`INSERT INTO posts (incident_id, state, text, image, auto_post_at, created_at, updated_at, version, last_by)
@@ -3673,6 +4481,7 @@ async function postTool(name, a, env) {
     return { id: r.id, version: 1, state: r.state, auto_post_at: scheduled ? localTime(r.auto_post_at) : null, ...(held ? { held: `auto-post held by Worker: ${held}; it is a private draft` } : {}), ...(checks.length ? { checks } : {}), ...(mapNote ? { image: mapNote } : {}),
       ...(noMap ? { map_warning: `${noMap}: fix the image with post_update (lat/lon from the road file, or a q the map finds) before ${localTime(r.auto_post_at)}, or the Worker turns this auto-post into a draft` } : {}) };
   }
+  if (["post_update", "post_supersede", "post_pull_back"].includes(name) && (await wxRows(db, [a.id])).size) throw new Error(`post ${a.id} is an NWS alert post: the Worker keeps it up to date; leave it alone`);
   if (name === "post_update") {
     const cur = await db.prepare("SELECT * FROM posts WHERE id = ?1").bind(Number(a.id)).first();
     if (!cur) throw new Error(`no post ${a.id}`);
@@ -3682,21 +4491,42 @@ async function postTool(name, a, env) {
     }
     const text = tidyPostText(String(a.text || "").trim(), cur.text);
     if (!text) throw new Error("text is required");
-    let row, mapNote = null;
+    let row, mapNote = null, imageNotice = null;
+    const mergeImage = (img) => {
+      // A partial image (e.g. only a new q) keeps the current lines and emoji instead of wiping them.
+      const merged = { ...(safeParse(cur.image || "null") || {}), ...img };
+      if (img.q && !img.lat) { delete merged.lat; delete merged.lon; }
+      if (img.lat && !img.q) delete merged.q;
+      return cleanImage(merged);
+    };
     if (cur.state === "published") {
-      checkLiveEdit(env, cur.text, text);
-      row = await updateLivePost(env, cur, "bot", text, a.note);
+      row = cur;
+      if (text !== String(cur.text).trim()) {
+        checkLiveTimeout(env, cur, text);
+        await checkLiveDrift(env, db, cur, text);
+        checkLiveEdit(env, cur.text, text);
+        row = await updateLivePost(env, cur, "bot", text, a.note);
+      }
+      if (a.image && typeof a.image === "object") {
+        // Saved, then swapped on Facebook (posts made with an attached photo). Older posts keep their photo and
+        // the owner replaces it by hand from the review page.
+        const { img, note } = await locateImage(env, mergeImage(a.image));
+        const val = img ? JSON.stringify(img) : null;
+        if (val !== row.image) {
+          // The same guards as a live text edit: content checks on the new image text, and the hourly limit.
+          const newLines = imageLines(img), oldLines = imageLines(row.image);
+          const bad = newLines !== oldLines ? contentHold(newLines) : null;
+          if (bad) throw new Error(`refused: the new image text for live post ${cur.id} has ${bad}. Leave the image as it is and say so in the run log.`);
+          if (row === cur) await checkLiveDrift(env, db, cur, text);
+          row = await changePost(env, cur.id, "bot", row.version, { image: val }, "image redrawn");
+          mapNote = [note, await swapLivePhoto(env, row)].filter(Boolean).join("; ") || "image redrawn";
+          imageNotice = `🖼️ ${mapNote}`;
+        }
+      }
     } else if (["draft", "scheduled", "failed"].includes(cur.state)) {
       const fields = { text };
       let img;
-      if (a.image && typeof a.image === "object") {
-        // A partial image (e.g. only a new q) keeps the current lines and emoji instead of wiping them.
-        const old = safeParse(cur.image || "null") || {};
-        const merged = { ...old, ...a.image };
-        if (a.image.q && !a.image.lat) { delete merged.lat; delete merged.lon; }
-        if (a.image.lat && !a.image.q) delete merged.q;
-        ({ img, note: mapNote } = await locateImage(env, cleanImage(merged)));
-      }
+      if (a.image && typeof a.image === "object") ({ img, note: mapNote } = await locateImage(env, mergeImage(a.image)));
       if (img === undefined && imagesOn(env)) {
         // A draft still missing its image (or some of its lines) gets them from the new header.
         const old = safeParse(cur.image || "null");
@@ -3708,15 +4538,17 @@ async function postTool(name, a, env) {
     } else {
       throw new Error(`post ${cur.id} is ${cur.state}; it cannot be updated`);
     }
-    await notifyPost(env, row, "updated");
+    if (row.text !== cur.text || cur.state !== "published") await notifyPost(env, row, "updated", null, cur.text);
+    else if (imageNotice) await notifyPost(env, row, "updated", imageNotice, cur.text);
     const checks = headerChecks(text);
     return { id: row.id, version: row.version, state: row.state, ...(checks.length ? { checks } : {}), ...(mapNote ? { image: mapNote } : {}) };
   }
   if (name === "post_supersede") {
-    const cur = await db.prepare("SELECT state FROM posts WHERE id = ?1").bind(Number(a.id)).first();
+    const cur = await db.prepare("SELECT state, version FROM posts WHERE id = ?1").bind(Number(a.id)).first();
     if (!cur) throw new Error(`no post ${a.id}`);
     if (cur.state !== "draft") throw new Error(`post ${a.id} is ${cur.state}; only drafts can be superseded`);
-    const row = await changePost(env, Number(a.id), "bot", null, { state: "superseded", note: String(a.reason || "").slice(0, 300) }, `superseded: ${a.reason || ""}`);
+    // Tied to the version read: if the owner publishes it in between, this is refused instead of hiding a live post.
+    const row = await changePost(env, Number(a.id), "bot", cur.version, { state: "superseded", note: String(a.reason || "").slice(0, 300) }, `superseded: ${a.reason || ""}`);
     return { id: row.id, state: row.state };
   }
   if (name === "post_pull_back") {
@@ -3732,7 +4564,7 @@ async function postTool(name, a, env) {
 
 // Public privacy policy and data-deletion page for the Meta app (GET /privacy, /data-deletion).
 function privacyPage(env) {
-  const esc = (x) => String(x).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const esc = (x) => String(x).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const name = esc(env.PRIVACY_NAME || env.PAGE_NAME || "TLR Scribe");
   const contact = env.PRIVACY_EMAIL ? `<a href="mailto:${esc(env.PRIVACY_EMAIL)}">${esc(env.PRIVACY_EMAIL)}</a>` : "a message to our Facebook page";
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -3785,14 +4617,14 @@ async function fbTokenAlert(env, why, page) {
 //   SETTINGS_PANEL=off ignores every panel value (an emergency switch).
 // ---------------------------------------------------------------------------
 const US_COUNTIES = {"AK":"02|013 Aleutians East Borough|016 Aleutians West Census Area|020 Anchorage Municipality|050 Bethel Census Area|060 Bristol Bay Borough|066 Copper River Census Area|068 Denali Borough|070 Dillingham Census Area|090 Fairbanks North Star Borough|100 Haines Borough|105 Hoonah-Angoon Census Area|110 Juneau City and Borough|122 Kenai Peninsula Borough|130 Ketchikan Gateway Borough|150 Kodiak Island Borough|158 Kusilvak Census Area|158 Wade Hampton Census Area|164 Lake and Peninsula Borough|170 Matanuska-Susitna Borough|180 Nome Census Area|185 North Slope Borough|188 Northwest Arctic Borough|195 Petersburg Census Area|195 Petersburg Borough|198 Prince of Wales-Hyder Census Area|220 Sitka City and Borough|230 Skagway Municipality|240 Southeast Fairbanks Census Area|261 Valdez-Cordova Census Area|275 Wrangell City and Borough|282 Yakutat City and Borough|290 Yukon-Koyukuk Census Area","AL":"01|001 Autauga County|003 Baldwin County|005 Barbour County|007 Bibb County|009 Blount County|011 Bullock County|013 Butler County|015 Calhoun County|017 Chambers County|019 Cherokee County|021 Chilton County|023 Choctaw County|025 Clarke County|027 Clay County|029 Cleburne County|031 Coffee County|033 Colbert County|035 Conecuh County|037 Coosa County|039 Covington County|041 Crenshaw County|043 Cullman County|045 Dale County|047 Dallas County|049 DeKalb County|051 Elmore County|053 Escambia County|055 Etowah County|057 Fayette County|059 Franklin County|061 Geneva County|063 Greene County|065 Hale County|067 Henry County|069 Houston County|071 Jackson County|073 Jefferson County|075 Lamar County|077 Lauderdale County|079 Lawrence County|081 Lee County|083 Limestone County|085 Lowndes County|087 Macon County|089 Madison County|091 Marengo County|093 Marion County|095 Marshall County|097 Mobile County|099 Monroe County|101 Montgomery County|103 Morgan County|105 Perry County|107 Pickens County|109 Pike County|111 Randolph County|113 Russell County|115 St. Clair County|117 Shelby County|119 Sumter County|121 Talladega County|123 Tallapoosa County|125 Tuscaloosa County|127 Walker County|129 Washington County|131 Wilcox County|133 Winston County","AR":"05|001 Arkansas County|003 Ashley County|005 Baxter County|007 Benton County|009 Boone County|011 Bradley County|013 Calhoun County|015 Carroll County|017 Chicot County|019 Clark County|021 Clay County|023 Cleburne County|025 Cleveland County|027 Columbia County|029 Conway County|031 Craighead County|033 Crawford County|035 Crittenden County|037 Cross County|039 Dallas County|041 Desha County|043 Drew County|045 Faulkner County|047 Franklin County|049 Fulton County|051 Garland County|053 Grant County|055 Greene County|057 Hempstead County|059 Hot Spring County|061 Howard County|063 Independence County|065 Izard County|067 Jackson County|069 Jefferson County|071 Johnson County|073 Lafayette County|075 Lawrence County|077 Lee County|079 Lincoln County|081 Little River County|083 Logan County|085 Lonoke County|087 Madison County|089 Marion County|091 Miller County|093 Mississippi County|095 Monroe County|097 Montgomery County|099 Nevada County|101 Newton County|103 Ouachita County|105 Perry County|107 Phillips County|109 Pike County|111 Poinsett County|113 Polk County|115 Pope County|117 Prairie County|119 Pulaski County|121 Randolph County|123 St. Francis County|125 Saline County|127 Scott County|129 Searcy County|131 Sebastian County|133 Sevier County|135 Sharp County|137 Stone County|139 Union County|141 Van Buren County|143 Washington County|145 White County|147 Woodruff County|149 Yell County","AZ":"04|001 Apache County|003 Cochise County|005 Coconino County|007 Gila County|009 Graham County|011 Greenlee County|012 La Paz County|013 Maricopa County|015 Mohave County|017 Navajo County|019 Pima County|021 Pinal County|023 Santa Cruz County|025 Yavapai County|027 Yuma County","CA":"06|001 Alameda County|003 Alpine County|005 Amador County|007 Butte County|009 Calaveras County|011 Colusa County|013 Contra Costa County|015 Del Norte County|017 El Dorado County|019 Fresno County|021 Glenn County|023 Humboldt County|025 Imperial County|027 Inyo County|029 Kern County|031 Kings County|033 Lake County|035 Lassen County|037 Los Angeles County|039 Madera County|041 Marin County|043 Mariposa County|045 Mendocino County|047 Merced County|049 Modoc County|051 Mono County|053 Monterey County|055 Napa County|057 Nevada County|059 Orange County|061 Placer County|063 Plumas County|065 Riverside County|067 Sacramento County|069 San Benito County|071 San Bernardino County|073 San Diego County|075 San Francisco County|077 San Joaquin County|079 San Luis Obispo County|081 San Mateo County|083 Santa Barbara County|085 Santa Clara County|087 Santa Cruz County|089 Shasta County|091 Sierra County|093 Siskiyou County|095 Solano County|097 Sonoma County|099 Stanislaus County|101 Sutter County|103 Tehama County|105 Trinity County|107 Tulare County|109 Tuolumne County|111 Ventura County|113 Yolo County|115 Yuba County","CO":"08|001 Adams County|003 Alamosa County|005 Arapahoe County|007 Archuleta County|009 Baca County|011 Bent County|013 Boulder County|014 Broomfield County|015 Chaffee County|017 Cheyenne County|019 Clear Creek County|021 Conejos County|023 Costilla County|025 Crowley County|027 Custer County|029 Delta County|031 Denver County|033 Dolores County|035 Douglas County|037 Eagle County|039 Elbert County|041 El Paso County|043 Fremont County|045 Garfield County|047 Gilpin County|049 Grand County|051 Gunnison County|053 Hinsdale County|055 Huerfano County|057 Jackson County|059 Jefferson County|061 Kiowa County|063 Kit Carson County|065 Lake County|067 La Plata County|069 Larimer County|071 Las Animas County|073 Lincoln County|075 Logan County|077 Mesa County|079 Mineral County|081 Moffat County|083 Montezuma County|085 Montrose County|087 Morgan County|089 Otero County|091 Ouray County|093 Park County|095 Phillips County|097 Pitkin County|099 Prowers County|101 Pueblo County|103 Rio Blanco County|105 Rio Grande County|107 Routt County|109 Saguache County|111 San Juan County|113 San Miguel County|115 Sedgwick County|117 Summit County|119 Teller County|121 Washington County|123 Weld County|125 Yuma County","CT":"09|001 Fairfield County|003 Hartford County|005 Litchfield County|007 Middlesex County|009 New Haven County|011 New London County|013 Tolland County|015 Windham County","DC":"11|001 District of Columbia|001 Washington","DE":"10|001 Kent County|003 New Castle County|005 Sussex County","FL":"12|001 Alachua County|003 Baker County|005 Bay County|007 Bradford County|009 Brevard County|011 Broward County|013 Calhoun County|015 Charlotte County|017 Citrus County|019 Clay County|021 Collier County|023 Columbia County|027 DeSoto County|029 Dixie County|031 Duval County|033 Escambia County|035 Flagler County|037 Franklin County|039 Gadsden County|041 Gilchrist County|043 Glades County|045 Gulf County|047 Hamilton County|049 Hardee County|051 Hendry County|053 Hernando County|055 Highlands County|057 Hillsborough County|059 Holmes County|061 Indian River County|063 Jackson County|065 Jefferson County|067 Lafayette County|069 Lake County|071 Lee County|073 Leon County|075 Levy County|077 Liberty County|079 Madison County|081 Manatee County|083 Marion County|085 Martin County|086 Miami-Dade County|087 Monroe County|089 Nassau County|091 Okaloosa County|093 Okeechobee County|095 Orange County|097 Osceola County|099 Palm Beach County|101 Pasco County|103 Pinellas County|105 Polk County|107 Putnam County|109 St. Johns County|111 St. Lucie County|113 Santa Rosa County|115 Sarasota County|117 Seminole County|119 Sumter County|121 Suwannee County|123 Taylor County|125 Union County|127 Volusia County|129 Wakulla County|131 Walton County|133 Washington County","GA":"13|001 Appling County|003 Atkinson County|005 Bacon County|007 Baker County|009 Baldwin County|011 Banks County|013 Barrow County|015 Bartow County|017 Ben Hill County|019 Berrien County|021 Bibb County|023 Bleckley County|025 Brantley County|027 Brooks County|029 Bryan County|031 Bulloch County|033 Burke County|035 Butts County|037 Calhoun County|039 Camden County|043 Candler County|045 Carroll County|047 Catoosa County|049 Charlton County|051 Chatham County|053 Chattahoochee County|055 Chattooga County|057 Cherokee County|059 Clarke County|061 Clay County|063 Clayton County|065 Clinch County|067 Cobb County|069 Coffee County|071 Colquitt County|073 Columbia County|075 Cook County|077 Coweta County|079 Crawford County|081 Crisp County|083 Dade County|085 Dawson County|087 Decatur County|089 DeKalb County|091 Dodge County|093 Dooly County|095 Dougherty County|097 Douglas County|099 Early County|101 Echols County|103 Effingham County|105 Elbert County|107 Emanuel County|109 Evans County|111 Fannin County|113 Fayette County|115 Floyd County|117 Forsyth County|119 Franklin County|121 Fulton County|123 Gilmer County|125 Glascock County|127 Glynn County|129 Gordon County|131 Grady County|133 Greene County|135 Gwinnett County|137 Habersham County|139 Hall County|141 Hancock County|143 Haralson County|145 Harris County|147 Hart County|149 Heard County|151 Henry County|153 Houston County|155 Irwin County|157 Jackson County|159 Jasper County|161 Jeff Davis County|163 Jefferson County|165 Jenkins County|167 Johnson County|169 Jones County|171 Lamar County|173 Lanier County|175 Laurens County|177 Lee County|179 Liberty County|181 Lincoln County|183 Long County|185 Lowndes County|187 Lumpkin County|189 McDuffie County|191 McIntosh County|193 Macon County|195 Madison County|197 Marion County|199 Meriwether County|201 Miller County|205 Mitchell County|207 Monroe County|209 Montgomery County|211 Morgan County|213 Murray County|215 Muscogee County|217 Newton County|219 Oconee County|221 Oglethorpe County|223 Paulding County|225 Peach County|227 Pickens County|229 Pierce County|231 Pike County|233 Polk County|235 Pulaski County|237 Putnam County|239 Quitman County|241 Rabun County|243 Randolph County|245 Richmond County|247 Rockdale County|249 Schley County|251 Screven County|253 Seminole County|255 Spalding County|257 Stephens County|259 Stewart County|261 Sumter County|263 Talbot County|265 Taliaferro County|267 Tattnall County|269 Taylor County|271 Telfair County|273 Terrell County|275 Thomas County|277 Tift County|279 Toombs County|281 Towns County|283 Treutlen County|285 Troup County|287 Turner County|289 Twiggs County|291 Union County|293 Upson County|295 Walker County|297 Walton County|299 Ware County|301 Warren County|303 Washington County|305 Wayne County|307 Webster County|309 Wheeler County|311 White County|313 Whitfield County|315 Wilcox County|317 Wilkes County|319 Wilkinson County|321 Worth County","HI":"15|001 Hawaii County|003 Honolulu County|005 Kalawao County|007 Kauai County|009 Maui County","IA":"19|001 Adair County|003 Adams County|005 Allamakee County|007 Appanoose County|009 Audubon County|011 Benton County|013 Black Hawk County|015 Boone County|017 Bremer County|019 Buchanan County|021 Buena Vista County|023 Butler County|025 Calhoun County|027 Carroll County|029 Cass County|031 Cedar County|033 Cerro Gordo County|035 Cherokee County|037 Chickasaw County|039 Clarke County|041 Clay County|043 Clayton County|045 Clinton County|047 Crawford County|049 Dallas County|051 Davis County|053 Decatur County|055 Delaware County|057 Des Moines County|059 Dickinson County|061 Dubuque County|063 Emmet County|065 Fayette County|067 Floyd County|069 Franklin County|071 Fremont County|073 Greene County|075 Grundy County|077 Guthrie County|079 Hamilton County|081 Hancock County|083 Hardin County|085 Harrison County|087 Henry County|089 Howard County|091 Humboldt County|093 Ida County|095 Iowa County|097 Jackson County|099 Jasper County|101 Jefferson County|103 Johnson County|105 Jones County|107 Keokuk County|109 Kossuth County|111 Lee County|113 Linn County|115 Louisa County|117 Lucas County|119 Lyon County|121 Madison County|123 Mahaska County|125 Marion County|127 Marshall County|129 Mills County|131 Mitchell County|133 Monona County|135 Monroe County|137 Montgomery County|139 Muscatine County|141 O'Brien County|143 Osceola County|145 Page County|147 Palo Alto County|149 Plymouth County|151 Pocahontas County|153 Polk County|155 Pottawattamie County|157 Poweshiek County|159 Ringgold County|161 Sac County|163 Scott County|165 Shelby County|167 Sioux County|169 Story County|171 Tama County|173 Taylor County|175 Union County|177 Van Buren County|179 Wapello County|181 Warren County|183 Washington County|185 Wayne County|187 Webster County|189 Winnebago County|191 Winneshiek County|193 Woodbury County|195 Worth County|197 Wright County","ID":"16|001 Ada County|003 Adams County|005 Bannock County|007 Bear Lake County|009 Benewah County|011 Bingham County|013 Blaine County|015 Boise County|017 Bonner County|019 Bonneville County|021 Boundary County|023 Butte County|025 Camas County|027 Canyon County|029 Caribou County|031 Cassia County|033 Clark County|035 Clearwater County|037 Custer County|039 Elmore County|041 Franklin County|043 Fremont County|045 Gem County|047 Gooding County|049 Idaho County|051 Jefferson County|053 Jerome County|055 Kootenai County|057 Latah County|059 Lemhi County|061 Lewis County|063 Lincoln County|065 Madison County|067 Minidoka County|069 Nez Perce County|071 Oneida County|073 Owyhee County|075 Payette County|077 Power County|079 Shoshone County|081 Teton County|083 Twin Falls County|085 Valley County|087 Washington County","IL":"17|001 Adams County|003 Alexander County|005 Bond County|007 Boone County|009 Brown County|011 Bureau County|013 Calhoun County|015 Carroll County|017 Cass County|019 Champaign County|021 Christian County|023 Clark County|025 Clay County|027 Clinton County|029 Coles County|031 Cook County|033 Crawford County|035 Cumberland County|037 DeKalb County|039 De Witt County|041 Douglas County|043 DuPage County|045 Edgar County|047 Edwards County|049 Effingham County|051 Fayette County|053 Ford County|055 Franklin County|057 Fulton County|059 Gallatin County|061 Greene County|063 Grundy County|065 Hamilton County|067 Hancock County|069 Hardin County|071 Henderson County|073 Henry County|075 Iroquois County|077 Jackson County|079 Jasper County|081 Jefferson County|083 Jersey County|085 Jo Daviess County|087 Johnson County|089 Kane County|091 Kankakee County|093 Kendall County|095 Knox County|097 Lake County|099 LaSalle County|101 Lawrence County|103 Lee County|105 Livingston County|107 Logan County|109 McDonough County|111 McHenry County|113 McLean County|115 Macon County|117 Macoupin County|119 Madison County|121 Marion County|123 Marshall County|125 Mason County|127 Massac County|129 Menard County|131 Mercer County|133 Monroe County|135 Montgomery County|137 Morgan County|139 Moultrie County|141 Ogle County|143 Peoria County|145 Perry County|147 Piatt County|149 Pike County|151 Pope County|153 Pulaski County|155 Putnam County|157 Randolph County|159 Richland County|161 Rock Island County|163 St. Clair County|165 Saline County|167 Sangamon County|169 Schuyler County|171 Scott County|173 Shelby County|175 Stark County|177 Stephenson County|179 Tazewell County|181 Union County|183 Vermilion County|185 Wabash County|187 Warren County|189 Washington County|191 Wayne County|193 White County|195 Whiteside County|197 Will County|199 Williamson County|201 Winnebago County|203 Woodford County","IN":"18|001 Adams County|003 Allen County|005 Bartholomew County|007 Benton County|009 Blackford County|011 Boone County|013 Brown County|015 Carroll County|017 Cass County|019 Clark County|021 Clay County|023 Clinton County|025 Crawford County|027 Daviess County|029 Dearborn County|031 Decatur County|033 DeKalb County|035 Delaware County|037 Dubois County|039 Elkhart County|041 Fayette County|043 Floyd County|045 Fountain County|047 Franklin County|049 Fulton County|051 Gibson County|053 Grant County|055 Greene County|057 Hamilton County|059 Hancock County|061 Harrison County|063 Hendricks County|065 Henry County|067 Howard County|069 Huntington County|071 Jackson County|073 Jasper County|075 Jay County|077 Jefferson County|079 Jennings County|081 Johnson County|083 Knox County|085 Kosciusko County|087 LaGrange County|089 Lake County|091 LaPorte County|093 Lawrence County|095 Madison County|097 Marion County|099 Marshall County|101 Martin County|103 Miami County|105 Monroe County|107 Montgomery County|109 Morgan County|111 Newton County|113 Noble County|115 Ohio County|117 Orange County|119 Owen County|121 Parke County|123 Perry County|125 Pike County|127 Porter County|129 Posey County|131 Pulaski County|133 Putnam County|135 Randolph County|137 Ripley County|139 Rush County|141 St. Joseph County|143 Scott County|145 Shelby County|147 Spencer County|149 Starke County|151 Steuben County|153 Sullivan County|155 Switzerland County|157 Tippecanoe County|159 Tipton County|161 Union County|163 Vanderburgh County|165 Vermillion County|167 Vigo County|169 Wabash County|171 Warren County|173 Warrick County|175 Washington County|177 Wayne County|179 Wells County|181 White County|183 Whitley County","KS":"20|001 Allen County|003 Anderson County|005 Atchison County|007 Barber County|009 Barton County|011 Bourbon County|013 Brown County|015 Butler County|017 Chase County|019 Chautauqua County|021 Cherokee County|023 Cheyenne County|025 Clark County|027 Clay County|029 Cloud County|031 Coffey County|033 Comanche County|035 Cowley County|037 Crawford County|039 Decatur County|041 Dickinson County|043 Doniphan County|045 Douglas County|047 Edwards County|049 Elk County|051 Ellis County|053 Ellsworth County|055 Finney County|057 Ford County|059 Franklin County|061 Geary County|063 Gove County|065 Graham County|067 Grant County|069 Gray County|071 Greeley County|073 Greenwood County|075 Hamilton County|077 Harper County|079 Harvey County|081 Haskell County|083 Hodgeman County|085 Jackson County|087 Jefferson County|089 Jewell County|091 Johnson County|093 Kearny County|095 Kingman County|097 Kiowa County|099 Labette County|101 Lane County|103 Leavenworth County|105 Lincoln County|107 Linn County|109 Logan County|111 Lyon County|113 McPherson County|115 Marion County|117 Marshall County|119 Meade County|121 Miami County|123 Mitchell County|125 Montgomery County|127 Morris County|129 Morton County|131 Nemaha County|133 Neosho County|135 Ness County|137 Norton County|139 Osage County|141 Osborne County|143 Ottawa County|145 Pawnee County|147 Phillips County|149 Pottawatomie County|151 Pratt County|153 Rawlins County|155 Reno County|157 Republic County|159 Rice County|161 Riley County|163 Rooks County|165 Rush County|167 Russell County|169 Saline County|171 Scott County|173 Sedgwick County|175 Seward County|177 Shawnee County|179 Sheridan County|181 Sherman County|183 Smith County|185 Stafford County|187 Stanton County|189 Stevens County|191 Sumner County|193 Thomas County|195 Trego County|197 Wabaunsee County|199 Wallace County|201 Washington County|203 Wichita County|205 Wilson County|207 Woodson County|209 Wyandotte County","KY":"21|001 Adair County|003 Allen County|005 Anderson County|007 Ballard County|009 Barren County|011 Bath County|013 Bell County|015 Boone County|017 Bourbon County|019 Boyd County|021 Boyle County|023 Bracken County|025 Breathitt County|027 Breckinridge County|029 Bullitt County|031 Butler County|033 Caldwell County|035 Calloway County|037 Campbell County|039 Carlisle County|041 Carroll County|043 Carter County|045 Casey County|047 Christian County|049 Clark County|051 Clay County|053 Clinton County|055 Crittenden County|057 Cumberland County|059 Daviess County|061 Edmonson County|063 Elliott County|065 Estill County|067 Fayette County|069 Fleming County|071 Floyd County|073 Franklin County|075 Fulton County|077 Gallatin County|079 Garrard County|081 Grant County|083 Graves County|085 Grayson County|087 Green County|089 Greenup County|091 Hancock County|093 Hardin County|095 Harlan County|097 Harrison County|099 Hart County|101 Henderson County|103 Henry County|105 Hickman County|107 Hopkins County|109 Jackson County|111 Jefferson County|113 Jessamine County|115 Johnson County|117 Kenton County|119 Knott County|121 Knox County|123 Larue County|125 Laurel County|127 Lawrence County|129 Lee County|131 Leslie County|133 Letcher County|135 Lewis County|137 Lincoln County|139 Livingston County|141 Logan County|143 Lyon County|145 McCracken County|147 McCreary County|149 McLean County|151 Madison County|153 Magoffin County|155 Marion County|157 Marshall County|159 Martin County|161 Mason County|163 Meade County|165 Menifee County|167 Mercer County|169 Metcalfe County|171 Monroe County|173 Montgomery County|175 Morgan County|177 Muhlenberg County|179 Nelson County|181 Nicholas County|183 Ohio County|185 Oldham County|187 Owen County|189 Owsley County|191 Pendleton County|193 Perry County|195 Pike County|197 Powell County|199 Pulaski County|201 Robertson County|203 Rockcastle County|205 Rowan County|207 Russell County|209 Scott County|211 Shelby County|213 Simpson County|215 Spencer County|217 Taylor County|219 Todd County|221 Trigg County|223 Trimble County|225 Union County|227 Warren County|229 Washington County|231 Wayne County|233 Webster County|235 Whitley County|237 Wolfe County|239 Woodford County","LA":"22|001 Acadia Parish|003 Allen Parish|005 Ascension Parish|007 Assumption Parish|009 Avoyelles Parish|011 Beauregard Parish|013 Bienville Parish|015 Bossier Parish|017 Caddo Parish|019 Calcasieu Parish|021 Caldwell Parish|023 Cameron Parish|025 Catahoula Parish|027 Claiborne Parish|029 Concordia Parish|031 De Soto Parish|033 East Baton Rouge Parish|035 East Carroll Parish|037 East Feliciana Parish|039 Evangeline Parish|041 Franklin Parish|043 Grant Parish|045 Iberia Parish|047 Iberville Parish|049 Jackson Parish|051 Jefferson Parish|053 Jefferson Davis Parish|055 Lafayette Parish|057 Lafourche Parish|059 La Salle Parish|061 Lincoln Parish|063 Livingston Parish|065 Madison Parish|067 Morehouse Parish|069 Natchitoches Parish|071 Orleans Parish|073 Ouachita Parish|075 Plaquemines Parish|077 Pointe Coupee Parish|079 Rapides Parish|081 Red River Parish|083 Richland Parish|085 Sabine Parish|087 St. Bernard Parish|089 St. Charles Parish|091 St. Helena Parish|093 St. James Parish|095 St. John the Baptist Parish|097 St. Landry Parish|099 St. Martin Parish|101 St. Mary Parish|103 St. Tammany Parish|105 Tangipahoa Parish|107 Tensas Parish|109 Terrebonne Parish|111 Union Parish|113 Vermilion Parish|115 Vernon Parish|117 Washington Parish|119 Webster Parish|121 West Baton Rouge Parish|123 West Carroll Parish|125 West Feliciana Parish|127 Winn Parish","MA":"25|001 Barnstable County|003 Berkshire County|005 Bristol County|007 Dukes County|009 Essex County|011 Franklin County|013 Hampden County|015 Hampshire County|017 Middlesex County|019 Nantucket County|021 Norfolk County|023 Plymouth County|025 Suffolk County|027 Worcester County","MD":"24|001 Allegany County|003 Anne Arundel County|005 Baltimore County|009 Calvert County|011 Caroline County|013 Carroll County|015 Cecil County|017 Charles County|019 Dorchester County|021 Frederick County|023 Garrett County|025 Harford County|027 Howard County|029 Kent County|031 Montgomery County|033 Prince George's County|035 Queen Anne's County|037 St. Mary's County|039 Somerset County|041 Talbot County|043 Washington County|045 Wicomico County|047 Worcester County|510 Baltimore city","ME":"23|001 Androscoggin County|003 Aroostook County|005 Cumberland County|007 Franklin County|009 Hancock County|011 Kennebec County|013 Knox County|015 Lincoln County|017 Oxford County|019 Penobscot County|021 Piscataquis County|023 Sagadahoc County|025 Somerset County|027 Waldo County|029 Washington County|031 York County","MI":"26|001 Alcona County|003 Alger County|005 Allegan County|007 Alpena County|009 Antrim County|011 Arenac County|013 Baraga County|015 Barry County|017 Bay County|019 Benzie County|021 Berrien County|023 Branch County|025 Calhoun County|027 Cass County|029 Charlevoix County|031 Cheboygan County|033 Chippewa County|035 Clare County|037 Clinton County|039 Crawford County|041 Delta County|043 Dickinson County|045 Eaton County|047 Emmet County|049 Genesee County|051 Gladwin County|053 Gogebic County|055 Grand Traverse County|057 Gratiot County|059 Hillsdale County|061 Houghton County|063 Huron County|065 Ingham County|067 Ionia County|069 Iosco County|071 Iron County|073 Isabella County|075 Jackson County|077 Kalamazoo County|079 Kalkaska County|081 Kent County|083 Keweenaw County|085 Lake County|087 Lapeer County|089 Leelanau County|091 Lenawee County|093 Livingston County|095 Luce County|097 Mackinac County|099 Macomb County|101 Manistee County|103 Marquette County|105 Mason County|107 Mecosta County|109 Menominee County|111 Midland County|113 Missaukee County|115 Monroe County|117 Montcalm County|119 Montmorency County|121 Muskegon County|123 Newaygo County|125 Oakland County|127 Oceana County|129 Ogemaw County|131 Ontonagon County|133 Osceola County|135 Oscoda County|137 Otsego County|139 Ottawa County|141 Presque Isle County|143 Roscommon County|145 Saginaw County|147 St. Clair County|149 St. Joseph County|151 Sanilac County|153 Schoolcraft County|155 Shiawassee County|157 Tuscola County|159 Van Buren County|161 Washtenaw County|163 Wayne County|165 Wexford County","MN":"27|001 Aitkin County|003 Anoka County|005 Becker County|007 Beltrami County|009 Benton County|011 Big Stone County|013 Blue Earth County|015 Brown County|017 Carlton County|019 Carver County|021 Cass County|023 Chippewa County|025 Chisago County|027 Clay County|029 Clearwater County|031 Cook County|033 Cottonwood County|035 Crow Wing County|037 Dakota County|039 Dodge County|041 Douglas County|043 Faribault County|045 Fillmore County|047 Freeborn County|049 Goodhue County|051 Grant County|053 Hennepin County|055 Houston County|057 Hubbard County|059 Isanti County|061 Itasca County|063 Jackson County|065 Kanabec County|067 Kandiyohi County|069 Kittson County|071 Koochiching County|073 Lac qui Parle County|075 Lake County|077 Lake of the Woods County|079 Le Sueur County|081 Lincoln County|083 Lyon County|085 McLeod County|087 Mahnomen County|089 Marshall County|091 Martin County|093 Meeker County|095 Mille Lacs County|097 Morrison County|099 Mower County|101 Murray County|103 Nicollet County|105 Nobles County|107 Norman County|109 Olmsted County|111 Otter Tail County|113 Pennington County|115 Pine County|117 Pipestone County|119 Polk County|121 Pope County|123 Ramsey County|125 Red Lake County|127 Redwood County|129 Renville County|131 Rice County|133 Rock County|135 Roseau County|137 St. Louis County|139 Scott County|141 Sherburne County|143 Sibley County|145 Stearns County|147 Steele County|149 Stevens County|151 Swift County|153 Todd County|155 Traverse County|157 Wabasha County|159 Wadena County|161 Waseca County|163 Washington County|165 Watonwan County|167 Wilkin County|169 Winona County|171 Wright County|173 Yellow Medicine County","MO":"29|001 Adair County|003 Andrew County|005 Atchison County|007 Audrain County|009 Barry County|011 Barton County|013 Bates County|015 Benton County|017 Bollinger County|019 Boone County|021 Buchanan County|023 Butler County|025 Caldwell County|027 Callaway County|029 Camden County|031 Cape Girardeau County|033 Carroll County|035 Carter County|037 Cass County|039 Cedar County|041 Chariton County|043 Christian County|045 Clark County|047 Clay County|049 Clinton County|051 Cole County|053 Cooper County|055 Crawford County|057 Dade County|059 Dallas County|061 Daviess County|063 DeKalb County|065 Dent County|067 Douglas County|069 Dunklin County|071 Franklin County|073 Gasconade County|075 Gentry County|077 Greene County|079 Grundy County|081 Harrison County|083 Henry County|085 Hickory County|087 Holt County|089 Howard County|091 Howell County|093 Iron County|095 Jackson County|097 Jasper County|099 Jefferson County|101 Johnson County|103 Knox County|105 Laclede County|107 Lafayette County|109 Lawrence County|111 Lewis County|113 Lincoln County|115 Linn County|117 Livingston County|119 McDonald County|121 Macon County|123 Madison County|125 Maries County|127 Marion County|129 Mercer County|131 Miller County|133 Mississippi County|135 Moniteau County|137 Monroe County|139 Montgomery County|141 Morgan County|143 New Madrid County|145 Newton County|147 Nodaway County|149 Oregon County|151 Osage County|153 Ozark County|155 Pemiscot County|157 Perry County|159 Pettis County|161 Phelps County|163 Pike County|165 Platte County|167 Polk County|169 Pulaski County|171 Putnam County|173 Ralls County|175 Randolph County|177 Ray County|179 Reynolds County|181 Ripley County|183 St. Charles County|185 St. Clair County|186 Ste. Genevieve County|187 St. Francois County|189 St. Louis County|195 Saline County|197 Schuyler County|199 Scotland County|201 Scott County|203 Shannon County|205 Shelby County|207 Stoddard County|209 Stone County|211 Sullivan County|213 Taney County|215 Texas County|217 Vernon County|219 Warren County|221 Washington County|223 Wayne County|225 Webster County|227 Worth County|229 Wright County|510 St. Louis city","MS":"28|001 Adams County|003 Alcorn County|005 Amite County|007 Attala County|009 Benton County|011 Bolivar County|013 Calhoun County|015 Carroll County|017 Chickasaw County|019 Choctaw County|021 Claiborne County|023 Clarke County|025 Clay County|027 Coahoma County|029 Copiah County|031 Covington County|033 DeSoto County|035 Forrest County|037 Franklin County|039 George County|041 Greene County|043 Grenada County|045 Hancock County|047 Harrison County|049 Hinds County|051 Holmes County|053 Humphreys County|055 Issaquena County|057 Itawamba County|059 Jackson County|061 Jasper County|063 Jefferson County|065 Jefferson Davis County|067 Jones County|069 Kemper County|071 Lafayette County|073 Lamar County|075 Lauderdale County|077 Lawrence County|079 Leake County|081 Lee County|083 Leflore County|085 Lincoln County|087 Lowndes County|089 Madison County|091 Marion County|093 Marshall County|095 Monroe County|097 Montgomery County|099 Neshoba County|101 Newton County|103 Noxubee County|105 Oktibbeha County|107 Panola County|109 Pearl River County|111 Perry County|113 Pike County|115 Pontotoc County|117 Prentiss County|119 Quitman County|121 Rankin County|123 Scott County|125 Sharkey County|127 Simpson County|129 Smith County|131 Stone County|133 Sunflower County|135 Tallahatchie County|137 Tate County|139 Tippah County|141 Tishomingo County|143 Tunica County|145 Union County|147 Walthall County|149 Warren County|151 Washington County|153 Wayne County|155 Webster County|157 Wilkinson County|159 Winston County|161 Yalobusha County|163 Yazoo County","MT":"30|001 Beaverhead County|003 Big Horn County|005 Blaine County|007 Broadwater County|009 Carbon County|011 Carter County|013 Cascade County|015 Chouteau County|017 Custer County|019 Daniels County|021 Dawson County|023 Deer Lodge County|025 Fallon County|027 Fergus County|029 Flathead County|031 Gallatin County|033 Garfield County|035 Glacier County|037 Golden Valley County|039 Granite County|041 Hill County|043 Jefferson County|045 Judith Basin County|047 Lake County|049 Lewis and Clark County|051 Liberty County|053 Lincoln County|055 McCone County|057 Madison County|059 Meagher County|061 Mineral County|063 Missoula County|065 Musselshell County|067 Park County|069 Petroleum County|071 Phillips County|073 Pondera County|075 Powder River County|077 Powell County|079 Prairie County|081 Ravalli County|083 Richland County|085 Roosevelt County|087 Rosebud County|089 Sanders County|091 Sheridan County|093 Silver Bow County|095 Stillwater County|097 Sweet Grass County|099 Teton County|101 Toole County|103 Treasure County|105 Valley County|107 Wheatland County|109 Wibaux County|111 Yellowstone County","NC":"37|001 Alamance County|003 Alexander County|005 Alleghany County|007 Anson County|009 Ashe County|011 Avery County|013 Beaufort County|015 Bertie County|017 Bladen County|019 Brunswick County|021 Buncombe County|023 Burke County|025 Cabarrus County|027 Caldwell County|029 Camden County|031 Carteret County|033 Caswell County|035 Catawba County|037 Chatham County|039 Cherokee County|041 Chowan County|043 Clay County|045 Cleveland County|047 Columbus County|049 Craven County|051 Cumberland County|053 Currituck County|055 Dare County|057 Davidson County|059 Davie County|061 Duplin County|063 Durham County|065 Edgecombe County|067 Forsyth County|069 Franklin County|071 Gaston County|073 Gates County|075 Graham County|077 Granville County|079 Greene County|081 Guilford County|083 Halifax County|085 Harnett County|087 Haywood County|089 Henderson County|091 Hertford County|093 Hoke County|095 Hyde County|097 Iredell County|099 Jackson County|101 Johnston County|103 Jones County|105 Lee County|107 Lenoir County|109 Lincoln County|111 McDowell County|113 Macon County|115 Madison County|117 Martin County|119 Mecklenburg County|121 Mitchell County|123 Montgomery County|125 Moore County|127 Nash County|129 New Hanover County|131 Northampton County|133 Onslow County|135 Orange County|137 Pamlico County|139 Pasquotank County|141 Pender County|143 Perquimans County|145 Person County|147 Pitt County|149 Polk County|151 Randolph County|153 Richmond County|155 Robeson County|157 Rockingham County|159 Rowan County|161 Rutherford County|163 Sampson County|165 Scotland County|167 Stanly County|169 Stokes County|171 Surry County|173 Swain County|175 Transylvania County|177 Tyrrell County|179 Union County|181 Vance County|183 Wake County|185 Warren County|187 Washington County|189 Watauga County|191 Wayne County|193 Wilkes County|195 Wilson County|197 Yadkin County|199 Yancey County","ND":"38|001 Adams County|003 Barnes County|005 Benson County|007 Billings County|009 Bottineau County|011 Bowman County|013 Burke County|015 Burleigh County|017 Cass County|019 Cavalier County|021 Dickey County|023 Divide County|025 Dunn County|027 Eddy County|029 Emmons County|031 Foster County|033 Golden Valley County|035 Grand Forks County|037 Grant County|039 Griggs County|041 Hettinger County|043 Kidder County|045 LaMoure County|047 Logan County|049 McHenry County|051 McIntosh County|053 McKenzie County|055 McLean County|057 Mercer County|059 Morton County|061 Mountrail County|063 Nelson County|065 Oliver County|067 Pembina County|069 Pierce County|071 Ramsey County|073 Ransom County|075 Renville County|077 Richland County|079 Rolette County|081 Sargent County|083 Sheridan County|085 Sioux County|087 Slope County|089 Stark County|091 Steele County|093 Stutsman County|095 Towner County|097 Traill County|099 Walsh County|101 Ward County|103 Wells County|105 Williams County","NE":"31|001 Adams County|003 Antelope County|005 Arthur County|007 Banner County|009 Blaine County|011 Boone County|013 Box Butte County|015 Boyd County|017 Brown County|019 Buffalo County|021 Burt County|023 Butler County|025 Cass County|027 Cedar County|029 Chase County|031 Cherry County|033 Cheyenne County|035 Clay County|037 Colfax County|039 Cuming County|041 Custer County|043 Dakota County|045 Dawes County|047 Dawson County|049 Deuel County|051 Dixon County|053 Dodge County|055 Douglas County|057 Dundy County|059 Fillmore County|061 Franklin County|063 Frontier County|065 Furnas County|067 Gage County|069 Garden County|071 Garfield County|073 Gosper County|075 Grant County|077 Greeley County|079 Hall County|081 Hamilton County|083 Harlan County|085 Hayes County|087 Hitchcock County|089 Holt County|091 Hooker County|093 Howard County|095 Jefferson County|097 Johnson County|099 Kearney County|101 Keith County|103 Keya Paha County|105 Kimball County|107 Knox County|109 Lancaster County|111 Lincoln County|113 Logan County|115 Loup County|117 McPherson County|119 Madison County|121 Merrick County|123 Morrill County|125 Nance County|127 Nemaha County|129 Nuckolls County|131 Otoe County|133 Pawnee County|135 Perkins County|137 Phelps County|139 Pierce County|141 Platte County|143 Polk County|145 Red Willow County|147 Richardson County|149 Rock County|151 Saline County|153 Sarpy County|155 Saunders County|157 Scotts Bluff County|159 Seward County|161 Sheridan County|163 Sherman County|165 Sioux County|167 Stanton County|169 Thayer County|171 Thomas County|173 Thurston County|175 Valley County|177 Washington County|179 Wayne County|181 Webster County|183 Wheeler County|185 York County","NH":"33|001 Belknap County|003 Carroll County|005 Cheshire County|007 Coos County|009 Grafton County|011 Hillsborough County|013 Merrimack County|015 Rockingham County|017 Strafford County|019 Sullivan County","NJ":"34|001 Atlantic County|003 Bergen County|005 Burlington County|007 Camden County|009 Cape May County|011 Cumberland County|013 Essex County|015 Gloucester County|017 Hudson County|019 Hunterdon County|021 Mercer County|023 Middlesex County|025 Monmouth County|027 Morris County|029 Ocean County|031 Passaic County|033 Salem County|035 Somerset County|037 Sussex County|039 Union County|041 Warren County","NM":"35|001 Bernalillo County|003 Catron County|005 Chaves County|006 Cibola County|007 Colfax County|009 Curry County|011 De Baca County|013 Doña Ana County|015 Eddy County|017 Grant County|019 Guadalupe County|021 Harding County|023 Hidalgo County|025 Lea County|027 Lincoln County|028 Los Alamos County|029 Luna County|031 McKinley County|033 Mora County|035 Otero County|037 Quay County|039 Rio Arriba County|041 Roosevelt County|043 Sandoval County|045 San Juan County|047 San Miguel County|049 Santa Fe County|051 Sierra County|053 Socorro County|055 Taos County|057 Torrance County|059 Union County|061 Valencia County","NV":"32|001 Churchill County|003 Clark County|005 Douglas County|007 Elko County|009 Esmeralda County|011 Eureka County|013 Humboldt County|015 Lander County|017 Lincoln County|019 Lyon County|021 Mineral County|023 Nye County|027 Pershing County|029 Storey County|031 Washoe County|033 White Pine County|510 Carson City","NY":"36|001 Albany County|003 Allegany County|005 Bronx County|005 the Bronx Borough|007 Broome County|009 Cattaraugus County|011 Cayuga County|013 Chautauqua County|015 Chemung County|017 Chenango County|019 Clinton County|021 Columbia County|023 Cortland County|025 Delaware County|027 Dutchess County|029 Erie County|031 Essex County|033 Franklin County|035 Fulton County|037 Genesee County|039 Greene County|041 Hamilton County|043 Herkimer County|045 Jefferson County|047 Kings County|047 Brooklyn Borough|049 Lewis County|051 Livingston County|053 Madison County|055 Monroe County|057 Montgomery County|059 Nassau County|061 Manhattan Borough|061 New York County|063 Niagara County|065 Oneida County|067 Onondaga County|069 Ontario County|071 Orange County|073 Orleans County|075 Oswego County|077 Otsego County|079 Putnam County|081 Queens County|083 Rensselaer County|085 Staten Island Borough|085 Richmond County|087 Rockland County|089 St. Lawrence County|091 Saratoga County|093 Schenectady County|095 Schoharie County|097 Schuyler County|099 Seneca County|101 Steuben County|103 Suffolk County|105 Sullivan County|107 Tioga County|109 Tompkins County|111 Ulster County|113 Warren County|115 Washington County|117 Wayne County|119 Westchester County|121 Wyoming County|123 Yates County","OH":"39|001 Adams County|003 Allen County|005 Ashland County|007 Ashtabula County|009 Athens County|011 Auglaize County|013 Belmont County|015 Brown County|017 Butler County|019 Carroll County|021 Champaign County|023 Clark County|025 Clermont County|027 Clinton County|029 Columbiana County|031 Coshocton County|033 Crawford County|035 Cuyahoga County|037 Darke County|039 Defiance County|041 Delaware County|043 Erie County|045 Fairfield County|047 Fayette County|049 Franklin County|051 Fulton County|053 Gallia County|055 Geauga County|057 Greene County|059 Guernsey County|061 Hamilton County|063 Hancock County|065 Hardin County|067 Harrison County|069 Henry County|071 Highland County|073 Hocking County|075 Holmes County|077 Huron County|079 Jackson County|081 Jefferson County|083 Knox County|085 Lake County|087 Lawrence County|089 Licking County|091 Logan County|093 Lorain County|095 Lucas County|097 Madison County|099 Mahoning County|101 Marion County|103 Medina County|105 Meigs County|107 Mercer County|109 Miami County|111 Monroe County|113 Montgomery County|115 Morgan County|117 Morrow County|119 Muskingum County|121 Noble County|123 Ottawa County|125 Paulding County|127 Perry County|129 Pickaway County|131 Pike County|133 Portage County|135 Preble County|137 Putnam County|139 Richland County|141 Ross County|143 Sandusky County|145 Scioto County|147 Seneca County|149 Shelby County|151 Stark County|153 Summit County|155 Trumbull County|157 Tuscarawas County|159 Union County|161 Van Wert County|163 Vinton County|165 Warren County|167 Washington County|169 Wayne County|171 Williams County|173 Wood County|175 Wyandot County","OK":"40|001 Adair County|003 Alfalfa County|005 Atoka County|007 Beaver County|009 Beckham County|011 Blaine County|013 Bryan County|015 Caddo County|017 Canadian County|019 Carter County|021 Cherokee County|023 Choctaw County|025 Cimarron County|027 Cleveland County|029 Coal County|031 Comanche County|033 Cotton County|035 Craig County|037 Creek County|039 Custer County|041 Delaware County|043 Dewey County|045 Ellis County|047 Garfield County|049 Garvin County|051 Grady County|053 Grant County|055 Greer County|057 Harmon County|059 Harper County|061 Haskell County|063 Hughes County|065 Jackson County|067 Jefferson County|069 Johnston County|071 Kay County|073 Kingfisher County|075 Kiowa County|077 Latimer County|079 Le Flore County|081 Lincoln County|083 Logan County|085 Love County|087 McClain County|089 McCurtain County|091 McIntosh County|093 Major County|095 Marshall County|097 Mayes County|099 Murray County|101 Muskogee County|103 Noble County|105 Nowata County|107 Okfuskee County|109 Oklahoma County|111 Okmulgee County|113 Osage County|115 Ottawa County|117 Pawnee County|119 Payne County|121 Pittsburg County|123 Pontotoc County|125 Pottawatomie County|127 Pushmataha County|129 Roger Mills County|131 Rogers County|133 Seminole County|135 Sequoyah County|137 Stephens County|139 Texas County|141 Tillman County|143 Tulsa County|145 Wagoner County|147 Washington County|149 Washita County|151 Woods County|153 Woodward County","OR":"41|001 Baker County|003 Benton County|005 Clackamas County|007 Clatsop County|009 Columbia County|011 Coos County|013 Crook County|015 Curry County|017 Deschutes County|019 Douglas County|021 Gilliam County|023 Grant County|025 Harney County|027 Hood River County|029 Jackson County|031 Jefferson County|033 Josephine County|035 Klamath County|037 Lake County|039 Lane County|041 Lincoln County|043 Linn County|045 Malheur County|047 Marion County|049 Morrow County|051 Multnomah County|053 Polk County|055 Sherman County|057 Tillamook County|059 Umatilla County|061 Union County|063 Wallowa County|065 Wasco County|067 Washington County|069 Wheeler County|071 Yamhill County","PA":"42|001 Adams County|003 Allegheny County|005 Armstrong County|007 Beaver County|009 Bedford County|011 Berks County|013 Blair County|015 Bradford County|017 Bucks County|019 Butler County|021 Cambria County|023 Cameron County|025 Carbon County|027 Centre County|029 Chester County|031 Clarion County|033 Clearfield County|035 Clinton County|037 Columbia County|039 Crawford County|041 Cumberland County|043 Dauphin County|045 Delaware County|047 Elk County|049 Erie County|051 Fayette County|053 Forest County|055 Franklin County|057 Fulton County|059 Greene County|061 Huntingdon County|063 Indiana County|065 Jefferson County|067 Juniata County|069 Lackawanna County|071 Lancaster County|073 Lawrence County|075 Lebanon County|077 Lehigh County|079 Luzerne County|081 Lycoming County|083 McKean County|085 Mercer County|087 Mifflin County|089 Monroe County|091 Montgomery County|093 Montour County|095 Northampton County|097 Northumberland County|099 Perry County|101 Philadelphia County|103 Pike County|105 Potter County|107 Schuylkill County|109 Snyder County|111 Somerset County|113 Sullivan County|115 Susquehanna County|117 Tioga County|119 Union County|121 Venango County|123 Warren County|125 Washington County|127 Wayne County|129 Westmoreland County|131 Wyoming County|133 York County","PR":"72|001 Adjuntas Municipio|003 Aguada Municipio|005 Aguadilla Municipio|007 Aguas Buenas Municipio|009 Aibonito Municipio|011 Añasco Municipio|013 Arecibo Municipio|015 Arroyo Municipio|017 Barceloneta Municipio|019 Barranquitas Municipio|021 Bayamon Municipio|023 Cabo Rojo Municipio|025 Caguas Municipio|027 Camuy Municipio|029 Canovanas Municipio|031 Carolina Municipio|033 Cataño Municipio|035 Cayey Municipio|037 Ceiba Municipio|039 Ciales Municipio|041 Cidra Municipio|043 Coamo Municipio|045 Comerío Municipio|047 Corozal Municipio|049 Culebra Municipio|051 Dorado Municipio|053 Fajardo Municipio|054 Florida Municipio|055 Guánica Municipio|057 Guayama Municipio|059 Guayanilla Municipio|061 Guaynabo Municipio|063 Gurabo Municipio|065 Hatillo Municipio|067 Hormigueros Municipio|069 Humacao Municipio|071 Isabela Municipio|073 Jayuya Municipio|075 Juana Díaz Municipio|077 Juncos Municipio|079 Lajas Municipio|081 Lares Municipio|083 Las Marías Municipio|085 Las Piedras Municipio|087 Loíza Municipio|089 Luquillo Municipio|091 Manatí Municipio|093 Maricao Municipio|095 Maunabo Municipio|097 Mayagüez Municipio|099 Moca Municipio|101 Morovis Municipio|103 Naguabo Municipio|105 Naranjito Municipio|107 Orocovis Municipio|109 Patillas Municipio|111 Peñuelas Municipio|113 Ponce Municipio|115 Quebradillas Municipio|117 Rincon Municipio|119 Río Grande Municipio|121 Sabana Grande Municipio|123 Salinas Municipio|125 San Germán Municipio|127 San Juan Municipio|129 San Lorenzo Municipio|131 San Sebastián Municipio|133 Santa Isabel Municipio|135 Toa Alta Municipio|137 Toa Baja Municipio|139 Trujillo Alto Municipio|141 Utuado Municipio|143 Vega Alta Municipio|145 Vega Baja Municipio|147 Vieques Municipio|149 Villalba Municipio|151 Yabucoa Municipio|153 Yauco Municipio","RI":"44|001 Bristol County|003 Kent County|005 Newport County|007 Providence County|009 Washington County","SC":"45|001 Abbeville County|003 Aiken County|005 Allendale County|007 Anderson County|009 Bamberg County|011 Barnwell County|013 Beaufort County|015 Berkeley County|017 Calhoun County|019 Charleston County|021 Cherokee County|023 Chester County|025 Chesterfield County|027 Clarendon County|029 Colleton County|031 Darlington County|033 Dillon County|035 Dorchester County|037 Edgefield County|039 Fairfield County|041 Florence County|043 Georgetown County|045 Greenville County|047 Greenwood County|049 Hampton County|051 Horry County|053 Jasper County|055 Kershaw County|057 Lancaster County|059 Laurens County|061 Lee County|063 Lexington County|065 McCormick County|067 Marion County|069 Marlboro County|071 Newberry County|073 Oconee County|075 Orangeburg County|077 Pickens County|079 Richland County|081 Saluda County|083 Spartanburg County|085 Sumter County|087 Union County|089 Williamsburg County|091 York County","SD":"46|003 Aurora County|005 Beadle County|007 Bennett County|009 Bon Homme County|011 Brookings County|013 Brown County|015 Brule County|017 Buffalo County|019 Butte County|021 Campbell County|023 Charles Mix County|025 Clark County|027 Clay County|029 Codington County|031 Corson County|033 Custer County|035 Davison County|037 Day County|039 Deuel County|041 Dewey County|043 Douglas County|045 Edmunds County|047 Fall River County|049 Faulk County|051 Grant County|053 Gregory County|055 Haakon County|057 Hamlin County|059 Hand County|061 Hanson County|063 Harding County|065 Hughes County|067 Hutchinson County|069 Hyde County|071 Jackson County|073 Jerauld County|075 Jones County|077 Kingsbury County|079 Lake County|081 Lawrence County|083 Lincoln County|085 Lyman County|087 McCook County|089 McPherson County|091 Marshall County|093 Meade County|095 Mellette County|097 Miner County|099 Minnehaha County|101 Moody County|102 Shannon County|102 Oglala Lakota County|103 Pennington County|105 Perkins County|107 Potter County|109 Roberts County|111 Sanborn County|115 Spink County|117 Stanley County|119 Sully County|121 Todd County|123 Tripp County|125 Turner County|127 Union County|129 Walworth County|135 Yankton County|137 Ziebach County","TN":"47|001 Anderson County|003 Bedford County|005 Benton County|007 Bledsoe County|009 Blount County|011 Bradley County|013 Campbell County|015 Cannon County|017 Carroll County|019 Carter County|021 Cheatham County|023 Chester County|025 Claiborne County|027 Clay County|029 Cocke County|031 Coffee County|033 Crockett County|035 Cumberland County|037 Davidson County|039 Decatur County|041 DeKalb County|043 Dickson County|045 Dyer County|047 Fayette County|049 Fentress County|051 Franklin County|053 Gibson County|055 Giles County|057 Grainger County|059 Greene County|061 Grundy County|063 Hamblen County|065 Hamilton County|067 Hancock County|069 Hardeman County|071 Hardin County|073 Hawkins County|075 Haywood County|077 Henderson County|079 Henry County|081 Hickman County|083 Houston County|085 Humphreys County|087 Jackson County|089 Jefferson County|091 Johnson County|093 Knox County|095 Lake County|097 Lauderdale County|099 Lawrence County|101 Lewis County|103 Lincoln County|105 Loudon County|107 McMinn County|109 McNairy County|111 Macon County|113 Madison County|115 Marion County|117 Marshall County|119 Maury County|121 Meigs County|123 Monroe County|125 Montgomery County|127 Moore County|129 Morgan County|131 Obion County|133 Overton County|135 Perry County|137 Pickett County|139 Polk County|141 Putnam County|143 Rhea County|145 Roane County|147 Robertson County|149 Rutherford County|151 Scott County|153 Sequatchie County|155 Sevier County|157 Shelby County|159 Smith County|161 Stewart County|163 Sullivan County|165 Sumner County|167 Tipton County|169 Trousdale County|171 Unicoi County|173 Union County|175 Van Buren County|177 Warren County|179 Washington County|181 Wayne County|183 Weakley County|185 White County|187 Williamson County|189 Wilson County","TX":"48|001 Anderson County|003 Andrews County|005 Angelina County|007 Aransas County|009 Archer County|011 Armstrong County|013 Atascosa County|015 Austin County|017 Bailey County|019 Bandera County|021 Bastrop County|023 Baylor County|025 Bee County|027 Bell County|029 Bexar County|031 Blanco County|033 Borden County|035 Bosque County|037 Bowie County|039 Brazoria County|041 Brazos County|043 Brewster County|045 Briscoe County|047 Brooks County|049 Brown County|051 Burleson County|053 Burnet County|055 Caldwell County|057 Calhoun County|059 Callahan County|061 Cameron County|063 Camp County|065 Carson County|067 Cass County|069 Castro County|071 Chambers County|073 Cherokee County|075 Childress County|077 Clay County|079 Cochran County|081 Coke County|083 Coleman County|085 Collin County|087 Collingsworth County|089 Colorado County|091 Comal County|093 Comanche County|095 Concho County|097 Cooke County|099 Coryell County|101 Cottle County|103 Crane County|105 Crockett County|107 Crosby County|109 Culberson County|111 Dallam County|113 Dallas County|115 Dawson County|117 Deaf Smith County|119 Delta County|121 Denton County|123 DeWitt County|125 Dickens County|127 Dimmit County|129 Donley County|131 Duval County|133 Eastland County|135 Ector County|137 Edwards County|139 Ellis County|141 El Paso County|143 Erath County|145 Falls County|147 Fannin County|149 Fayette County|151 Fisher County|153 Floyd County|155 Foard County|157 Fort Bend County|159 Franklin County|161 Freestone County|163 Frio County|165 Gaines County|167 Galveston County|169 Garza County|171 Gillespie County|173 Glasscock County|175 Goliad County|177 Gonzales County|179 Gray County|181 Grayson County|183 Gregg County|185 Grimes County|187 Guadalupe County|189 Hale County|191 Hall County|193 Hamilton County|195 Hansford County|197 Hardeman County|199 Hardin County|201 Harris County|203 Harrison County|205 Hartley County|207 Haskell County|209 Hays County|211 Hemphill County|213 Henderson County|215 Hidalgo County|217 Hill County|219 Hockley County|221 Hood County|223 Hopkins County|225 Houston County|227 Howard County|229 Hudspeth County|231 Hunt County|233 Hutchinson County|235 Irion County|237 Jack County|239 Jackson County|241 Jasper County|243 Jeff Davis County|245 Jefferson County|247 Jim Hogg County|249 Jim Wells County|251 Johnson County|253 Jones County|255 Karnes County|257 Kaufman County|259 Kendall County|261 Kenedy County|263 Kent County|265 Kerr County|267 Kimble County|269 King County|271 Kinney County|273 Kleberg County|275 Knox County|277 Lamar County|279 Lamb County|281 Lampasas County|283 La Salle County|285 Lavaca County|287 Lee County|289 Leon County|291 Liberty County|293 Limestone County|295 Lipscomb County|297 Live Oak County|299 Llano County|301 Loving County|303 Lubbock County|305 Lynn County|307 McCulloch County|309 McLennan County|311 McMullen County|313 Madison County|315 Marion County|317 Martin County|319 Mason County|321 Matagorda County|323 Maverick County|325 Medina County|327 Menard County|329 Midland County|331 Milam County|333 Mills County|335 Mitchell County|337 Montague County|339 Montgomery County|341 Moore County|343 Morris County|345 Motley County|347 Nacogdoches County|349 Navarro County|351 Newton County|353 Nolan County|355 Nueces County|357 Ochiltree County|359 Oldham County|361 Orange County|363 Palo Pinto County|365 Panola County|367 Parker County|369 Parmer County|371 Pecos County|373 Polk County|375 Potter County|377 Presidio County|379 Rains County|381 Randall County|383 Reagan County|385 Real County|387 Red River County|389 Reeves County|391 Refugio County|393 Roberts County|395 Robertson County|397 Rockwall County|399 Runnels County|401 Rusk County|403 Sabine County|405 San Augustine County|407 San Jacinto County|409 San Patricio County|411 San Saba County|413 Schleicher County|415 Scurry County|417 Shackelford County|419 Shelby County|421 Sherman County|423 Smith County|425 Somervell County|427 Starr County|429 Stephens County|431 Sterling County|433 Stonewall County|435 Sutton County|437 Swisher County|439 Tarrant County|441 Taylor County|443 Terrell County|445 Terry County|447 Throckmorton County|449 Titus County|451 Tom Green County|453 Travis County|455 Trinity County|457 Tyler County|459 Upshur County|461 Upton County|463 Uvalde County|465 Val Verde County|467 Van Zandt County|469 Victoria County|471 Walker County|473 Waller County|475 Ward County|477 Washington County|479 Webb County|481 Wharton County|483 Wheeler County|485 Wichita County|487 Wilbarger County|489 Willacy County|491 Williamson County|493 Wilson County|495 Winkler County|497 Wise County|499 Wood County|501 Yoakum County|503 Young County|505 Zapata County|507 Zavala County","UT":"49|001 Beaver County|003 Box Elder County|005 Cache County|007 Carbon County|009 Daggett County|011 Davis County|013 Duchesne County|015 Emery County|017 Garfield County|019 Grand County|021 Iron County|023 Juab County|025 Kane County|027 Millard County|029 Morgan County|031 Piute County|033 Rich County|035 Salt Lake County|037 San Juan County|039 Sanpete County|041 Sevier County|043 Summit County|045 Tooele County|047 Uintah County|049 Utah County|051 Wasatch County|053 Washington County|055 Wayne County|057 Weber County","VA":"51|001 Accomack County|003 Albemarle County|005 Alleghany County|007 Amelia County|009 Amherst County|011 Appomattox County|013 Arlington County|015 Augusta County|017 Bath County|019 Bedford County|021 Bland County|023 Botetourt County|025 Brunswick County|027 Buchanan County|029 Buckingham County|031 Campbell County|033 Caroline County|035 Carroll County|036 Charles City County|037 Charlotte County|041 Chesterfield County|043 Clarke County|045 Craig County|047 Culpeper County|049 Cumberland County|051 Dickenson County|053 Dinwiddie County|057 Essex County|059 Fairfax County|061 Fauquier County|063 Floyd County|065 Fluvanna County|067 Franklin County|069 Frederick County|071 Giles County|073 Gloucester County|075 Goochland County|077 Grayson County|079 Greene County|081 Greensville County|083 Halifax County|085 Hanover County|087 Henrico County|089 Henry County|091 Highland County|093 Isle of Wight County|095 James City County|097 King and Queen County|099 King George County|101 King William County|103 Lancaster County|105 Lee County|107 Loudoun County|109 Louisa County|111 Lunenburg County|113 Madison County|115 Mathews County|117 Mecklenburg County|119 Middlesex County|121 Montgomery County|125 Nelson County|127 New Kent County|131 Northampton County|133 Northumberland County|135 Nottoway County|137 Orange County|139 Page County|141 Patrick County|143 Pittsylvania County|145 Powhatan County|147 Prince Edward County|149 Prince George County|153 Prince William County|155 Pulaski County|157 Rappahannock County|159 Richmond County|161 Roanoke County|163 Rockbridge County|165 Rockingham County|167 Russell County|169 Scott County|171 Shenandoah County|173 Smyth County|175 Southampton County|177 Spotsylvania County|179 Stafford County|181 Surry County|183 Sussex County|185 Tazewell County|187 Warren County|191 Washington County|193 Westmoreland County|195 Wise County|197 Wythe County|199 York County|510 Alexandria city|515 Bedford city|520 Bristol city|530 Buena Vista city|540 Charlottesville city|550 Chesapeake city|570 Colonial Heights city|580 Covington city|590 Danville city|595 Emporia city|600 Fairfax city|610 Falls Church city|620 Franklin city|630 Fredericksburg city|640 Galax city|650 Hampton city|660 Harrisonburg city|670 Hopewell city|678 Lexington city|680 Lynchburg city|683 Manassas city|685 Manassas Park city|690 Martinsville city|700 Newport News city|710 Norfolk city|720 Norton city|730 Petersburg city|735 Poquoson city|740 Portsmouth city|750 Radford city|760 Richmond city|770 Roanoke city|775 Salem city|790 Staunton city|800 Suffolk city|810 Virginia Beach city|820 Waynesboro city|830 Williamsburg city|840 Winchester city","VT":"50|001 Addison County|003 Bennington County|005 Caledonia County|007 Chittenden County|009 Essex County|011 Franklin County|013 Grand Isle County|015 Lamoille County|017 Orange County|019 Orleans County|021 Rutland County|023 Washington County|025 Windham County|027 Windsor County","WA":"53|001 Adams County|003 Asotin County|005 Benton County|007 Chelan County|009 Clallam County|011 Clark County|013 Columbia County|015 Cowlitz County|017 Douglas County|019 Ferry County|021 Franklin County|023 Garfield County|025 Grant County|027 Grays Harbor County|029 Island County|031 Jefferson County|033 King County|035 Kitsap County|037 Kittitas County|039 Klickitat County|041 Lewis County|043 Lincoln County|045 Mason County|047 Okanogan County|049 Pacific County|051 Pend Oreille County|053 Pierce County|055 San Juan County|057 Skagit County|059 Skamania County|061 Snohomish County|063 Spokane County|065 Stevens County|067 Thurston County|069 Wahkiakum County|071 Walla Walla County|073 Whatcom County|075 Whitman County|077 Yakima County","WI":"55|001 Adams County|003 Ashland County|005 Barron County|007 Bayfield County|009 Brown County|011 Buffalo County|013 Burnett County|015 Calumet County|017 Chippewa County|019 Clark County|021 Columbia County|023 Crawford County|025 Dane County|027 Dodge County|029 Door County|031 Douglas County|033 Dunn County|035 Eau Claire County|037 Florence County|039 Fond du Lac County|041 Forest County|043 Grant County|045 Green County|047 Green Lake County|049 Iowa County|051 Iron County|053 Jackson County|055 Jefferson County|057 Juneau County|059 Kenosha County|061 Kewaunee County|063 La Crosse County|065 Lafayette County|067 Langlade County|069 Lincoln County|071 Manitowoc County|073 Marathon County|075 Marinette County|077 Marquette County|078 Menominee County|079 Milwaukee County|081 Monroe County|083 Oconto County|085 Oneida County|087 Outagamie County|089 Ozaukee County|091 Pepin County|093 Pierce County|095 Polk County|097 Portage County|099 Price County|101 Racine County|103 Richland County|105 Rock County|107 Rusk County|109 St. Croix County|111 Sauk County|113 Sawyer County|115 Shawano County|117 Sheboygan County|119 Taylor County|121 Trempealeau County|123 Vernon County|125 Vilas County|127 Walworth County|129 Washburn County|131 Washington County|133 Waukesha County|135 Waupaca County|137 Waushara County|139 Winnebago County|141 Wood County","WV":"54|001 Barbour County|003 Berkeley County|005 Boone County|007 Braxton County|009 Brooke County|011 Cabell County|013 Calhoun County|015 Clay County|017 Doddridge County|019 Fayette County|021 Gilmer County|023 Grant County|025 Greenbrier County|027 Hampshire County|029 Hancock County|031 Hardy County|033 Harrison County|035 Jackson County|037 Jefferson County|039 Kanawha County|041 Lewis County|043 Lincoln County|045 Logan County|047 McDowell County|049 Marion County|051 Marshall County|053 Mason County|055 Mercer County|057 Mineral County|059 Mingo County|061 Monongalia County|063 Monroe County|065 Morgan County|067 Nicholas County|069 Ohio County|071 Pendleton County|073 Pleasants County|075 Pocahontas County|077 Preston County|079 Putnam County|081 Raleigh County|083 Randolph County|085 Ritchie County|087 Roane County|089 Summers County|091 Taylor County|093 Tucker County|095 Tyler County|097 Upshur County|099 Wayne County|101 Webster County|103 Wetzel County|105 Wirt County|107 Wood County|109 Wyoming County","WY":"56|001 Albany County|003 Big Horn County|005 Campbell County|007 Carbon County|009 Converse County|011 Crook County|013 Fremont County|015 Goshen County|017 Hot Springs County|019 Johnson County|021 Laramie County|023 Lincoln County|025 Natrona County|027 Niobrara County|029 Park County|031 Platte County|033 Sheridan County|035 Sublette County|037 Sweetwater County|039 Teton County|041 Uinta County|043 Washakie County|045 Weston County"};
-const CLOUDFLARE_ONLY = ["ACCESS_TEAM", "ACCESS_AUD", "REVIEW_EMAILS", "REVIEW_TOKEN", "REVIEW_TOKEN_FALLBACK", "MCP_SECRET", "TLR_SECRET",
+const CLOUDFLARE_ONLY = ["ACCESS_TEAM", "ACCESS_AUD", "REVIEW_EMAILS", "REVIEW_TOKEN", "REVIEW_TOKEN_FALLBACK", "MCP_SECRET", "MCP_SECRET_BACKUP", "TLR_SECRET",
   "STATUS_SECRET", "SETTINGS_KEY", "SETTINGS_KEY_OLD", "SETTINGS_LOCK", "SETTINGS_PANEL", "IMAGE_KEY"];
 const SETTING_GROUPS = ["Page", "Coverage", "Auto-posts", "Bot rules", "Categories", "Publishing", "Images", "Weather", "Notices", "ThinLine", "Wakes", "Context", "Radio IDs", "Stats and prayers", "Storage"];
 const stg = (key, group, type, label, help, extra = {}) => ({ key, group, type, label, help, ...extra });
 const ONOFF = ["on", "off"];
 // The bot's own settings (profiles' LOCALRULES.md SETTINGS and CATEGORIES). get_work hands the ones set here to the bot
 // as owner_settings, and they win over the rules file; one not set here follows LOCALRULES.md (rules: true = no default).
-const BOT_CATEGORIES = ["structure_fire", "vehicle_fire", "brush_fire", "outdoor_burn", "smoke_investigation", "gas_leak_hazmat", "wires_trees_down",
+const BOT_CATEGORIES = ["structure_fire", "vehicle_fire", "brush_fire", "outdoor_burn", "smoke_investigation", "gas_leak", "hazmat", "wires_trees_down",
   "transformer_arcing", "crash_injury", "crash_fire_ems", "crash_law_only", "train_collision", "rescue", "missing_search", "landing_zone",
   "fight_disturbance", "burglary_breakin", "robbery", "shooting_stabbing", "weapons_complaint", "pursuit", "road_closure", "public_alert", "airport_alert"];
 // Sensitive kinds are off unless the owner switches one on, and never auto-post. LOCKED kinds are not settings at all.
@@ -3815,11 +4647,16 @@ const SETTINGS = [
   stg("AUTO_POST_COUNTIES", "Auto-posts", "counties", "Counties that may auto-post", "Only these counties auto-post; every other county stays a draft. Empty = no county limit."),
   stg("AUTO_POST_DRAFT_ONLY_COUNTIES", "Auto-posts", "counties", "Counties that never auto-post", "Checked first: these stay drafts even when listed above."),
   stg("AUTO_POST_DELAY_MINUTES", "Auto-posts", "int", "Minimum delay (minutes)", "No auto-post publishes sooner than this after it is scheduled.", { def: "5", min: 1, max: 120 }),
+  stg("URGENT_AUTO_POST_DELAY_MINUTES", "Auto-posts", "int", "Fire and rescue delay (minutes)", "Structure fires, entrapments, water rescues and explosions wait this long instead of the delays above (crashes with an entrapment too). Empty = the usual delay.", { min: 1, max: 120 }),
   stg("AUTO_POST_MAX_PER_HOUR", "Auto-posts", "int", "Most auto-posts per hour", "Over the cap a due auto-post becomes a draft.", { def: "6", min: 0, max: 100 }),
   stg("AUTO_POST_MAX_PER_DAY", "Auto-posts", "int", "Most auto-posts per day", "", { def: "30", min: 0, max: 500 }),
   stg("AUTO_POST_MAX_AGE_MINUTES", "Auto-posts", "int", "Oldest incident that may auto-post (minutes)", "", { def: "60", min: 5, max: 1440, advanced: true }),
   stg("LIVE_EDIT_MAX_ADD", "Auto-posts", "int", "Bot edits to live posts: most characters added", "", { def: "700", min: 50, max: 5000, advanced: true }),
   stg("LIVE_EDIT_MAX_REMOVE", "Auto-posts", "int", "Bot edits to live posts: most characters removed", "Or 20% of the post if that is more.", { def: "400", min: 0, max: 5000, advanced: true }),
+  stg("LIVE_TIMEOUT_HOURS", "Auto-posts", "int", "Quiet live posts: no timeout edit after (hours)", "A live post quiet this long is left as it is instead of switched to past tense. 0 turns this off.", { def: "3", min: 0, max: 48, advanced: true }),
+  stg("LIVE_EDIT_MAX_PER_HOUR", "Auto-posts", "int", "Bot edits to one live post: most per hour", "", { def: "3", min: 1, max: 30, advanced: true }),
+  stg("LIVE_EDIT_TOTAL_ADD", "Auto-posts", "int", "Bot edits to one live post: most characters added in total", "Counted from the last text a person approved (published or owner-edited).", { def: "1500", min: 100, max: 10000, advanced: true }),
+  stg("LIVE_EDIT_TOTAL_REMOVE", "Auto-posts", "int", "Bot edits to one live post: most characters removed in total", "Or 35% of the approved text if that is more.", { def: "600", min: 0, max: 10000, advanced: true }),
   stg("STALE_DRAFT_HOURS", "Auto-posts", "int", "Drafts expire after (hours)", "", { def: "12", min: 1, max: 168 }),
 
   ruleStg("CRASH_AUTO_POST_DELAY_MINUTES", "int", "Crash auto-post delay (minutes)", "Crashes set to auto wait this long instead, so cancels and wrong addresses are caught first.", { min: 1, max: 120 }),
@@ -3828,6 +4665,7 @@ const SETTINGS = [
   ruleStg("AUTO_POST_LOCATION", "enum", "Location an auto-post needs", "reference: a block, intersection, mile marker, business or landmark · road: a verified road name is enough. A town or county alone never auto-posts.", { options: ["reference", "road"] }),
   ruleStg("INJURY_DETAIL", "enum", "Injury detail", "condition: only a plain condition (\"minor injuries\") · basic: a simple injury may be named (\"a possible broken arm\"), never graphic.", { options: ["condition", "basic"] }),
   ruleStg("ROAD_BLOCK_POST", "enum", "Road blocks", "blocked: trees, wires, slides or debris blocking a road are posted · extended: only when the radio says the road stays closed for an extended time.", { options: ["blocked", "extended"] }),
+  ruleStg("SCENE_FLIGHT_DRAFT", "enum", "Scene flights always a draft", "on: a medical helicopter sent to a scene in your counties always ends as an update or a draft, even with Landing zones skipped. Never auto-posted.", { options: ONOFF, def: "off" }),
   ruleStg("LZ_REASON", "enum", "Landing zone reason", "none: never say why the helicopter is needed · basic: the reason in plain words (\"for a stroke patient\").", { options: ["none", "basic"] }),
   ruleStg("IMAGES", "enum", "Bot asks for map images", "on: a map image on every new incident post. How images look is under Images.", { options: ONOFF }),
   ruleStg("STORM_MODE", "enum", "Storm mode", "off: storm calls are always handled one by one.", { options: ONOFF }),
@@ -3849,15 +4687,21 @@ const SETTINGS = [
   stg("IMAGE_BASE", "Images", "url", "Image Worker address", "e.g. https://<name>.<account>.workers.dev/map.png"),
   stg("IMAGE_MAP", "Images", "enum", "Images", "on: map images · off: text banner without a map · none: text-only posts.", { def: "on", options: ["on", "off", "none"] }),
   stg("IMAGE_SHAPE", "Images", "enum", "Image shape", "", { def: "square", options: ["square", "tall"] }),
+  stg("FB_PHOTO_MODE", "Images", "enum", "How the map goes on Facebook", "attach: posted as an attached photo, so a redrawn image is swapped on the live post automatically. photo: the older photo post, which can't be swapped (redraw, download and replace by hand).", { def: "attach", options: ["attach", "photo"], advanced: true }),
 
   stg("WEATHER", "Weather", "enum", "Weather checks", "National Weather Service watches and warnings for your counties.", { def: "on", options: ONOFF }),
   stg("WX_COUNTIES", "Weather", "wxcounties", "Weather counties", "Empty = your counties under Coverage."),
-  stg("WX_EVERY_MINUTES", "Weather", "int", "Check every (minutes)", "", { def: "5", min: 1, max: 60, advanced: true }),
+  stg("WX_EVERY_MINUTES", "Weather", "int", "Check every (minutes)", "Default 5, or 2 while NWS alert posts are on.", { min: 1, max: 60, advanced: true }),
+  stg("WX_POST", "Weather", "enum", "Post NWS alerts", "off: none · draft or auto: on, each alert type as chosen below (draft = a draft for you; auto = a verified alert publishes at once to the Pages whose counties it covers, when Auto-posting is on). A type with no choice of its own follows this. Text is the NWS's own, cleaned up.", { def: "off", options: ["off", "draft", "auto"] }),
+  stg("WX_POST_EVENTS", "Weather", "wxevents", "NWS alerts to post", "Tick the alert types to post, each as a draft or auto-post. Special Weather Statements are never posted.", { def: WX_POST_DEFAULT_EVENTS, catalog: WX_EVENT_CATALOG }),
+  stg("WX_POST_MAX_PER_HOUR", "Weather", "int", "NWS alert posts per hour", "Past this, new alerts become drafts.", { def: "10", min: 1, max: 60, advanced: true }),
+  stg("WX_POST_FOOTER", "Weather", "text", "Last line of NWS alert posts", "", { def: WX_FOOTER, advanced: true }),
   stg("WX_USER_AGENT", "Weather", "text", "Contact for the weather service", "NWS asks for a contact (site or email) in each request.", { advanced: true }),
 
   stg("DISCORD_USERNAME", "Notices", "text", "Discord name", "Default: the page name."),
   stg("DISCORD_WEBHOOK_URL", "Notices", "secret", "Discord webhook (everything)", "Used for anything without its own channel below.", { host: ["discord.com", "discordapp.com"] }),
   stg("DISCORD_WEBHOOK_DRAFTS", "Notices", "secret", "Discord webhook: drafts", "", { host: ["discord.com", "discordapp.com"] }),
+  stg("DISCORD_WEBHOOK_UPDATES", "Notices", "secret", "Discord webhook: post updates", "Edits to drafts and live posts. Empty: the drafts webhook.", { host: ["discord.com", "discordapp.com"] }),
   stg("DISCORD_WEBHOOK_POSTS", "Notices", "secret", "Discord webhook: posts", "", { host: ["discord.com", "discordapp.com"] }),
   stg("DISCORD_WEBHOOK_LOG", "Notices", "secret", "Discord webhook: run log", "", { host: ["discord.com", "discordapp.com"] }),
   stg("DISCORD_WEBHOOK_PRAYERS", "Notices", "secret", "Discord webhook: prayers", "", { host: ["discord.com", "discordapp.com"], advanced: true }),
@@ -3865,6 +4709,7 @@ const SETTINGS = [
   stg("PUSHOVER_USER", "Notices", "secret", "Pushover user key", ""),
   stg("PUSHOVER_SOUND", "Notices", "text", "Pushover sound", "", { advanced: true }),
   stg("PUSHOVER_PRIORITY", "Notices", "int", "Pushover priority: drafts", "-2 to 2.", { def: "0", min: -2, max: 2, advanced: true }),
+  stg("PUSHOVER_LIVE_EDIT_PRIORITY", "Notices", "int", "Pushover priority: bot edits to live posts", "", { def: "0", min: -2, max: 2, advanced: true }),
   stg("PUSHOVER_AUTO_PRIORITY", "Notices", "int", "Pushover priority: auto-posts", "", { def: "0", min: -2, max: 2, advanced: true }),
   stg("PUSHOVER_URGENT_PRIORITY", "Notices", "int", "Pushover priority: urgent", "", { def: "1", min: -2, max: 2, advanced: true }),
   stg("NOTIFY_UPDATES", "Notices", "enum", "Notices for updates", "off skips Discord notices for draft and live-post updates.", { def: "on", options: ONOFF }),
@@ -3879,6 +4724,7 @@ const SETTINGS = [
   stg("POLL_TALKGROUPS", "ThinLine", "text", "Poller talkgroups", "Labels, refs, system/talkgroup pairs or whole systems (21019/*). Empty = every channel.", { advanced: true }),
   stg("POLL_KEYWORDS", "ThinLine", "text", "Poller keywords", "Words that make a transcript an alert. Empty = the built-in list.", { advanced: true }),
   stg("POLL_LOOKBACK_MINUTES", "ThinLine", "int", "Poller look-back (minutes)", "", { def: "20", min: 1, max: 120, advanced: true }),
+  stg("TONE_WAIT_MINUTES", "ThinLine", "int", "Wait for a tone alert's transcript (minutes)", "An alert sent on the tones, before its transcript exists, is held this long for the transcript (saved as soon as it comes), then saved as tones-only.", { def: "2", min: 0, max: 30, advanced: true }),
   stg("POLL_MAX_PAGES", "ThinLine", "int", "Poller pages per check", "", { def: "8", min: 1, max: 50, advanced: true }),
   stg("CORRECTION_WINDOW_MINUTES", "ThinLine", "int", "Corrected transcripts window (minutes)", "", { def: "45", min: 0, max: 240, advanced: true }),
   stg("JUNK_PHRASES", "ThinLine", "text", "Extra junk phrases", "Comma-separated transcripts to drop.", { advanced: true }),
@@ -3901,6 +4747,13 @@ const SETTINGS = [
   stg("RUN_MAX_ITEMS", "Wakes", "int", "Most items per run", "", { def: "15", min: 1, max: 100, advanced: true }),
   stg("CLAUDE_FIRE_URL", "Wakes", "url", "Main task trigger address", "Changing it needs the token again.", { pair: "CLAUDE_FIRE_TOKEN" }),
   stg("CLAUDE_FIRE_TOKEN", "Wakes", "secret", "Main task trigger token", "", { pairOf: "CLAUDE_FIRE_URL" }),
+  stg("URGENT_RUN", "Wakes", "enum", "Urgent run", "on: an urgent alert (structure fire, entrapment...) that comes in while a run is going starts a second short run at once for it.", { def: "on", options: ONOFF }),
+  stg("URGENT_RUN_MINUTES", "Wakes", "int", "An urgent run counts as running for (minutes)", "", { def: "10", min: 3, max: 30, advanced: true }),
+  stg("CLAUDE_FIRE_URL_BACKUP", "Wakes", "url", "Backup task trigger address", "Optional: the main task copied on a second Claude account, used when this account runs out. Changing it needs the token again.", { pair: "CLAUDE_FIRE_TOKEN_BACKUP" }),
+  stg("CLAUDE_FIRE_TOKEN_BACKUP", "Wakes", "secret", "Backup task trigger token", "", { pairOf: "CLAUDE_FIRE_URL_BACKUP" }),
+  stg("AI_ACCOUNT", "Wakes", "enum", "Which AI account", "auto: the main account, switching to the backup when a wake is refused or a run doesn't start · primary or backup: always that one.", { def: "auto", options: ["auto", "primary", "backup"] }),
+  stg("BACKUP_HOLD_MINUTES", "Wakes", "int", "Stay on the backup for (minutes)", "After a switch, then the main account is tried again.", { def: "120", min: 15, max: 1440, advanced: true }),
+  stg("RUN_START_MINUTES", "Wakes", "int", "A run that hasn't started after (minutes)", "counts as failed: the next wake goes to the other account (or is retried).", { def: "6", min: 3, max: 30, advanced: true }),
   stg("CLAUDE_FIRE_URL_LIGHT", "Wakes", "url", "Light task trigger address", "Optional. Changing it needs the token again.", { pair: "CLAUDE_FIRE_TOKEN_LIGHT" }),
   stg("CLAUDE_FIRE_TOKEN_LIGHT", "Wakes", "secret", "Light task trigger token", "", { pairOf: "CLAUDE_FIRE_URL_LIGHT" }),
 
@@ -3996,6 +4849,10 @@ function ownerSettings(env) {
     if (!d.rules || val(d.key) == null) continue;
     if (d.category) cats[d.category] = val(d.key); else out[d.key] = val(d.key);
   }
+  // gas_leak_hazmat was split into gas_leak and hazmat (2026-12-09): a value saved under the old name still applies to
+  // whichever of the two has none of its own.
+  const oldGas = val("CATEGORY_GAS_LEAK_HAZMAT");
+  if (oldGas != null) for (const c of ["gas_leak", "hazmat"]) if (cats[c] == null) cats[c] = oldGas;
   if (Object.keys(cats).length) out.CATEGORIES = cats;
   return out;
 }
@@ -4143,12 +5000,20 @@ async function withSettings(env) {
     if (!rows.length) return env;
     const out = { ...env };
     Object.defineProperty(out, "__base", { value: env, enumerable: false });
+    const fromPanel = new Set();
     for (const r of rows) {
+      if (r.key === "CATEGORY_GAS_LEAK_HAZMAT" && !r.secret) { out[r.key] = r.value; continue; } // split category, read by ownerSettings
       if (!panelAllowed(env, r.key)) continue;
       if (r.secret) {
         const { v } = await secretOf(env, r);
-        if (v != null) out[r.key] = v;
-      } else out[r.key] = r.value;
+        if (v != null) { out[r.key] = v; fromPanel.add(r.key); }
+      } else { out[r.key] = r.value; fromPanel.add(r.key); }
+    }
+    // PAIRS: a secret goes only to an address from the same place. A panel address that differs from Cloudflare's
+    // never receives Cloudflare's secret: with no panel secret beside it, the secret is left unset (the call fails safe).
+    for (const def of SETTINGS) {
+      if (!def.pair || !fromPanel.has(def.key) || fromPanel.has(def.pair)) continue;
+      if (String(out[def.key] || "") !== String(env[def.key] || "")) delete out[def.pair];
     }
     return out;
   } catch (e) {
@@ -4183,6 +5048,18 @@ function cleanSetting(env, def, raw) {
       const unknown = items.filter((x) => !countyByLabel(x));
       if (unknown.length) bad(`not in the county list: ${unknown.slice(0, 3).join("; ")}`);
       return items.map((x) => countyByLabel(x).label).join("; ");
+    }
+    case "wxevents": {
+      const out = [];
+      for (const raw of v.split(/[;,\n]/).map((x) => x.trim()).filter(Boolean)) {
+        const [name, m] = raw.split("=").map((x) => x.trim());
+        if (!/^[A-Za-z0-9][A-Za-z0-9 ./'-]{2,60}$/.test(name)) bad(`"${name.slice(0, 40)}" is not an NWS alert name`);
+        if (WX_NEVER.test(name)) bad(`${name}: never posted`);
+        const mode = (m || "").toLowerCase();
+        if (m && !WX_MODES.includes(mode)) bad(`${name}: off, draft or auto`);
+        if (mode !== "off" && !out.some((x) => x.split("=")[0].toLowerCase() === name.toLowerCase())) out.push(mode ? `${name}=${mode}` : name);
+      }
+      return out.length ? out.join("; ") : "none"; // "none", not empty: empty would mean the default list
     }
     case "wxcounties": {
       const items = v.split(";").map((x) => x.trim()).filter(Boolean);
@@ -4225,6 +5102,17 @@ async function saveSettings(env, merged, who, changes, maxKeys = 60) {
     if (p.value === effective) continue;
     const s = plan.find((x) => x.key === p.def.pair);
     if (!s || s.value == null) throw new Error(`${p.def.label}: enter ${SETTING_BY_KEY.get(p.def.pair).label} again with the new address (it is sent to that address)`);
+  }
+  // Clearing a panel secret would hand Cloudflare's secret to the panel's address: refuse while the panel holds an
+  // address that differs from Cloudflare's (clear the address too, or in the same save). withSettings enforces it again.
+  const cfEnv = env.__base || env;
+  for (const p of plan) {
+    if (!p.def.pairOf || p.value != null || !p.old) continue;
+    const a = plan.find((x) => x.key === p.def.pairOf);
+    const addr = a ? a.value : (cur.get(p.def.pairOf) || {}).value;
+    if (addr != null && String(addr) !== String(cfEnv[p.def.pairOf] || "")) {
+      throw new Error(`${p.def.label}: clear ${SETTING_BY_KEY.get(p.def.pairOf).label} too (the Cloudflare secret is never sent to a panel address)`);
+    }
   }
   for (const p of plan) {
     if (p.def.pairOf && p.value != null && !plan.some((x) => x.key === p.def.pairOf) && !(cur.get(p.def.pairOf) || merged[p.def.pairOf])) {
@@ -4288,7 +5176,7 @@ async function settingsView(base, env, canWrite) {
     const source = p && !locked.has(def.key) ? "panel" : cf != null ? "cloudflare" : "default";
     const out = { key: def.key, group: def.group, type: def.type, label: def.label, help: def.help || "", def: def.def ?? null, options: def.options || null,
       min: def.min ?? null, max: def.max ?? null, advanced: !!def.advanced, pair: def.pair || null, source, locked: locked.has(def.key),
-      updated: p ? localTime(p.updated_at) : null, updated_by: p ? p.updated_by : null, page: def.page || null, rules: !!def.rules, category: def.category || null };
+      updated: p ? localTime(p.updated_at) : null, updated_by: p ? p.updated_by : null, page: def.page || null, rules: !!def.rules, category: def.category || null, catalog: def.catalog || null };
     if (secret) { out.set = source !== "default"; out.cloudflare_set = cf != null; if (health.unreadable.includes(def.key)) out.unreadable = true; }
     else { out.value = source === "panel" ? p.value : cf; out.cloudflare = cf; }
     return out;
@@ -4352,7 +5240,7 @@ async function settingsApi(route, request, url, body, base, env, auth) {
 // application's audience tag); optionally REVIEW_EMAILS (comma-separated) to allow only those.
 // REVIEW_TOKEN is a fallback for testing: open /review?token=<REVIEW_TOKEN> once (sets a cookie).
 // ---------------------------------------------------------------------------
-let accessKeys = null, accessKeysAt = 0;
+let accessKeys = null, accessKeysAt = 0, accessKeysTeam = "";
 function b64urlBytes(s) {
   const b = atob(String(s).replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4));
   return Uint8Array.from(b, (c) => c.charCodeAt(0));
@@ -4367,11 +5255,11 @@ async function verifyAccessJwt(token, env) {
   const team = String(env.ACCESS_TEAM).trim().replace(/^https?:\/\//, "").replace(/\.cloudflareaccess\.com.*$/, "");
   if (payload.iss !== `https://${team}.cloudflareaccess.com`) return { _fail: `ACCESS_TEAM does not match: the token comes from ${payload.iss}, so ACCESS_TEAM should be "${String(payload.iss).replace(/^https:\/\//, "").replace(/\.cloudflareaccess\.com$/, "")}"` };
   // Refetch the keys hourly, or for an unknown key id at most every 5 minutes (forged tokens can't force a fetch per request).
-  if (!accessKeys || Date.now() - accessKeysAt > 3600000 || (!accessKeys.some((k) => k.kid === header.kid) && Date.now() - accessKeysAt > 300000)) {
+  if (!accessKeys || accessKeysTeam !== team || Date.now() - accessKeysAt > 3600000 || (!accessKeys.some((k) => k.kid === header.kid) && Date.now() - accessKeysAt > 300000)) {
     const r = await fetch(`https://${team}.cloudflareaccess.com/cdn-cgi/access/certs`, { signal: AbortSignal.timeout(10000) });
     if (!r.ok) return { _fail: `could not load the Access keys for team "${team}" (HTTP ${r.status}); check ACCESS_TEAM` };
     accessKeys = ((await r.json()) || {}).keys || [];
-    accessKeysAt = Date.now();
+    accessKeysAt = Date.now(); accessKeysTeam = team;
   }
   const jwk = accessKeys.find((k) => k.kid === header.kid);
   if (!jwk) return { _fail: `the token's signing key is not one of team "${team}"'s keys; check ACCESS_TEAM` };
@@ -4387,7 +5275,8 @@ async function verifyAccessJwt(token, env) {
 }
 function cookieOf(request, name) {
   const m = String(request.headers.get("Cookie") || "").match(new RegExp("(?:^|;\\s*)" + name + "=([^;]+)"));
-  return m ? decodeURIComponent(m[1]) : "";
+  if (!m) return "";
+  try { return decodeURIComponent(m[1]); } catch { return ""; }
 }
 async function reviewAuth(request, url, env) {
   let why = "";
@@ -4431,6 +5320,13 @@ async function handleReview(request, url, env, ctx) {
     const isJson = String(request.headers.get("Content-Type") || "").toLowerCase().startsWith("application/json");
     if (request.headers.get("X-Scribe") !== "1" || crossSite || (request.method === "POST" && !isJson)) return json({ error: "refused (cross-site request)" }, 403);
   }
+  // READ-ONLY TOKEN: with Cloudflare Access set up, the REVIEW_TOKEN fallback can look but not change anything
+  // (publish, save, discard, pull back, corrections, radios, settings): those need an Access sign-in.
+  { const b = env.__base || env;
+    const readOnly = auth.via === "token" && b.ACCESS_TEAM && b.ACCESS_AUD;
+    // GET routes that change or fetch something (prayer scan start/stop, refreshes) count as writes too.
+    const acts = url.searchParams.has("scan") || url.searchParams.has("refresh");
+    if (readOnly && (request.method === "POST" || acts)) return json({ error: "Read only: sign in through Cloudflare Access to publish, edit or change anything." }, 403); }
   const db = await postsDb(env);
   const body = request.method === "POST" ? safeParse(await request.text()) || {} : {};
   const ok = (o) => json(o);
@@ -4465,6 +5361,7 @@ async function handleReview(request, url, env, ctx) {
         publisher: publisherName(env),
         prayers: prayersOn(env),
         stats: insightsOn(env),
+        ...(await weatherOut(env)),
       });
     }
     if (route.startsWith("post")) {
@@ -4482,23 +5379,27 @@ async function handleReview(request, url, env, ctx) {
       if (Number(body.version) !== cur.version) return json({ error: "This post changed since you opened it (the bot added something). Go back and open it again." }, 409);
       const textNew = String(body.text || "").trim();
       if (!textNew) return json({ error: "The post text is empty." }, 400);
-      let row;
+      if (!["draft", "scheduled", "failed", "published"].includes(cur.state)) return json({ error: `This post is ${cur.state}; it can't be edited here.` }, 409);
+      let row, swapNote = null;
       if (cur.state === "published") {
-        // Text goes to Facebook. A redrawn image is only saved here: Facebook cannot swap the photo on a
-        // live post through the API, so the review page offers it as a download to replace by hand.
+        // Text goes to Facebook. A redrawn image is swapped on Facebook where the post allows it (made with an
+        // attached photo); otherwise it is saved here and the review page offers it as a download.
         row = cur;
         if (textNew !== cur.text) row = await updateLivePost(env, cur, "owner", textNew, "edited on the review page");
         if (body.image_set) {
           const { img } = await locateImage(env, cleanImage(body.image));
           const val = img ? JSON.stringify(img) : null;
-          if (val !== row.image) row = await changePost(env, cur.id, "owner", row.version, { image: val }, "image redrawn (replace the photo on Facebook by hand)");
+          if (val !== row.image) {
+            row = await changePost(env, cur.id, "owner", row.version, { image: val }, "image redrawn");
+            swapNote = await swapLivePhoto(env, row);
+          }
         }
       } else {
         const fields = { text: textNew };
         if (body.image_set) { const { img } = await locateImage(env, cleanImage(body.image)); fields.image = img ? JSON.stringify(img) : null; }
         row = await changePost(env, cur.id, "owner", body.version, fields, "edited on the review page");
       }
-      return ok({ id: row.id, version: row.version });
+      return ok({ id: row.id, version: row.version, ...(swapNote ? { image: swapNote } : {}) });
     }
     if (route === "publish" && request.method === "POST") {
       let cur = await db.prepare("SELECT * FROM posts WHERE id = ?1").bind(Number(body.id)).first();
@@ -4546,7 +5447,7 @@ async function handleReview(request, url, env, ctx) {
     }
     if (route === "corrections" && request.method === "GET") {
       const r = await db.prepare("SELECT id, created_at, heard, means, scope, note FROM corrections WHERE active = 1 ORDER BY id DESC").all();
-      return ok({ corrections: (r.results || []).map((c) => ({ ...c, created: new Date(c.created_at).toLocaleDateString("en-US", { timeZone: env.TIMEZONE || "America/New_York", month: "short", day: "numeric" }) })) });
+      return ok({ corrections: (r.results || []).map((c) => ({ ...c, created: new Date(c.created_at).toLocaleDateString("en-US", { timeZone: ZONE, month: "short", day: "numeric" }) })) });
     }
     if (route === "corrections" && request.method === "POST") {
       const heard = String(body.heard || "").trim().slice(0, 120), means = String(body.means || "").trim().slice(0, 200);
@@ -4566,7 +5467,7 @@ async function handleReview(request, url, env, ctx) {
       const st = await prayerStats(env);
       const last = Number((await env.SEEN.get("prayer:last")) || 0);
       const bf = safeParse((await env.SEEN.get("prayer:bf")) || "null");
-      const scan = bf ? { running: !bf.done, posts: bf.posts || 0, oldest: bf.oldest ? new Date(bf.oldest).toLocaleDateString("en-US", { timeZone: env.TIMEZONE || "America/New_York", month: "short", day: "numeric", year: "numeric" }) : null } : null;
+      const scan = bf ? { running: !bf.done, posts: bf.posts || 0, oldest: bf.oldest ? new Date(bf.oldest).toLocaleDateString("en-US", { timeZone: ZONE, month: "short", day: "numeric", year: "numeric" }) : null } : null;
       return ok({ scan, today: st.today, week: st.week, all: st.all, last: last ? localTime(last) : null,
         top: st.top.map((x) => ({ ...x, when: localTime(x.created_at) })), types: st.types });
     }
@@ -4584,4 +5485,4 @@ async function handleReview(request, url, env, ctx) {
   }
 }
 
-const REVIEW_HTML = "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\n<meta name=\"theme-color\" content=\"#0f1115\">\n<meta name=\"apple-mobile-web-app-capable\" content=\"yes\">\n<title>__PAGE_NAME__ · Review</title>\n<style>\n:root{--bg:#0f1115;--card:#181b22;--card2:#14171d;--line:#2a2f38;--line2:#22262e;--text:#e8eaed;--muted:#9aa1ab;--blue:#2f6fed;--red:#ff8a85;--fire:#ff6b66;--crash:#f5a623;--green:#8fd19e}\n*{box-sizing:border-box}\nbody{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,\"Segoe UI\",Inter,sans-serif;-webkit-text-size-adjust:100%}\nbutton,input,select,textarea{font:inherit;color:inherit}\na{color:inherit}\n.wrap{max-width:640px;margin:0 auto;min-height:100vh;display:flex;flex-direction:column}\n.wrap.wide{max-width:1280px}\nheader{position:sticky;top:0;z-index:5;background:var(--bg);padding:14px 16px 10px;border-bottom:1px solid var(--line2);display:flex;align-items:center;gap:10px}\nheader h1{margin:0;font-size:22px;font-weight:700;flex:1}\nheader .sub{font-size:12px;color:var(--muted);letter-spacing:.06em;text-transform:uppercase}\n.iconbtn{width:44px;height:44px;border-radius:22px;border:1px solid var(--line);background:var(--card);display:flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0}\n.tabs{display:flex;gap:8px;padding:10px 16px;overflow-x:auto}\n.tab{height:36px;padding:0 14px;border-radius:18px;border:1px solid var(--line);background:transparent;color:#c9ced6;white-space:nowrap;cursor:pointer}\n.tab.on{background:var(--text);color:var(--bg);border-color:var(--text);font-weight:600}\nmain{flex:1;padding:6px 16px 24px;display:flex;flex-direction:column;gap:12px}\n.card{display:flex;gap:12px;padding:12px;border-radius:14px;background:var(--card);border:1px solid var(--line);text-decoration:none;cursor:pointer}\n.card.new{border-color:var(--crash)}\n.thumb{width:72px;height:72px;border-radius:10px;object-fit:cover;flex-shrink:0;background:var(--card2)}\n.meta{display:flex;flex-direction:column;gap:3px;min-width:0}\n.kicker{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}\n.title{font-size:16px;font-weight:600;line-height:1.25}\n.small{font-size:13px;color:var(--muted)}\n.empty{padding:40px 10px;text-align:center;color:var(--muted)}\n.btn{height:48px;border-radius:12px;border:1px solid var(--line);background:var(--card);font-weight:600;cursor:pointer;padding:0 14px}\n.btn.primary{background:var(--blue);border-color:var(--blue);color:#fff;height:52px;font-size:17px}\n.btn.danger{color:var(--red);border-color:#3a2424}\n.btn:disabled{opacity:.5}\n.row{display:flex;gap:10px}\n.row>*{flex:1}\ntextarea{width:100%;min-height:300px;padding:12px;border-radius:12px;border:1px solid var(--line);background:var(--card);line-height:1.45;resize:vertical}\ninput,select{width:100%;height:48px;padding:0 12px;border-radius:12px;border:1px solid var(--line);background:var(--card)}\ntextarea:focus,input:focus,select:focus{outline:2px solid #4c8dff;outline-offset:-2px}\nlabel{font-size:14px;font-weight:500;display:flex;flex-direction:column;gap:6px}\nh2{margin:6px 0 0;font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}\n.chip{display:inline-flex;align-items:center;height:26px;padding:0 10px;border-radius:13px;background:var(--card);border:1px solid var(--line);font-size:12px;color:#c9ced6;margin:0 6px 6px 0}\n.mapimg{width:100%;border-radius:12px;display:block;background:var(--card2);min-height:120px}\n.seg{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;padding:4px;border-radius:12px;background:var(--card);border:1px solid var(--line)}\n.seg button{height:40px;border-radius:9px;border:none;background:transparent;color:#c9ced6;font-weight:600;cursor:pointer}\n.seg button.on{background:var(--blue);color:#fff}\n.box{padding:14px;border-radius:12px;background:var(--card2);border:1px solid var(--line2);display:flex;flex-direction:column;gap:10px}\n.rtable{overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:var(--card)}\n.rtable table{border-collapse:collapse;width:100%;font-size:14px}\n.rtable th,.rtable td{padding:8px 10px;border-bottom:1px solid var(--line2);text-align:left;vertical-align:top;white-space:nowrap}\n.rtable th{position:sticky;top:0;background:var(--card2);cursor:pointer;user-select:none;font-weight:600}\n.rtable tr:last-child td{border-bottom:0}\n.rbtn{height:32px;padding:0 10px;margin-right:4px;border-radius:8px;border:1px solid var(--line);background:var(--card);font-weight:600;cursor:pointer}\n.rbtn.danger{color:var(--red);border-color:#3a2424}\n.rbtn.rid{font-weight:700;margin:0}\n.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#232833;border:1px solid var(--line);padding:12px 16px;border-radius:12px;max-width:90vw;z-index:20;display:none}\ndetails.sxg{border-top:1px solid var(--line2);padding-top:10px}\ndetails.sxg>summary{cursor:pointer;list-style:none;padding:4px 0}\ndetails.sxg>summary::before{content:\"▸ \";color:var(--muted)}\ndetails.sxg[open]>summary::before{content:\"▾ \"}\n.sxov{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:30;display:flex;align-items:flex-end;justify-content:center}\n.sxdlg{background:var(--bg);border:1px solid var(--line);border-radius:16px 16px 0 0;padding:16px;width:100%;max-width:640px;max-height:88vh;display:flex;flex-direction:column;gap:10px}\n.sxlist{overflow-y:auto;flex:1;min-height:200px;border:1px solid var(--line2);border-radius:12px;padding:6px}\n.sxck{flex-direction:row;align-items:center;gap:10px;padding:8px;font-weight:400}\n.sxck input{width:20px;height:20px}\n.log{white-space:pre-wrap;font-size:13px;padding:12px;border-radius:12px;background:var(--card);border:1px solid var(--line)}\n.ver{font-size:13px;color:var(--muted);border-top:1px solid var(--line2);padding-top:8px}\n</style>\n</head>\n<body>\n<div class=\"wrap\">\n  <header>\n    <button class=\"iconbtn\" id=\"back\" aria-label=\"Back\" style=\"display:none\" onclick=\"goBack()\"><svg width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" aria-hidden=\"true\"><path d=\"M15 18l-6-6 6-6\"/></svg></button>\n    <div style=\"flex:1\"><div class=\"sub\">__PAGE_NAME__</div><h1 id=\"htitle\">Drafts</h1></div>\n    <button class=\"iconbtn\" aria-label=\"Refresh\" onclick=\"route()\"><svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" aria-hidden=\"true\"><path d=\"M21 12a9 9 0 1 1-3-6.7\"/><path d=\"M21 3v6h-6\"/></svg></button>\n  </header>\n  <div class=\"tabs\" id=\"tabs\"></div>\n  <main id=\"main\"><div class=\"empty\">Loading…</div></main>\n</div>\n<div class=\"toast\" id=\"toast\" role=\"status\"></div>\n<script>\nconst API = location.pathname.replace(/\\/+$/, \"\") + \"/api/\";\nconst $ = (s) => document.querySelector(s);\nconst esc = (x) => String(x == null ? \"\" : x).replace(/[&<>\"']/g, (c) => ({ \"&\": \"&amp;\", \"<\": \"&lt;\", \">\": \"&gt;\", '\"': \"&quot;\", \"'\": \"&#39;\" }[c]));\nlet state = { tab: \"draft\", list: null, post: null };\nfunction toast(msg, ms) { const t = $(\"#toast\"); t.textContent = msg; t.style.display = \"block\"; clearTimeout(t._h); t._h = setTimeout(() => (t.style.display = \"none\"), ms || 3500); }\nasync function api(path, body) {\n  const r = await fetch(API + path, body ? { method: \"POST\", headers: { \"Content-Type\": \"application/json\", \"X-Scribe\": \"1\" }, body: JSON.stringify(body) } : { headers: { \"X-Scribe\": \"1\" } });\n  const j = await r.json().catch(() => ({ error: \"bad response\" }));\n  if (!r.ok || j.error) throw new Error(j.error || (\"HTTP \" + r.status));\n  return j;\n}\nconst HEAD_DATE = /^[A-Z][a-z]{2} \\d{1,2}, \\d{4}, \\d{1,2}:\\d{2} [AP]M$/;\n// Header: one line \"type · location · place · date\" (current) or two lines \"type · place\" + \"location · date\" (older posts).\nfunction parseHead(text) {\n  const lines = String(text).split(\"\\n\");\n  const p0 = (lines[0] || \"\").split(\" · \");\n  if (p0.length >= 3 && HEAD_DATE.test(p0[p0.length - 1].trim())) {\n    return { one: true, n: 1, label: p0[0], loc: p0.slice(1, -2).join(\" · \"), place: p0[p0.length - 2], date: p0[p0.length - 1] };\n  }\n  const [loc, ...rest] = (lines[1] || \"\").split(\" · \");\n  return { one: false, n: 2, label: p0[0], place: p0.slice(1).join(\" · \"), loc: loc || \"\", date: rest.join(\" · \") };\n}\nfunction buildHead(h) {\n  if (h.one) return [[h.label, h.loc, h.place, h.date].map((x) => (x || \"\").trim()).filter(Boolean).join(\" · \")];\n  return [[h.label, h.place].map((x) => (x || \"\").trim()).filter(Boolean).join(\" · \"), [h.loc, h.date].map((x) => (x || \"\").trim()).filter(Boolean).join(\" · \")];\n}\nconst pubName = () => (state.list && state.list.publisher) || \"Facebook\";\nconst noImages = () => !!((state.list && state.list.images === \"none\") || (state.post && state.post.images === \"none\")); // IMAGE_MAP=none: posts go out text only\nfunction imgSrc(image) { if (!image) return \"\"; const q = new URLSearchParams(image); return API + \"image?\" + q.toString(); }\nconst TABS = [[\"draft\", \"Drafts\"], [\"scheduled\", \"Auto-posts\"], [\"published\", \"Live\"], [\"prayers\", \"🙏\"], [\"stats\", \"📊\"], [\"fixes\", \"Fixes\"], [\"radios\", \"Radios\"], [\"logs\", \"Run logs\"], [\"settings\", \"⚙️ Settings\"]];\nfunction setHeader(title, showBack, showTabs) {\n  document.querySelector(\".wrap\").classList.toggle(\"wide\", title === \"Radios\");\n  $(\"#htitle\").textContent = title; $(\"#back\").style.display = showBack ? \"flex\" : \"none\";\n  $(\"#tabs\").style.display = showTabs ? \"flex\" : \"none\";\n  $(\"#tabs\").innerHTML = TABS.filter(([k]) => (k !== \"prayers\" || (state.list && state.list.prayers)) && (k !== \"stats\" || (state.list && state.list.stats))).map(([k, v]) => {\n    const n = state.list && state.list[k] ? \" · \" + state.list[k].length : \"\";\n    return `<button class=\"tab ${state.tab === k ? \"on\" : \"\"}\" onclick=\"state.tab='${k}';location.hash='';route()\">${v}${[\"fixes\", \"logs\", \"prayers\", \"radios\", \"stats\", \"settings\"].includes(k) ? \"\" : n}</button>`;\n  }).join(\"\");\n}\nasync function route() {\n  const m = location.hash.match(/^#post-(\\d+)(\\/fix)?$/);\n  try {\n    if (m) return m[2] ? await showFix(Number(m[1])) : await showPost(Number(m[1]));\n    if (state.tab === \"logs\") return await showLogs();\n    if (state.tab === \"prayers\") return await showPrayers();\n    if (state.tab === \"stats\") return await showStats();\n    if (state.tab === \"fixes\") return await showFixes();\n    if (state.tab === \"radios\") return await showRadios();\n    if (state.tab === \"settings\") return await showSettings();\n    await showList();\n  } catch (e) { $(\"#main\").innerHTML = `<div class=\"empty\">${esc(e.message)}</div>`; }\n}\nwindow.addEventListener(\"hashchange\", () => { state.busy = false; route(); });\n// AUTO-REFRESH: every 20 s while the page is visible, and right away when you come back to it.\n// Lists redraw only when something changed. An open post redraws when the bot or Facebook changed it,\n// unless you are editing it: then a banner offers the newer version instead of wiping your edits.\n// The fix screen is never refreshed underneath you.\nasync function autoRefresh() {\n  if (document.hidden || state.busy) return;\n  const m = location.hash.match(/^#post-(\\d+)(\\/fix)?$/);\n  try {\n    if (m) { if (!m[2]) await showPost(Number(m[1]), true); }\n    else if (state.tab === \"logs\") await showLogs(true);\n    else if (state.tab === \"prayers\") await showPrayers(true);\n    else if (state.tab === \"stats\") await showStats(true);\n    else if (![\"fixes\", \"radios\", \"settings\"].includes(state.tab)) await showList(true);\n  } catch (e) {}\n}\nsetInterval(autoRefresh, 20000);\ndocument.addEventListener(\"visibilitychange\", () => { if (!document.hidden) autoRefresh(); });\n// Back goes UP one level (fix -> post -> list), never through browser history:\n// after a save or publish the history can hold the same post twice.\nfunction goBack() {\n  const m = location.hash.match(/^#post-(\\d+)(\\/fix)?$/);\n  location.hash = m && m[2] ? \"#post-\" + m[1] : \"\";\n}\n\nasync function showList(quiet) {\n  const list = await api(\"list\");\n  const sig = JSON.stringify([state.tab, list]);\n  if (quiet && sig === state.listSig) return;\n  state.list = list; state.listSig = sig;\n  setHeader({ draft: \"Drafts\", scheduled: \"Auto-posts\", published: \"Live posts\" }[state.tab], false, true);\n  const items = state.list[state.tab] || [];\n  const fb = state.list.facebook === \"connected\" ? \"\" : `<div class=\"box small\">${pubName()} is not connected yet, so Publish is off.</div>`;\n  if (!items.length) { $(\"#main\").innerHTML = fb + `<div class=\"empty\">Nothing here right now.</div>`; return; }\n  $(\"#main\").innerHTML = fb + items.map((p) => {\n    const lines = String(p.text).split(\"\\n\");\n    const kick = p.state === \"scheduled\" ? `<span style=\"color:var(--fire)\">Auto-post at ${esc(p.auto_post_at)}</span>`\n      : p.state === \"failed\" ? `<span style=\"color:var(--red)\">Publish failed</span>`\n      : p.state === \"published\" ? `Published ${esc(p.published)}${p.reach != null ? ` · 👁 ${p.reach}` : \"\"}${p.prayers != null ? ` · 🙏 ${p.prayers}/${p.comments}` : \"\"}` : `${p.owner_edited ? \"Edited by you · \" : \"\"}Updated ${esc(p.updated)}`;\n    const thumb = p.image && !noImages() ? `<img class=\"thumb\" loading=\"lazy\" alt=\"\" src=\"${imgSrc(p.image)}\">` : `<div class=\"thumb\"></div>`;\n    const h = parseHead(p.text);\n    const pg = pagesLine(p);\n    return `<a class=\"card\" href=\"#post-${p.id}\">${thumb}<div class=\"meta\"><span class=\"kicker\">${kick}</span><span class=\"title\">${esc([h.label, h.place].filter(Boolean).join(\" · \"))}</span><span class=\"small\">${esc(h.loc)}</span>${pg ? `<span class=\"small\">${pg}</span>` : \"\"}</div></a>`;\n  }).join(\"\");\n}\n\n// PAGES (only with several Facebook Pages, FB_PAGES): where a draft will go, or where a live post went.\nfunction pagesLine(p) {\n  if (!p.pages || !p.pages.length) return \"\";\n  const verb = p.state === \"published\" ? \"On\" : \"Posts to\";\n  return verb + \" \" + p.pages.map((x) => x.error ? `<span style=\"color:var(--red)\">${esc(x.page)} ⚠</span>` : esc(x.page)).join(\" + \");\n}\nfunction pagesChips(p) {\n  if (!p.pages || !p.pages.length) return p.fb_url ? `<a class=\"chip\" href=\"${esc(p.fb_url)}\" target=\"_blank\" rel=\"noopener\">Open on Facebook</a>` : \"\";\n  if (p.state !== \"published\") return `<span class=\"chip\">Posts to ${p.pages.map((x) => esc(x.page) + (x.error ? \" (\" + esc(x.error) + \")\" : \"\")).join(\" + \")}</span>`;\n  return p.pages.map((x) => x.url ? `<a class=\"chip\" href=\"${esc(x.url)}\" target=\"_blank\" rel=\"noopener\">Open on ${esc(x.page)}</a>`\n    : `<span class=\"chip\" style=\"color:var(--red)\">${esc(x.page)}: ${esc(x.error || \"not posted yet\")}</span>`).join(\"\")\n    + p.pages.filter((x) => x.url && x.error).map((x) => `<span class=\"chip\" style=\"color:var(--red)\">${esc(x.page)}: ${esc(x.error)}</span>`).join(\"\");\n}\n\n// SETTINGS TAB (⚙️): the Worker's settings, saved in its database (secrets encrypted, never shown again).\n// Edits collect in state.sx.changes and are saved together with \"Save changes\".\nconst SRC = { panel: \"Set here\", cloudflare: \"From Cloudflare\", default: \"Default\" };\nasync function showSettings() {\n  setHeader(\"Settings\", false, true);\n  const d = await api(\"settings\");\n  state.sx = { d, changes: {}, adv: state.sx ? state.sx.adv : {} };\n  drawSettings();\n}\nfunction sxItem(key) {\n  const d = state.sx.d;\n  return d.items.find((x) => x.key === key) || d.pages.find((x) => x.key === key)\n    || { key, type: /_TOKEN/.test(key) ? \"secret\" : /_COUNTIES/.test(key) ? \"counties\" : /_ID/.test(key) ? \"pageid\" : \"text\", source: \"default\", value: null, label: key };\n}\nfunction sxVal(key) { const c = state.sx.changes; return key in c ? c[key] : sxItem(key).value; }\nfunction sxSet(key, v) { state.sx.changes[key] = v; sxDirty(); }\nfunction sxDirty() {\n  const n = Object.keys(state.sx.changes).length;\n  const b = $(\"#sxsave\"); if (b) { b.disabled = !n || !state.sx.d.can_write; b.textContent = n ? `Save ${n} change${n > 1 ? \"s\" : \"\"}` : \"No changes\"; }\n}\nfunction sxField(it) {\n  const key = it.key, d = state.sx.d, ro = !d.can_write || it.locked;\n  const v = sxVal(key);\n  const id = \"sx_\" + key;\n  const badge = `<span class=\"chip\">${it.locked ? \"Locked in Cloudflare\" : it.rules && it.source === \"default\" ? \"From LOCALRULES.md\" : SRC[it.source] || it.source}${it.updated ? \" · \" + esc(it.updated) : \"\"}</span>`;\n  let input;\n  if (it.type === \"secret\") {\n    const changed = key in state.sx.changes;\n    input = `<input id=\"${id}\" type=\"password\" autocomplete=\"new-password\" ${ro || !d.encryption ? \"disabled\" : \"\"} placeholder=\"${changed && state.sx.changes[key] ? \"New value entered · not saved yet\" : it.set ? \"Saved · type a new value to replace it\" : \"Not set\"}\" value=\"\" data-secret=\"1\">`;\n  } else if (it.type === \"enum\") {\n    const opts = (it.options || []).slice(); const cur = v ?? it.def ?? \"\";\n    if (it.rules) opts.unshift(\"\");\n    input = `<select id=\"${id}\" ${ro ? \"disabled\" : \"\"}>${opts.map((o) => `<option value=\"${esc(o)}\" ${o === cur ? \"selected\" : \"\"}>${o === \"\" ? \"(as in LOCALRULES.md)\" : esc(o)}</option>`).join(\"\")}</select>`;\n  } else if (it.type === \"counties\" || it.type === \"wxcounties\") {\n    const items = String(v || \"\").split(\";\").map((x) => x.trim()).filter(Boolean);\n    const shown = it.type === \"wxcounties\" ? items.map((x) => x.split(\"=\")[1] || x) : items;\n    input = `<div class=\"box\" style=\"gap:6px\">${shown.length ? `<div>${shown.map((x) => `<span class=\"chip\">${esc(x)}</span>`).join(\"\")}</div>` : `<div class=\"small\">${it.type === \"wxcounties\" ? \"None · your Coverage counties are used\" : \"None\"}</div>`}\n      ${ro ? \"\" : `<button class=\"btn\" type=\"button\" onclick=\"pickCounties('${key}')\">Choose counties (${shown.length})</button>`}</div>`;\n  } else {\n    const t = it.type === \"int\" ? \"number\" : it.type === \"email\" ? \"email\" : it.type === \"url\" ? \"url\" : \"text\";\n    input = `<input id=\"${id}\" type=\"${t}\" ${ro ? \"disabled\" : \"\"} value=\"${esc(v ?? \"\")}\" placeholder=\"${esc(it.def != null ? \"Default: \" + it.def : it.rules ? \"As in LOCALRULES.md\" : \"\")}\"${it.min != null ? ` min=\"${it.min}\"` : \"\"}${it.max != null ? ` max=\"${it.max}\"` : \"\"}>`;\n  }\n  const clear = !ro && it.source === \"panel\" ? `<button class=\"rbtn\" type=\"button\" onclick=\"sxSet('${key}', null);sxRedraw()\">${(it.type === \"secret\" ? it.cloudflare_set : it.cloudflare != null) ? \"Use Cloudflare's value\" : it.type === \"secret\" ? \"Remove\" : it.rules ? \"Use LOCALRULES.md\" : \"Use the default\"}</button>` : \"\";\n  return `<div class=\"box sxrow\" style=\"gap:6px\"><div style=\"display:flex;justify-content:space-between;gap:8px;align-items:center\"><b>${esc(it.label || key)}</b><span>${badge}</span></div>\n    ${it.help ? `<div class=\"small\">${esc(it.help)}</div>` : \"\"}${it.unreadable ? `<div class=\"small\" style=\"color:var(--red)\">⚠️ Saved, but it can't be decrypted (SETTINGS_KEY changed). Enter it again.${it.cloudflare_set ? \" Until then Cloudflare's value is used.\" : \"\"}</div>` : \"\"}${input}${clear}${key in state.sx.changes ? `<div class=\"small\" style=\"color:var(--crash)\">Not saved yet${state.sx.changes[key] == null ? \" · will be cleared\" : \"\"}</div>` : \"\"}</div>`;\n}\nfunction sxRedraw() { const y = window.scrollY; drawSettings(); window.scrollTo(0, y); }\nfunction drawSettings() {\n  const { d } = state.sx;\n  const top = [];\n  if (!d.can_write) top.push(`<div class=\"box small\">Read only: settings can be changed when you are signed in through Cloudflare Access.</div>`);\n  if (d.panel_off) top.push(`<div class=\"box small\" style=\"color:var(--red)\">SETTINGS_PANEL=off in Cloudflare: values saved here are ignored.</div>`);\n  if (d.unreadable && d.unreadable.length) top.push(`<div class=\"box small\" style=\"color:var(--red)\">⚠️ ${d.unreadable.length} saved secret(s) can't be decrypted: ${esc(d.unreadable.join(\", \"))}. SETTINGS_KEY was changed or replaced. Enter them again below, or put the previous key back in Cloudflare as SETTINGS_KEY_OLD and they are moved to the new key automatically.</div>`);\n  if (d.rotating) top.push(`<div class=\"box small\">Key change in progress: ${d.rotating} secret(s) are being re-encrypted with the new SETTINGS_KEY (a few each minute). The setup page tells you when to delete SETTINGS_KEY_OLD.</div>`);\n  if (d.can_write && d.importable && d.importable.length) top.push(`<div class=\"box small\">${d.importable.length} setting(s) still come from Cloudflare. Copy them here to manage everything on this page; secrets are encrypted inside the Worker and never shown.\n    <button class=\"btn\" type=\"button\" onclick=\"importSx()\">Copy Cloudflare's values here (${d.importable.length})</button></div>`);\n  for (const [i, c] of (d.checks || []).entries()) top.push(`<div class=\"box small\" style=\"color:var(--crash)\">⚠️ ${esc(c.text)}${c.fix && d.can_write ? ` <button class=\"btn\" type=\"button\" onclick=\"sxFix(${i})\">${esc(c.fix_label || \"Fix\")}</button>` : \"\"}</div>`);\n  if (!d.encryption) top.push(`<div class=\"box small\" style=\"color:var(--crash)\">Secrets (tokens, webhooks) can't be saved here until the Worker has a SETTINGS_KEY secret of 32+ random characters. Everything else works now.</div>`);\n  const groups = d.groups.map((g) => {\n    const all = d.items.filter((x) => x.group === g);\n    const adv = all.filter((x) => x.advanced), basic = all.filter((x) => !x.advanced);\n    const open = state.sx.adv[g];\n    const intro = g === \"Bot rules\" ? `<div class=\"box small\">How the bot judges incidents. A setting left \"as in LOCALRULES.md\" follows the rules file; one set here wins over it from the bot's next run.\n      ${d.can_write ? `<button class=\"rbtn\" type=\"button\" onclick=\"rulesPaste()\">Fill from LOCALRULES.md text</button>` : \"\"}</div>`\n      : g === \"Categories\" ? `<div class=\"box small\">What each kind of incident does. post: a private draft · auto: may auto-post when the rules allow · dry: judged as auto but kept a draft (a trial) · skip: never posted. Locked kinds (self-harm, sexual offenses, child abuse, juvenile suspects) are never posted and can't be switched on.</div>` : \"\";\n    return `<details class=\"sxg\" ${state.sx.open === g ? \"open\" : \"\"} ontoggle=\"if(this.open)state.sx.open='${g}'\"><summary><h2 style=\"display:inline\">${esc(g)}</h2></summary><div style=\"display:flex;flex-direction:column;gap:10px;margin-top:10px\">\n      ${intro}${basic.map(sxField).join(\"\")}\n      ${adv.length ? (open ? adv.map(sxField).join(\"\") + `<button class=\"rbtn\" onclick=\"state.sx.adv['${g}']=false;sxRedraw()\">Hide advanced</button>`\n        : `<button class=\"rbtn\" onclick=\"state.sx.adv['${g}']=true;state.sx.open='${g}';sxRedraw()\">Show ${adv.length} advanced</button>`) : \"\"}\n    </div></details>`;\n  }).join(\"\");\n  $(\"#main\").innerHTML = top.join(\"\") + `\n    <details class=\"sxg\" ${state.sx.open === \"Pages\" ? \"open\" : \"\"} ontoggle=\"if(this.open)state.sx.open='Pages'\"><summary><h2 style=\"display:inline\">Facebook Pages</h2></summary><div id=\"sxpages\" style=\"display:flex;flex-direction:column;gap:10px;margin-top:10px\">${pagesManager()}</div></details>\n    ${groups}\n    <details class=\"sxg\" ontoggle=\"if(this.open)sxHistory()\"><summary><h2 style=\"display:inline\">Change history</h2></summary><div id=\"sxhist\" class=\"small\" style=\"margin-top:10px\">Loading…</div></details>\n    <details class=\"sxg\"><summary><h2 style=\"display:inline\">Safe to delete from Cloudflare (${(d.redundant || []).length})</h2></summary><div class=\"box small\" style=\"margin-top:10px\">${(d.redundant || []).length\n      ? `These are set here too, and the value here is the one used, so you can delete them in Cloudflare (Worker → Settings → Variables and Secrets). Keep a variable there only if you want it as a fallback for SETTINGS_PANEL=off.${d.redundant.map((k) => `<div>• ${esc(k)}</div>`).join(\"\")}`\n      : \"Nothing yet: copy Cloudflare's values here first.\"}</div></details>\n    <details class=\"sxg\"><summary><h2 style=\"display:inline\">Set in Cloudflare only</h2></summary><div class=\"box small\" style=\"margin-top:10px\">These protect the review page, the connector and the webhook, so they are never changed from here.\n      ${d.cloudflare_only.map((x) => `<div>${x.set ? \"✅\" : \"▫️\"} ${esc(x.key)}</div>`).join(\"\")}</div></details>\n    <div style=\"position:sticky;bottom:0;padding:10px 0;background:var(--bg)\"><button class=\"btn primary\" style=\"width:100%\" id=\"sxsave\" disabled onclick=\"saveSx()\">No changes</button></div>`;\n  for (const el of document.querySelectorAll(\".sxrow input, .sxrow select\")) {\n    el.addEventListener(\"change\", () => {\n      const key = el.id.slice(3);\n      if (el.dataset.secret) { if (el.value) state.sx.changes[key] = el.value; else delete state.sx.changes[key]; sxDirty(); return; }\n      if (el.value === \"\" && sxItem(key).source !== \"panel\") { delete state.sx.changes[key]; sxDirty(); return; }\n      sxSet(key, el.value === \"\" ? null : el.value);\n    });\n  }\n  sxDirty();\n}\nfunction sxFix(i) {\n  const c = state.sx.d.checks[i]; if (!c || !c.fix) return;\n  sxSet(c.fix.key, c.fix.value); sxRedraw(); toast(\"Changed below · review it, then Save\");\n}\n// Reads \"- KEY: value   (note)\" and \"- category: value\" lines pasted from LOCALRULES.md into unsaved changes.\nfunction rulesPaste() {\n  const ov = document.createElement(\"div\"); ov.className = \"sxov\";\n  ov.innerHTML = `<div class=\"sxdlg\"><b>Paste the SETTINGS and CATEGORIES sections of LOCALRULES.md</b>\n    <div class=\"small\">Only bot rules and categories are read; nothing is saved until you press Save.</div>\n    <textarea id=\"rpaste\" rows=\"12\" style=\"width:100%\"></textarea>\n    <div style=\"display:flex;gap:8px\"><button class=\"btn primary\" type=\"button\" id=\"rpok\">Fill in</button><button class=\"btn\" type=\"button\" id=\"rpno\">Cancel</button></div></div>`;\n  document.body.appendChild(ov);\n  $(\"#rpno\").onclick = () => ov.remove();\n  $(\"#rpok\").onclick = () => {\n    const items = state.sx.d.items.filter((x) => x.rules);\n    let n = 0; const bad = [];\n    for (const line of $(\"#rpaste\").value.split(\"\\n\")) {\n      const m = /^\\s*-\\s*([A-Za-z_]+):\\s*(.+)$/.exec(line); if (!m) continue;\n      const k = m[1].trim(), v = m[2].split(/\\s{2,}|\\s\\(/)[0].trim();\n      const it = items.find((x) => x.key === k.toUpperCase() && !x.category) || items.find((x) => x.category === k.toLowerCase());\n      if (!it) continue;\n      if (it.options && !it.options.includes(v)) { bad.push(`${k}: ${v}`); continue; }\n      if (sxVal(it.key) !== v) { sxSet(it.key, v); n++; }\n    }\n    ov.remove(); state.sx.open = \"Bot rules\"; sxRedraw();\n    toast(`${n} change${n === 1 ? \"\" : \"s\"} filled in · review, then Save${bad.length ? ` · not allowed here: ${bad.join(\"; \")}` : \"\"}`, bad.length ? 10000 : 4000);\n  };\n}\nfunction sxBusy(b) { state.busy = b; const x = $(\"#sxsave\"); if (x) { x.disabled = b; if (b) x.textContent = \"Saving…\"; } }\nasync function saveSx() {\n  const changes = { ...state.sx.changes };\n  sxBusy(true);\n  try {\n    const r = await api(\"settings/save\", { changes });\n    toast(`Saved${r.cleared && r.cleared.length ? ` · ${r.cleared.length} cleared` : \"\"}`);\n    const open = state.sx.open; await showSettings(); state.sx.open = open; sxRedraw();\n  } catch (e) { toast(e.message, 8000); }\n  sxBusy(false); sxDirty();\n}\nasync function importSx() {\n  if (Object.keys(state.sx.changes).length) { toast(\"Save or discard your changes first.\"); return; }\n  if (!confirm(`Copy ${state.sx.d.importable.length} Cloudflare value(s) into this page? Nothing changes in how the Worker runs: the same values are used.`)) return;\n  sxBusy(true);\n  try {\n    const r = await api(\"settings/import\", {});\n    toast(`Copied ${r.copied.length}${r.skipped.length ? ` · ${r.skipped.length} skipped: ` + r.skipped.map((x) => x.key + \" (\" + x.why + \")\").join(\"; \") : \"\"}`, r.skipped.length ? 12000 : 4000);\n    await showSettings();\n  } catch (e) { toast(e.message, 8000); }\n  sxBusy(false); sxDirty();\n}\nasync function sxHistory() {\n  const h = await api(\"settings/history\");\n  $(\"#sxhist\").innerHTML = h.history.length ? h.history.map((x) => `<div class=\"log\" style=\"margin-bottom:6px\">${esc(x.at)} · ${esc(x.by || \"\")}\\n${esc(x.key)}: ${esc(x.action)}${x.action === \"set\" ? ` → ${esc(String(x.new).slice(0, 200))}` : \"\"}${x.old != null ? `\\n(was ${esc(String(x.old).slice(0, 200))})` : \"\"}</div>`).join(\"\") : \"No changes yet.\";\n}\n\n// PAGES MANAGER: the main Page and each extra Page (FB_PAGES): name, ID, token, counties, and a live test.\nfunction pageKeys() { return String(sxVal(\"FB_PAGES\") || \"\").split(/[,;\\s]+/).map((x) => x.trim().toUpperCase().replace(/[^A-Z0-9_]/g, \"\")).filter((x) => x && x !== \"MAIN\"); }\nfunction pagesManager() {\n  const d = state.sx.d, ro = !d.can_write;\n  const card = (k) => {\n    const sfx = k === \"main\" ? \"\" : \"_\" + k;\n    const title = sxVal(\"FB_PAGE_TITLE\" + sfx) || (k === \"main\" ? \"Main Page\" : k);\n    const f = (name, label, help) => sxField({ ...sxItem(name + sfx), label, help });\n    return `<div class=\"box\"><div style=\"display:flex;justify-content:space-between;align-items:center\"><b>${esc(title)}</b><span class=\"chip\">${k === \"main\" ? \"Main Page\" : esc(k)}</span></div>\n      ${f(\"FB_PAGE_TITLE\", \"Name on the review page\", \"\")}\n      ${f(\"FB_PAGE_ID\", \"Page ID\", \"From me/accounts in the Graph API Explorer, or the Page's About section.\")}\n      ${f(\"FB_PAGE_TOKEN\", \"Page access token\", \"The Page's own token (me/accounts), not your user token. Saved encrypted; never shown again.\")}\n      ${f(\"FB_PAGE_COUNTIES\", \"Counties\", k === \"main\" ? \"Empty = every post no other Page takes. Posts from counties no Page lists always go here.\" : \"Posts from these counties go to this Page. A county on two Pages is posted on both.\")}\n      <div class=\"row\"><button class=\"btn\" type=\"button\" onclick=\"testPage('${k}')\">Test connection</button>${k !== \"main\" && !ro ? `<button class=\"btn danger\" type=\"button\" onclick=\"removePage('${k}')\">Remove</button>` : \"\"}</div>\n      <div class=\"small\" id=\"pt_${k}\"></div></div>`;\n  };\n  return [\"main\", ...pageKeys()].map(card).join(\"\") + (ro ? \"\" : `<button class=\"btn\" type=\"button\" onclick=\"addPage()\">Add a Page</button>`)\n    + `<button class=\"btn\" type=\"button\" onclick=\"previewPages()\">Check where each county's posts go</button><div id=\"sxprev\"></div>`;\n}\nfunction addPage() {\n  const name = prompt(\"Name of the new Page (as it should appear on the review page):\");\n  if (!name) return;\n  let key = name.toUpperCase().replace(/[^A-Z0-9]+/g, \"\").slice(0, 12) || \"PAGE\";\n  const used = new Set([\"MAIN\", ...pageKeys()]);\n  for (let i = 2; used.has(key); i++) key = key.slice(0, 10) + i;\n  state.sx.changes.FB_PAGES = [...pageKeys(), key].join(\", \");\n  state.sx.changes[\"FB_PAGE_TITLE_\" + key] = name.trim().slice(0, 80);\n  state.sx.open = \"Pages\"; sxRedraw();\n  toast(\"Fill in the Page ID, token and counties, then Save.\");\n}\nfunction removePage(k) {\n  if (!confirm(\"Stop posting to this Page? Its settings saved here are cleared; posts already on Facebook stay.\")) return;\n  state.sx.changes.FB_PAGES = pageKeys().filter((x) => x !== k).join(\", \");\n  for (const n of [\"FB_PAGE_TITLE_\", \"FB_PAGE_ID_\", \"FB_PAGE_TOKEN_\", \"FB_PAGE_COUNTIES_\"]) if (sxItem(n + k).source === \"panel\") state.sx.changes[n + k] = null;\n  state.sx.open = \"Pages\"; sxRedraw();\n}\nasync function testPage(k) {\n  const el = $(\"#pt_\" + k); el.textContent = Object.keys(state.sx.changes).length ? \"Save your changes first; testing the saved settings…\" : \"Testing…\";\n  const r = await api(\"settings/test-page\", { page: k }).catch((e) => ({ ok: false, error: e.message }));\n  el.innerHTML = r.ok ? `✅ Facebook answered as \"${esc(r.name)}\"` : `<span style=\"color:var(--red)\">❌ ${esc(r.error)}</span>`;\n}\nasync function previewPages() {\n  const all = new Set();\n  for (const k of [\"COVERAGE_COUNTIES\", \"AUTO_POST_COUNTIES\", \"FB_PAGE_COUNTIES\", ...pageKeys().map((x) => \"FB_PAGE_COUNTIES_\" + x)])\n    for (const c of String(sxVal(k) || \"\").split(\";\").map((x) => x.trim()).filter(Boolean)) all.add(c);\n  if (!all.size) { $(\"#sxprev\").innerHTML = `<div class=\"small\">Choose your counties under Coverage first.</div>`; return; }\n  const r = await api(\"settings/preview?counties=\" + encodeURIComponent([...all].join(\";\")));\n  $(\"#sxprev\").innerHTML = `${Object.keys(state.sx.changes).length ? `<div class=\"small\" style=\"color:var(--crash)\">Shows the saved settings; save first to check your changes.</div>` : \"\"}\n    <div class=\"rtable\"><table><tr><th>County</th><th>Posts go to</th><th>Auto-post</th></tr>${r.preview.map((x) => `<tr><td>${esc(x.county)}</td><td>${esc(x.pages.join(\" + \"))}</td><td>${esc(x.auto_post)}</td></tr>`).join(\"\")}</table></div>`;\n}\n\n// COUNTY PICKER: the built-in county list by state. Writes \"Name County, ST; ...\" or, for weather, \"STC123=Name County, ST;...\".\nasync function pickCounties(key) {\n  const it = sxItem(key), wx = it.type === \"wxcounties\";\n  const parse = (v) => String(v || \"\").split(\";\").map((x) => x.trim()).filter(Boolean).map((x) => (wx ? { code: x.split(\"=\")[0], label: x.split(\"=\")[1] || x } : { label: x }));\n  const sel = new Map(parse(sxVal(key)).map((x) => [x.label, x]));\n  const cov = String(sxVal(\"COVERAGE_COUNTIES\") || \"\").split(\";\").map((x) => x.trim()).filter(Boolean);\n  const stOf = (l) => (l.match(/,\\s*([A-Z]{2})$/) || [])[1];\n  let stc = stOf([...sel.keys()][0] || cov[0] || \"\") || state.sx.d.states[0];\n  const ov = document.createElement(\"div\");\n  ov.className = \"sxov\";\n  document.body.appendChild(ov);\n  const close = () => ov.remove();\n  async function draw() {\n    const list = (await api(\"settings/counties?state=\" + stc)).counties;\n    const q = (ov.querySelector(\"#cq\") || {}).value || \"\";\n    ov.innerHTML = `<div class=\"sxdlg\"><div style=\"display:flex;justify-content:space-between;align-items:center\"><b>${esc(it.label || key)}</b><button class=\"rbtn\" onclick=\"this.closest('.sxov').remove()\">Cancel</button></div>\n      <div class=\"row\"><select id=\"cs\">${state.sx.d.states.map((s) => `<option ${s === stc ? \"selected\" : \"\"}>${s}</option>`).join(\"\")}</select><input id=\"cq\" placeholder=\"Filter\" value=\"${esc(q)}\"></div>\n      <div class=\"row\">${cov.length && key !== \"COVERAGE_COUNTIES\" ? `<button class=\"rbtn\" id=\"cuse\">Use my ${cov.length} coverage counties</button>` : \"\"}<button class=\"rbtn\" id=\"call\">All in ${stc}</button><button class=\"rbtn\" id=\"cnone\">None in ${stc}</button></div>\n      <div class=\"small\">${sel.size} chosen${sel.size ? \": \" + esc([...sel.keys()].slice(0, 12).join(\"; \")) + (sel.size > 12 ? \"…\" : \"\") : \"\"}</div>\n      <div class=\"sxlist\">${list.filter((c) => !q || c.name.toLowerCase().includes(q.toLowerCase())).map((c) => `<label class=\"sxck\"><input type=\"checkbox\" data-l=\"${esc(c.label)}\" data-u=\"${esc(c.ugc)}\" ${sel.has(c.label) ? \"checked\" : \"\"}> ${esc(c.name)}${wx ? ` <span class=\"small\">${esc(c.ugc)}</span>` : \"\"}</label>`).join(\"\")}</div>\n      <button class=\"btn primary\" id=\"cdone\">Done</button></div>`;\n    ov.querySelector(\"#cs\").onchange = (e) => { stc = e.target.value; ov.querySelector(\"#cq\").value = \"\"; draw(); };\n    ov.querySelector(\"#cq\").oninput = () => { clearTimeout(ov._t); ov._t = setTimeout(draw, 250); };\n    for (const cb of ov.querySelectorAll(\".sxck input\")) cb.onchange = () => { if (cb.checked) sel.set(cb.dataset.l, { label: cb.dataset.l, code: cb.dataset.u }); else sel.delete(cb.dataset.l); };\n    const bulk = (on) => { for (const c of list) { if (on) sel.set(c.label, { label: c.label, code: c.ugc }); else sel.delete(c.label); } draw(); };\n    ov.querySelector(\"#call\").onclick = () => bulk(true);\n    ov.querySelector(\"#cnone\").onclick = () => bulk(false);\n    if (ov.querySelector(\"#cuse\")) ov.querySelector(\"#cuse\").onclick = async () => {\n      sel.clear();\n      for (const l of cov) {\n        let code = \"\";\n        if (wx) { const s = stOf(l); const cl = (await api(\"settings/counties?state=\" + s)).counties; code = (cl.find((c) => c.label === l) || {}).ugc || \"\"; }\n        if (!wx || code) sel.set(l, { label: l, code });\n      }\n      draw();\n    };\n    ov.querySelector(\"#cdone\").onclick = () => {\n      const v = [...sel.values()].map((x) => (wx ? `${x.code}=${x.label}` : x.label)).join(wx ? \";\" : \"; \");\n      sxSet(key, v); close(); sxRedraw();\n    };\n  }\n  await draw();\n}\n\n// X VERSION of a post: the header (type · place), the location/time line, then as many whole sentences\n// of the summary as fit in 280 (X counts an emoji as 2). No links. Updates go out as replies (Copy update).\nfunction xLen(t) { let n = 0; for (const ch of t) n += ch.codePointAt(0) > 0x2fff ? 2 : 1; return n; }\nfunction xText(text) {\n  const lines = String(text).split(\"\\n\");\n  const hn = parseHead(text).n;\n  const head = lines.slice(0, hn).filter(Boolean).join(\"\\n\");\n  const body = (lines.slice(hn).find((l) => l.trim() && !/^(🔄|UPDATE)/.test(l.trim())) || \"\").trim();\n  let out = head;\n  for (const sent of body.match(/[^.!?]+[.!?]+(\\s|$)|[^.!?]+$/g) || []) {\n    const next = out + (out === head ? \"\\n\\n\" : \" \") + sent.trim();\n    if (xLen(next) > 280) break;\n    out = next;\n  }\n  return out;\n}\nfunction xUpdate(text) {\n  const ups = String(text).split(\"\\n\").filter((l) => /^(🔄\\s*)?UPDATE\\b/i.test(l.trim()));\n  if (!ups.length) return \"\";\n  let u = ups[ups.length - 1].trim();\n  while (xLen(u) > 275) u = u.replace(/\\s*\\S+$/, \"\") + \"…\";\n  return u;\n}\n\nasync function showPost(id, quiet) {\n  const p0 = await api(\"post?id=\" + id);\n  if (quiet && state.post && state.post.id === p0.id) {\n    const old = state.post;\n    if (p0.version === old.version && p0.state === old.state) return;\n    const t = $(\"#txt\");\n    const editing = t && (t.value !== old.text || document.activeElement === t);\n    if (editing || state.busy) {\n      const n = $(\"#newer\");\n      if (n) { n.style.display = \"block\"; n.textContent = `Newer version (v${p0.version}, ${p0.last_by}) · tap to load it. Your unsaved edits will be lost.`; }\n      return;\n    }\n    toast(`Updated by ${p0.last_by}`);\n  }\n  const p = (state.post = p0);\n  setHeader(p.state === \"published\" ? \"Live post\" : p.state === \"scheduled\" ? \"Auto-post\" : \"Review draft\", true, false);\n  const editable = [\"draft\", \"scheduled\", \"failed\", \"published\"].includes(p.state);\n  const canPublish = [\"draft\", \"scheduled\", \"failed\"].includes(p.state);\n  const img = noImages() ? `<div class=\"box small\">Images are off (IMAGE_MAP=none): this posts as text only. The map point is still checked; see it under Fix location.</div>`\n    : p.image ? `<img class=\"mapimg\" alt=\"Map image for this post\" src=\"${imgSrc(p.image)}\">` : `<div class=\"box small\">No map image.</div>`;\n  $(\"#main\").innerHTML = `\n    <div class=\"box small\" id=\"newer\" style=\"display:none;cursor:pointer;color:var(--fire)\" onclick=\"state.post=null;route()\"></div>\n    ${img}\n    <div>${p.state === \"scheduled\" ? `<span class=\"chip\" style=\"color:var(--fire)\">Auto-post at ${esc(p.auto_post_at)}</span>` : \"\"}\n      <span class=\"chip\">${esc(p.state)}</span><span class=\"chip\">Updated ${esc(p.updated)} by ${esc(p.last_by)}</span>\n      ${pagesChips(p)}\n      ${p.error ? `<span class=\"chip\" style=\"color:var(--red)\">${esc(p.error)}</span>` : \"\"}</div>\n    <a class=\"btn\" style=\"display:flex;align-items:center;justify-content:center;text-decoration:none\" href=\"#post-${p.id}/fix\">${p.state === \"published\" ? \"Fix location &amp; redraw image\" : \"Fix location, label &amp; image\"}</a>\n    <label for=\"txt\">Post text${editable ? \" · tap to edit\" : \"\"}</label>\n    <textarea id=\"txt\" ${editable ? \"\" : \"readonly\"}>${esc(p.text)}</textarea>\n    ${canPublish ? `<button class=\"btn primary\" id=\"pub\" ${state.list && state.list.facebook !== \"connected\" ? \"disabled\" : \"\"}>Publish to ${pubName()}</button>` : \"\"}\n    <div class=\"row\">\n      ${editable ? `<button class=\"btn\" id=\"save\">${p.state === \"published\" ? \"Save to \" + pubName() : \"Save edits\"}</button>` : \"\"}\n      ${p.state === \"scheduled\" ? `<button class=\"btn\" id=\"pull\">Hold as draft</button>` : \"\"}\n      ${canPublish ? `<button class=\"btn danger\" id=\"discard\">Discard</button>` : \"\"}\n    </div>\n    ${p.state === \"published\" ? `<h2>Post to X</h2><div class=\"box\">\n      <div class=\"small\">Short version for X (${xLen(xText(p.text))}/280): type, location and as much of the summary as fits. No links. Share opens your phone's share sheet with the map image attached: pick X.</div>\n      <div class=\"log\" id=\"xtxt\">${esc(xText(p.text))}</div>\n      <div class=\"row\"><button class=\"btn primary\" id=\"xshare\">Share to X</button><button class=\"btn\" id=\"xcopy\">Copy text</button></div>\n      ${xUpdate(p.text) ? `<div class=\"small\">Latest update (post it as a reply under your X post):</div><div class=\"log\" id=\"xupd\">${esc(xUpdate(p.text))}</div><button class=\"btn\" id=\"xcopyupd\">Copy update</button>` : \"\"}\n    </div>` : \"\"}\n    ${p.track ? `<h2>Tracking</h2><div class=\"log\">${esc(p.track)}</div>` : \"\"}\n    <h2>History</h2>${(p.versions || []).map((v) => `<div class=\"ver\">v${v.version} · ${esc(v.at)} · ${esc(v.by)}${v.note ? \" · \" + esc(v.note) : \"\"}</div>`).join(\"\")}`;\n  const txt = () => $(\"#txt\").value;\n  const busy = (b) => { state.busy = b; document.querySelectorAll(\"#main button\").forEach((x) => (x.disabled = b)); };\n  if ($(\"#save\")) $(\"#save\").onclick = async () => { busy(true); try { await api(\"save\", { id: p.id, version: p.version, text: txt() }); toast(\"Saved\"); await showPost(p.id); } catch (e) { toast(e.message, 6000); busy(false); } };\n  if ($(\"#pub\")) $(\"#pub\").onclick = async () => {\n    if (!confirm(\"Publish this post now (via \" + pubName() + \")?\")) return;\n    busy(true);\n    try { const r = await api(\"publish\", { id: p.id, version: p.version, text: txt() }); toast(\"Published\"); location.hash = \"#post-\" + r.id; await showPost(r.id); }\n    catch (e) { toast(e.message, 8000); busy(false); }\n  };\n  if ($(\"#discard\")) $(\"#discard\").onclick = async () => { if (!confirm(\"Discard this draft?\")) return; busy(true); try { await api(\"discard\", { id: p.id }); toast(\"Discarded\"); location.hash = \"\"; } catch (e) { toast(e.message, 6000); busy(false); } };\n  const copy = async (t) => { try { await navigator.clipboard.writeText(t); toast(\"Copied\"); } catch { toast(\"Copy failed; long-press the text instead\"); } };\n  if ($(\"#xcopy\")) $(\"#xcopy\").onclick = () => copy(xText(p.text));\n  if ($(\"#xcopyupd\")) $(\"#xcopyupd\").onclick = () => copy(xUpdate(p.text));\n  if ($(\"#xshare\")) $(\"#xshare\").onclick = async () => {\n    const text = xText(p.text);\n    try {\n      if (p.image && !noImages() && navigator.canShare) {\n        const blob = await (await fetch(imgSrc(p.image))).blob();\n        const file = new File([blob], \"map.png\", { type: blob.type || \"image/png\" });\n        if (navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], text }); return; }\n      }\n    } catch (e) { if (e && e.name === \"AbortError\") return; }\n    window.open(\"https://x.com/intent/post?text=\" + encodeURIComponent(text), \"_blank\", \"noopener\");\n  };\n  if ($(\"#pull\")) $(\"#pull\").onclick = async () => { busy(true); try { await api(\"pullback\", { id: p.id }); toast(\"Held as a draft\"); await showPost(p.id); } catch (e) { toast(e.message, 6000); busy(false); } };\n}\n\nconst MODES = [[\"pin\", \"Pin\", \"Exact address or intersection: a pin at zoom 18.\"], [\"block\", \"Block\", \"A home: a soft circle on the block, no pin.\"], [\"road\", \"Road\", \"A road or interstate exit: a wider circle.\"], [\"mile\", \"MM\", \"Interstate mile marker: wide circle, zoom 14.5.\"], [\"town\", \"Town\", \"Town view, no marker.\"]];\nasync function showFix(id) {\n  const p = (state.post = await api(\"post?id=\" + id));\n  setHeader(\"Fix details\", true, false);\n  const lines = String(p.text).split(\"\\n\");\n  const hd = parseHead(p.text);\n  const labelPart = hd.label, placePart = hd.place, locPart = hd.loc, datePart = hd.date;\n  const img = Object.assign({ e: \"\", l1: \"\", l2: \"\", l3: \"\", mode: \"town\", q: \"\", lat: \"\", lon: \"\", z: \"\" }, p.image || {});\n  $(\"#main\").innerHTML = `\n    <img class=\"mapimg\" id=\"prev\" alt=\"Map preview\" src=\"${p.image ? imgSrc(p.image) : \"\"}\">\n    ${p.state === \"published\" ? `<div class=\"box small\">This post is live. Text changes go to Facebook when you save. Facebook can't swap the photo automatically: redraw it here, tap <b>Download image</b>, then on Facebook edit the post, remove the old photo and add the new one.</div>\n    <a class=\"btn\" id=\"dl\" download=\"map.png\" style=\"display:flex;align-items:center;justify-content:center;text-decoration:none\" href=\"${p.image ? imgSrc(p.image) : \"#\"}\">Download image</a>` : \"\"}\n    <h2>Post header</h2>\n    <div class=\"small\">The first line of the post text, not the image. Fix it here when the location is wrong; Look up coordinates uses it when the search box is empty.</div>\n    <label>Label<input id=\"f_label\" value=\"${esc(labelPart || \"\")}\"></label>\n    <label>Town, county and state<input id=\"f_place\" value=\"${esc(placePart || \"\")}\"></label>\n    <label>Location line<input id=\"f_loc\" value=\"${esc(locPart || \"\")}\"></label>\n    <h2>Map image</h2>\n    ${noImages() ? `<div class=\"box small\">Images are off (IMAGE_MAP=none): posts go out as text only. The map point still has to be found before an auto-post publishes, so fix it here.</div>` : \"\"}\n    <div class=\"seg\" role=\"group\" aria-label=\"How the location is marked\">${MODES.map(([k, v]) => `<button data-m=\"${k}\" class=\"${img.mode === k ? \"on\" : \"\"}\">${v}</button>`).join(\"\")}</div>\n    <div class=\"small\" id=\"modehelp\"></div>\n    <label>Find this place (address, cross streets or town)<input id=\"f_q\" value=\"${esc(img.q)}\"></label>\n    <div class=\"row\"><label>Latitude<input id=\"f_lat\" inputmode=\"decimal\" value=\"${esc(img.lat)}\"></label><label>Longitude<input id=\"f_lon\" inputmode=\"decimal\" value=\"${esc(img.lon)}\"></label></div>\n    <div class=\"small\">Latitude and longitude, when filled, win over the search text (used for mile markers).</div>\n    <button class=\"btn\" id=\"lookup\">Look up coordinates</button>\n    <div id=\"lookres\"></div>\n    <label>Zoom (blank = default for the mode)<input id=\"f_z\" inputmode=\"decimal\" value=\"${esc(img.z)}\"></label>\n    <label>Image line 1<input id=\"f_l1\" value=\"${esc(img.l1)}\"></label>\n    <label>Image line 2<input id=\"f_l2\" value=\"${esc(img.l2)}\"></label>\n    <label>Image line 3<input id=\"f_l3\" value=\"${esc(img.l3)}\"></label>\n    <label style=\"flex-direction:row;align-items:center;justify-content:space-between;min-height:44px\">Attach the image<input type=\"checkbox\" id=\"f_img\" ${p.image ? \"checked\" : \"\"} style=\"width:22px;height:22px\"></label>\n    <button class=\"btn\" id=\"preview\">Preview map</button>\n    <div class=\"box\"><h2 style=\"margin:0\">Teach the bot this fix</h2>\n      <div class=\"small\">Saved as a correction the bot reads every run, like places.md. Example: heard \"GRACELAND\" on Lincoln County fire means Branchland.</div>\n      <label>Heard as<input id=\"c_heard\" placeholder=\"e.g. GRACELAND\"></label>\n      <label>Means<input id=\"c_means\" placeholder=\"e.g. Branchland (Lincoln County, WV)\"></label>\n      <label>Where it applies (optional)<input id=\"c_scope\" placeholder=\"e.g. Lincoln WV fire channels\"></label>\n    </div>\n    <button class=\"btn primary\" id=\"savefix\">Save and redraw</button>`;\n  let mode = img.mode;\n  const help = () => ($(\"#modehelp\").textContent = (MODES.find((x) => x[0] === mode) || [, , \"\"])[2]);\n  help();\n  document.querySelectorAll(\".seg button\").forEach((b) => (b.onclick = () => { mode = b.dataset.m; document.querySelectorAll(\".seg button\").forEach((x) => x.classList.toggle(\"on\", x === b)); help(); }));\n  const curImage = () => {\n    if (!$(\"#f_img\").checked) return null;\n    const o = { e: img.e || (labelPart || \"\").trim().split(\" \")[0], l1: $(\"#f_l1\").value, l2: $(\"#f_l2\").value, l3: $(\"#f_l3\").value, mode, q: $(\"#f_q\").value, lat: $(\"#f_lat\").value, lon: $(\"#f_lon\").value, z: $(\"#f_z\").value };\n    for (const k of Object.keys(o)) if (!String(o[k]).trim()) delete o[k];\n    return o;\n  };\n  // Pasting \"38.23140376988755, -81.91326185060728\" (as Google Maps copies it) into Latitude, Longitude or\n  // \"Find this place\" splits it into both boxes.\n  const splitLatLon = (el) => {\n    const m = String(el.value).match(/^\\s*\\(?\\s*(-?\\d{1,2}(?:\\.\\d+)?)\\s*[,\\s]\\s*(-?\\d{1,3}(?:\\.\\d+)?)\\s*\\)?\\s*$/);\n    if (!m) return;\n    const lat = Number(m[1]), lon = Number(m[2]);\n    if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return;\n    $(\"#f_lat\").value = lat.toFixed(6); $(\"#f_lon\").value = lon.toFixed(6);\n    if (el.id === \"f_q\") el.value = \"\";\n    if (mode === \"town\" || mode === \"county\") { mode = \"pin\"; document.querySelectorAll(\".seg button\").forEach((y) => y.classList.toggle(\"on\", y.dataset.m === \"pin\")); help(); }\n    toast(\"Latitude and longitude filled; tap Preview map\");\n  };\n  [\"#f_lat\", \"#f_lon\", \"#f_q\"].forEach((id) => $(id).addEventListener(\"input\", (e) => splitLatLon(e.target)));\n  // A new search text replaces the saved point: clear the coordinates so the map is looked up again.\n  $(\"#f_q\").addEventListener(\"input\", () => { if ($(\"#f_q\").value.trim()) { $(\"#f_lat\").value = \"\"; $(\"#f_lon\").value = \"\"; } });\n  $(\"#lookup\").onclick = async () => {\n    // Empty search box: look up the post's own location line and town instead.\n    let q = $(\"#f_q\").value.trim();\n    if (!q && $(\"#f_loc\").value.trim()) { q = [$(\"#f_loc\").value.trim(), $(\"#f_place\").value.trim()].filter(Boolean).join(\", \"); $(\"#f_q\").value = q; }\n    if (!q) { toast(\"Type the address in \\u201cFind this place\\u201d first.\"); return; }\n    const btn = $(\"#lookup\"); btn.disabled = true; btn.textContent = \"Looking up\\u2026\";\n    try {\n      const d = await api(\"geocode?q=\" + encodeURIComponent(q) + \"&l3=\" + encodeURIComponent($(\"#f_l3\").value));\n      const c = d.candidates || [];\n      $(\"#lookres\").innerHTML = c.length ? c.map((x, i) => `<div class=\"box small\"><b>${esc(x.source)}</b> ${x.inCounty === true ? \"\\u2705 in the county\" : x.inCounty === false ? \"\\u274c \" + esc(x.county || \"other county\") : \"county unknown\"}<br>${esc(x.name)}<br>${Number(x.lat).toFixed(5)}, ${Number(x.lon).toFixed(5)} <button class=\"btn\" data-use=\"${i}\">Use this</button></div>`).join(\"\") : `<div class=\"box small\">No source found that address.</div>`;\n      document.querySelectorAll(\"[data-use]\").forEach((b) => (b.onclick = () => {\n        const x = c[Number(b.dataset.use)];\n        $(\"#f_lat\").value = Number(x.lat).toFixed(5); $(\"#f_lon\").value = Number(x.lon).toFixed(5);\n        if (mode === \"town\" || mode === \"county\") { mode = \"pin\"; document.querySelectorAll(\".seg button\").forEach((y) => y.classList.toggle(\"on\", y.dataset.m === \"pin\")); help(); }\n        toast(\"Coordinates set; tap Preview map\");\n      }));\n    } catch (e) { toast(e.message, 8000); }\n    finally { btn.disabled = false; btn.textContent = \"Look up coordinates\"; }\n  };\n  $(\"#preview\").onclick = async () => {\n    const o = curImage();\n    if (!o) { toast(\"Turn on \\u201cAttach the image\\u201d first.\"); return; }\n    const btn = $(\"#preview\"); btn.disabled = true; btn.textContent = \"Drawing map\\u2026\"; $(\"#prev\").style.opacity = \".4\";\n    try {\n      const r = await fetch(imgSrc(o) + \"&t=\" + Date.now());\n      if (!r.ok) {\n        const t = await r.text(); let msg = t;\n        try { msg = JSON.parse(t).error || t; } catch {}\n        throw new Error(\"Couldn't draw the map: \" + String(msg).slice(0, 200));\n      }\n      const blob = await r.blob();\n      $(\"#prev\").src = URL.createObjectURL(blob);\n      if ($(\"#dl\")) $(\"#dl\").href = imgSrc(o);\n      toast(\"Preview updated\");\n    } catch (e) { toast(e.message, 8000); }\n    finally { btn.disabled = false; btn.textContent = \"Preview map\"; $(\"#prev\").style.opacity = \"1\"; }\n  };\n  $(\"#savefix\").onclick = async () => {\n    const newLines = buildHead({ one: hd.one, label: $(\"#f_label\").value, place: $(\"#f_place\").value, loc: $(\"#f_loc\").value, date: datePart }).concat(lines.slice(hd.n));\n    try {\n      const heard = $(\"#c_heard\").value.trim(), means = $(\"#c_means\").value.trim();\n      if (heard && means) await api(\"corrections\", { heard, means, scope: $(\"#c_scope\").value.trim() });\n      await api(\"save\", { id: p.id, version: p.version, text: newLines.join(\"\\n\"), image: curImage(), image_set: true });\n      toast(\"Saved\"); location.hash = \"#post-\" + p.id;\n    } catch (e) { toast(e.message, 6000); }\n  };\n}\n\nasync function showFixes() {\n  setHeader(\"Bot fixes\", false, true);\n  const r = await api(\"corrections\");\n  $(\"#main\").innerHTML = `<div class=\"box\"><h2 style=\"margin:0\">Add a fix</h2>\n      <label>Heard as<input id=\"c_heard\" placeholder=\"e.g. GRACELAND\"></label>\n      <label>Means<input id=\"c_means\" placeholder=\"e.g. Branchland (Lincoln County, WV)\"></label>\n      <label>Where it applies (optional)<input id=\"c_scope\"></label>\n      <button class=\"btn\" id=\"add\">Save fix</button></div>` +\n    ((r.corrections || []).map((c) => `<div class=\"card\" style=\"cursor:default\"><div class=\"meta\" style=\"flex:1\"><span class=\"title\">${esc(c.heard)} → ${esc(c.means)}</span><span class=\"small\">${esc(c.scope || \"everywhere\")} · added ${esc(c.created)}</span></div><button class=\"btn danger\" data-del=\"${c.id}\" style=\"height:44px\">Remove</button></div>`).join(\"\") || `<div class=\"empty\">No fixes saved yet.</div>`);\n  $(\"#add\").onclick = async () => { try { await api(\"corrections\", { heard: $(\"#c_heard\").value, means: $(\"#c_means\").value, scope: $(\"#c_scope\").value }); toast(\"Saved\"); showFixes(); } catch (e) { toast(e.message); } };\n  document.querySelectorAll(\"[data-del]\").forEach((b) => (b.onclick = async () => { if (!confirm(\"Remove this fix?\")) return; await api(\"corrections/delete\", { id: Number(b.dataset.del) }); showFixes(); }));\n}\n\n// RADIOS: what the Worker learned about each 🆔 radio ID, and the network map. Your choices win and are never relearned.\n// One sortable table row per radio; filters and sorting run in the page. The network map uses dropdowns of the\n// systems and talkgroups ThinLine lists (daily talkgroup check) plus any the Worker has heard.\nfunction radioRole(x) {\n  if (x.owner_state === \"ignored\") return \"ignored\";\n  if (x.owner_state === \"set\") return x.owner_role || \"unit\";\n  return x.learned_role || \"unsure\";\n}\nfunction radioLabel(x, unitLabels) {\n  if (x.owner_state === \"ignored\") return { t: \"(ignored)\", cls: \"small\" };\n  if (x.owner_state === \"set\") return { t: \"✔ \" + (x.owner_label || (x.owner_role === \"dispatch\" ? \"Dispatch\" : \"\")), cls: \"\" };\n  if (x.learned_role === \"dispatch\") return { t: \"~Dispatch\", cls: \"\" };\n  if (x.learned_role === \"unit\") return { t: \"~\" + x.learned_label + (unitLabels ? \"\" : \" (shadow)\"), cls: unitLabels ? \"\" : \"small\" };\n  return { t: \"\", cls: \"small\" };\n}\nasync function showRadios() {\n  setHeader(\"Radios\", false, true);\n  const rf = (state.rf = state.rf || { q: \"\", net: \"\", sys: \"\", tg: \"\", role: \"\", sort: \"heard\", dir: -1 });\n  const [r, ch] = await Promise.all([api(\"radios\"), state.rch ? Promise.resolve(state.rch) : api(\"radios/channels\").catch(() => ({ systems: [], talkgroups: [] }))]);\n  state.rch = ch;\n  const t = r.totals || {}, all = r.radios || [];\n  const sysName = new Map((ch.systems || []).map((s) => [String(s.ref), s.label]));\n  const tgName = new Map((ch.talkgroups || []).map((g) => [g.key, g.label]));\n  const ruleText = (rule) => { const [s, g] = rule.split(\"/\"); return `${esc(sysName.get(s) || \"System \" + s)} [${esc(s)}]` + (g ? ` / ${esc(tgName.get(rule) || \"talkgroup \" + g)} [${esc(g)}]` : \" (whole system)\"); };\n  const uniq = (xs) => [...new Set(xs.filter(Boolean))].sort((a, b) => String(a).localeCompare(String(b)));\n  const nets = uniq(all.map((x) => x.network)), systems = uniq(all.map((x) => x.system));\n  const tgOpts = new Map();\n  // With a System picked, the Talkgroup filter lists only that system's talkgroups (and drops a choice from another system).\n  const sysRefs = new Set(rf.sys ? all.filter((x) => x.system === rf.sys).flatMap((x) => x.talkgroups.map((g) => g.tg.split(\"/\")[0])) : []);\n  for (const x of all) for (const g of x.talkgroups) if (!tgOpts.has(g.tg) && (!rf.sys || sysRefs.has(g.tg.split(\"/\")[0]))) tgOpts.set(g.tg, g.label || tgName.get(g.tg) || g.tg);\n  if (rf.tg && !tgOpts.has(rf.tg)) rf.tg = \"\";\n  const opt = (v, l, cur) => `<option value=\"${esc(v)}\" ${cur === v ? \"selected\" : \"\"}>${esc(l)}</option>`;\n  const sel = (id, label, cur, list) => `<select id=\"${id}\" aria-label=\"${label}\">${opt(\"\", label + \": all\", cur)}${list.map(([v, l]) => opt(v, l, cur)).join(\"\")}</select>`;\n  const COLS = [[\"unit_ref\", \"ID\"], [\"label\", \"Label\"], [\"role\", \"Role\"], [\"network\", \"Network\"], [\"system\", \"System\"], [\"tg\", \"Top talkgroup\"], [\"heard\", \"Heard\"], [\"last\", \"Last heard\"], [\"\", \"\"]];\n  const val = (x, c) => c === \"label\" ? radioLabel(x, r.unitLabels).t : c === \"role\" ? radioRole(x) : c === \"tg\" ? ((x.talkgroups[0] || {}).label || \"\") : c === \"last\" ? x.last_ms : c === \"unit_ref\" ? (Number(x.unit_ref) || x.unit_ref) : x[c];\n  let rows = all.filter((x) => (!rf.net || x.network === rf.net) && (!rf.sys || x.system === rf.sys) && (!rf.tg || x.talkgroups.some((g) => g.tg === rf.tg)) && (!rf.role || (rf.role === \"owner\" ? !!x.owner_state : radioRole(x) === rf.role)));\n  if (rf.q) { const q = rf.q.toLowerCase(); rows = rows.filter((x) => [x.unit_ref, x.network, x.system, x.learned_label, x.owner_label, ...x.talkgroups.map((g) => g.label)].some((v) => String(v || \"\").toLowerCase().includes(q))); }\n  rows.sort((a, b) => { const va = val(a, rf.sort), vb = val(b, rf.sort); return (typeof va === \"number\" && typeof vb === \"number\" ? va - vb : String(va ?? \"\").localeCompare(String(vb ?? \"\"))) * rf.dir; });\n  const shown = rows.slice(0, 500);\n  const act = (x, a, l, cls) => `<button class=\"rbtn ${cls || \"\"}\" data-k=\"${esc(x.k)}\" data-a=\"${a}\">${l}</button>`;\n  const tr = (x) => {\n    const lb = radioLabel(x, r.unitLabels), g = x.talkgroups[0];\n    const learnedTgs = x.learned_role === \"dispatch\" && !x.owner_state ? \" on \" + x.learned_tgs.map((tg) => (x.talkgroups.find((y) => y.tg === tg) || {}).label || tg).join(\", \") : \"\";\n    return `<tr title=\"${esc(x.talkgroups.map((y) => (y.label || y.tg) + \" ×\" + y.n).join(\" · \") + (x.says.length ? \" · says \" + x.says.join(\", \") : \"\"))}\">\n      <td><button class=\"rbtn rid\" data-lines=\"${esc(x.k)}\" title=\"Show this radio's transcripts\">${esc(x.unit_ref)} ▸</button></td><td class=\"${lb.cls}\">${esc(lb.t)}<span class=\"small\">${esc(learnedTgs)}</span></td><td>${esc(radioRole(x))}</td>\n      <td>${esc(x.network)}</td><td>${esc(x.system || \"\")}</td><td>${esc(g ? (g.label || g.tg) + \" ×\" + g.n : \"\")}</td><td style=\"text-align:right\">${x.heard}</td><td class=\"small\">${esc(x.last)}</td>\n      <td style=\"white-space:nowrap\">${!x.owner_state && x.learned_role ? act(x, \"confirm\", \"Confirm\") : \"\"}${act(x, \"rename\", \"Rename\")}${x.owner_state !== \"ignored\" ? act(x, \"ignore\", \"Ignore\", \"danger\") : \"\"}${x.owner_state ? act(x, \"reset\", \"Relearn\") : \"\"}</td></tr>`;\n  };\n  const sugg = (r.suggestions || []).map((s, i) => `<div class=\"small\" style=\"padding:8px 0;border-top:1px solid var(--line2)\"><b>${esc(s.from)}</b> and <b>${esc(s.into)}</b> share ${s.shared} radios (${s.examples.map(esc).join(\", \")}…). Heard on ${esc(s.from)}: ${s.talkgroups.map((g) => esc(g.label || g.tg)).join(\", \") || \"?\"}; on ${esc(s.into)}: ${(s.intoTalkgroups || []).map((g) => esc(g.label || g.tg)).join(\", \") || \"?\"}.\n      <button class=\"rbtn\" data-sugg=\"${i}\">Merge those talkgroups…</button></div>`).join(\"\");\n  const sysList = ch.systems || [];\n  const tgsOf = (sr) => (ch.talkgroups || []).filter((g) => g.key.split(\"/\")[0] === sr);\n  $(\"#main\").innerHTML = `\n    <div class=\"box\"><div class=\"small\">${r.on ? \"\" : \"<b>Learning is off (RADIO_LEARN=off).</b> \"}${t.radios || 0} radios · ${t.dispatch || 0} learned dispatch · ${t.units || 0} learned units · ${t.owner || 0} set by you.\n      \"~\" labels are learned: dispatch ones go to the bot, unit ones ${r.unitLabels ? \"too\" : \"stay here until RADIO_UNIT_LABELS=on\"}. Labels never appear in posts.</div></div>\n    <details class=\"box\" ${state.rmapOpen || !(r.networks || []).length ? \"open\" : \"\"} id=\"rmap\"><summary style=\"cursor:pointer;font-weight:600\">Network map (${(r.networks || []).length} rule${(r.networks || []).length === 1 ? \"\" : \"s\"})${(r.suggestions || []).length ? \" · \" + r.suggestions.length + \" suggestion(s)\" : \"\"}</summary>\n      <div class=\"small\">Radio IDs belong to the radio network, not the ThinLine system. Pick a system (and optionally one talkgroup) and give its network a name. A talkgroup rule beats a system rule; anything unmapped is its own network. Map first: a change restarts learning for those channels.${ch.fromThinLine ? \"\" : \" (Only systems the Worker has heard are listed until the daily talkgroup check runs.)\"}</div>\n      ${(r.networks || []).map((n) => `<div class=\"row\" style=\"gap:8px;align-items:center\"><span style=\"flex:1\">${ruleText(n.rule)} → <b>${esc(n.network)}</b></span><button class=\"rbtn danger\" data-rmnet=\"${esc(n.rule)}\">Remove</button></div>`).join(\"\")}\n      <div class=\"row\" style=\"gap:8px;flex-wrap:wrap\">\n        <select id=\"n_sys\" style=\"flex:2;min-width:180px\"><option value=\"\">System…</option>${sysList.map((s) => `<option value=\"${esc(s.ref)}\">${esc((s.label || \"System\") + \" [\" + s.ref + \"]\")}</option>`).join(\"\")}</select>\n        <select id=\"n_tg\" style=\"flex:2;min-width:180px\" disabled><option value=\"\">Whole system</option></select>\n        <input id=\"n_net\" list=\"n_nets\" placeholder=\"Network, e.g. WVSIRN\" style=\"flex:1;min-width:140px\"><datalist id=\"n_nets\">${uniq((r.networks || []).map((n) => n.network)).map((n) => `<option value=\"${esc(n)}\">`).join(\"\")}</datalist>\n        <button class=\"btn\" id=\"n_add\">Add</button></div>\n      ${sugg}</details>\n    <div class=\"row\" style=\"gap:8px;flex-wrap:wrap\">\n      <input id=\"rq\" placeholder=\"Search\" value=\"${esc(rf.q)}\" style=\"flex:1;min-width:140px\">\n      ${sel(\"rnet\", \"Network\", rf.net, nets.map((n) => [n, n]))}\n      ${sel(\"rsys\", \"System\", rf.sys, systems.map((n) => [n, n]))}\n      ${sel(\"rtg\", \"Talkgroup\", rf.tg, [...tgOpts].sort((a, b) => String(a[1]).localeCompare(String(b[1]))))}\n      ${sel(\"rrole\", \"Role\", rf.role, [[\"dispatch\", \"Dispatch\"], [\"unit\", \"Unit\"], [\"unsure\", \"Not sure yet\"], [\"ignored\", \"Ignored\"], [\"owner\", \"Set by you\"]])}\n    </div>\n    <div class=\"small\">${rows.length} of ${all.length} radios${rows.length > shown.length ? \" (first 500 shown)\" : \"\"}. Tap a column to sort; tap an ID for what that radio said; hover a row for all its talkgroups and the numbers it says.\n      <button class=\"rbtn\" id=\"rexp\">Download labels (CSV)</button><button class=\"rbtn\" id=\"rexpall\">…with learned</button></div>\n    <div class=\"rtable\"><table><thead><tr>${COLS.map(([c, l]) => c ? `<th data-sort=\"${c}\">${l}${rf.sort === c ? (rf.dir > 0 ? \" ▲\" : \" ▼\") : \"\"}</th>` : \"<th></th>\").join(\"\")}</tr></thead>\n      <tbody>${shown.map(tr).join(\"\") || `<tr><td colspan=\"9\" class=\"empty\">${all.length ? \"No radios match.\" : \"No radios yet. They appear a few minutes after traffic with radio IDs comes in.\"}</td></tr>`}</tbody></table></div>`;\n  $(\"#rmap\").ontoggle = () => { state.rmapOpen = $(\"#rmap\").open; };\n  // Transcripts: tap a radio ID to open its recent lines under its row (from the Worker's own saved batches).\n  document.querySelectorAll(\"[data-lines]\").forEach((b) => (b.onclick = async () => {\n    const trEl = b.closest(\"tr\"), next = trEl.nextElementSibling;\n    if (next && next.classList.contains(\"rlines\")) { next.remove(); b.textContent = b.textContent.replace(\"▾\", \"▸\"); return; }\n    b.disabled = true;\n    try {\n      const d = await api(\"radios/lines?k=\" + encodeURIComponent(b.dataset.lines));\n      const row = document.createElement(\"tr\"); row.className = \"rlines\";\n      row.innerHTML = `<td colspan=\"9\" style=\"white-space:normal;background:var(--card2)\">${(d.lines || []).map((l) => `<div style=\"padding:4px 0\"><span class=\"small\">${esc(l.when)} · ${esc(l.channel)}${l.kind === \"alert\" ? \" · alert\" : \"\"}</span><br>${esc(l.text)}</div>`).join(\"\") || `<div class=\"small\">No saved lines from this radio in the last ${d.keep_days} days (only alerts and radio batches the Worker saved are kept; short lines are left out of batches).</div>`}</td>`;\n      trEl.after(row); b.textContent = b.textContent.replace(\"▸\", \"▾\");\n    } catch (e) { toast(e.message, 6000); }\n    b.disabled = false;\n  }));\n  const dl = async (learned) => {\n    try {\n      const r2 = await fetch(API + \"radios/export\" + (learned ? \"?learned=1\" : \"\"), { headers: { \"X-Scribe\": \"1\" } });\n      if (!r2.ok) throw new Error(\"export failed (HTTP \" + r2.status + \")\");\n      const a = document.createElement(\"a\"); a.href = URL.createObjectURL(await r2.blob()); a.download = learned ? \"radio-labels-all.csv\" : \"radio-labels.csv\"; a.click();\n    } catch (e) { toast(e.message, 6000); }\n  };\n  $(\"#rexp\").onclick = () => dl(false); $(\"#rexpall\").onclick = () => dl(true);\n  $(\"#rq\").onchange = () => { rf.q = $(\"#rq\").value.trim(); showRadios(); };\n  for (const [id, key] of [[\"rnet\", \"net\"], [\"rsys\", \"sys\"], [\"rtg\", \"tg\"], [\"rrole\", \"role\"]]) $(\"#\" + id).onchange = () => { rf[key] = $(\"#\" + id).value; showRadios(); };\n  document.querySelectorAll(\"th[data-sort]\").forEach((th) => (th.onclick = () => { const c = th.dataset.sort; rf.dir = rf.sort === c ? -rf.dir : ([\"heard\", \"last\"].includes(c) ? -1 : 1); rf.sort = c; showRadios(); }));\n  $(\"#n_sys\").onchange = () => {\n    const sr = $(\"#n_sys\").value, list = sr ? tgsOf(sr) : [];\n    $(\"#n_tg\").innerHTML = `<option value=\"\">Whole system</option>` + list.map((g) => `<option value=\"${esc(g.key)}\">${esc((g.label || \"Talkgroup\") + \" [\" + g.key.split(\"/\")[1] + \"]\")}</option>`).join(\"\");\n    $(\"#n_tg\").disabled = !sr;\n  };\n  const net = async (body) => { try { await api(\"radios/network\", body); toast(\"Saved\"); showRadios(); } catch (e) { toast(e.message, 6000); } };\n  $(\"#n_add\").onclick = () => { const rule = $(\"#n_tg\").value || $(\"#n_sys\").value; if (!rule) return toast(\"Pick a system first\"); net({ rule, network: $(\"#n_net\").value.trim() }); };\n  document.querySelectorAll(\"[data-rmnet]\").forEach((b) => (b.onclick = () => { if (confirm(\"Remove this rule? Those channels go back to their own network and start learning again.\")) net({ rule: b.dataset.rmnet, remove: true }); }));\n  document.querySelectorAll(\"[data-sugg]\").forEach((b) => (b.onclick = async () => {\n    const s = r.suggestions[Number(b.dataset.sugg)];\n    const named = [s.into, s.from].find((n) => !n.startsWith(\"sys:\")) || \"\";\n    const name = prompt(\"Network these talkgroups share (e.g. WVSIRN). Only the talkgroups listed are mapped; add a whole-system rule yourself if the whole system is on it:\", named);\n    if (!name) return;\n    try {\n      for (const g of [...s.talkgroups, ...(s.intoTalkgroups || [])]) if (!(r.networks || []).some((n) => n.rule === g.tg && n.network === name)) await api(\"radios/network\", { rule: g.tg, network: name });\n      toast(\"Mapped\"); showRadios();\n    } catch (e) { toast(e.message, 6000); }\n  }));\n  document.querySelectorAll(\"[data-a]\").forEach((b) => (b.onclick = async () => {\n    const body = { k: b.dataset.k, action: b.dataset.a };\n    if (body.action === \"rename\") { const l = prompt(\"Unit or role for this radio (e.g. Medic 5, Engine 8, Dispatch). Never a person's name:\", \"\"); if (!l) return; body.label = l; }\n    try { await api(\"radios/set\", body); toast(\"Saved\"); showRadios(); } catch (e) { toast(e.message, 6000); }\n  }));\n}\n\nasync function showPrayers(quiet, refresh, scan) {\n  const r = await api(\"prayers\" + (refresh ? \"?refresh=1\" : scan ? \"?scan=\" + scan : \"\"));\n  const sig = JSON.stringify(r); if (quiet && sig === state.prSig) return; state.prSig = sig;\n  setHeader(\"Prayer meter\", false, true);\n  const pct = (x) => (x.c ? Math.round((100 * x.p) / x.c) + \"% of comments\" : \"no comments yet\");\n  const stat = (label, x) => `<div class=\"box\" style=\"flex:1;align-items:center;gap:2px\"><div class=\"small\">${label}</div><div style=\"font-size:30px;font-weight:700\">🙏 ${x.p}</div><div class=\"small\">${pct(x)}</div></div>`;\n  $(\"#main\").innerHTML = `\n    <div class=\"row\">${stat(\"Today\", r.today)}${stat(\"7 days\", r.week)}</div>\n    ${stat(\"All time\", r.all)}\n    <h2>Most prayed for</h2>\n    ${(r.top || []).map((t, i) => `<div class=\"card\" style=\"cursor:default\"><div class=\"meta\"><span class=\"kicker\">#${i + 1} · ${esc(t.when)}</span><span class=\"title\">${esc(t.title)}</span><span class=\"small\">🙏 ${t.prayers} of ${t.comments} comments</span></div></div>`).join(\"\") || `<div class=\"empty\">No prayers counted yet.</div>`}\n    <h2>Prayers per post, by call type</h2>\n    ${(r.types || []).map((t) => `<div class=\"ver\">${esc(t.type)} · 🙏 ${(t.prayers / t.posts).toFixed(1)} per post · ${t.posts} post${t.posts === 1 ? \"\" : \"s\"}</div>`).join(\"\") || `<div class=\"small\">Nothing yet.</div>`}\n    <div class=\"small\">Last checked ${esc(r.last || \"never\")}. Counts only, no names or comment text are kept.</div>\n    <button class=\"btn\" id=\"prnow\">Check now</button>\n    <div class=\"box small\">${!r.scan ? \"All time counts posts from the last few days until you scan the Page's older posts.\"\n      : r.scan.running ? `Scanning older posts: ${r.scan.posts} so far${r.scan.oldest ? \", back to \" + esc(r.scan.oldest) : \"\"}. About 25 posts a minute; this page updates on its own.`\n      : `Scanned ${r.scan.posts} posts${r.scan.oldest ? \", back to \" + esc(r.scan.oldest) : \"\"}.`}\n      ${r.scan && r.scan.running ? `<button class=\"btn\" id=\"prscan\" data-a=\"stop\">Stop scanning</button>` : `<button class=\"btn\" id=\"prscan\" data-a=\"start\">${r.scan ? \"Scan again\" : \"Count all past posts\"}</button>`}</div>`;\n  $(\"#prscan\").onclick = async () => { const a = $(\"#prscan\").dataset.a; if (a === \"start\" && !confirm(\"Count prayers on every older post? It runs in the background, about 25 posts a minute.\")) return; try { await showPrayers(false, false, a); toast(a === \"start\" ? \"Scan started\" : \"Scan stopped\"); } catch (e) { toast(e.message, 6000); } };\n  $(\"#prnow\").onclick = async () => { $(\"#prnow\").disabled = true; try { await showPrayers(false, true); toast(\"Counted\"); } catch (e) { toast(e.message, 6000); $(\"#prnow\").disabled = false; } };\n}\n\n// 📊 Post stats: averages per group (posts at least a day old) and each post's numbers. Read-only.\nasync function showStats(quiet, refresh) {\n  state.stBy = state.stBy || \"variant\"; state.stDays = state.stDays || 14;\n  const r = await api(`stats?by=${state.stBy}&days=${state.stDays}${refresh ? \"&refresh=1\" : \"\"}`);\n  const sig = JSON.stringify(r); if (quiet && sig === state.stSig) return; state.stSig = sig;\n  setHeader(\"Post stats\", false, true);\n  document.querySelector(\".wrap\").classList.add(\"wide\");\n  const n = (x, d) => (x == null ? \"–\" : d ? Number(x).toFixed(d) : Math.round(x).toLocaleString());\n  const opt = (v, l, cur) => `<option value=\"${v}\" ${String(cur) === String(v) ? \"selected\" : \"\"}>${l}</option>`;\n  const money = r.summary.some((g) => g.earnings_total != null);\n  $(\"#main\").innerHTML = `\n    <div class=\"row\" style=\"gap:8px;flex-wrap:wrap\">\n      <select id=\"stby\">${[[\"variant\", \"Image + link\"], [\"image\", \"Image\"], [\"link_comment\", \"Link placement\"], [\"type\", \"Call type\"], [\"hour\", \"Time of day\"], [\"day\", \"Day\"]].map(([v, l]) => opt(v, l, state.stBy)).join(\"\")}</select>\n      <select id=\"stdays\">${[7, 14, 30, 90].map((d) => opt(d, d + \" days\", state.stDays)).join(\"\")}</select>\n      <button class=\"btn\" id=\"stnow\" style=\"width:auto\">Check now</button>\n    </div>\n    <h2>Average per post (posts at least ${r.min_age_hours} h old)</h2>\n    <div class=\"rtable\"><table><thead><tr><th>Group</th><th>Posts</th><th>Reach</th><th>Median reach</th><th>Views</th><th>Reactions</th><th>Comments</th><th>Shares</th><th>Link clicks</th><th>Eng./100 reached</th>${money ? \"<th>Earnings</th>\" : \"\"}</tr></thead><tbody>\n      ${r.summary.map((g) => `<tr><td>${esc(g.group)}</td><td>${g.posts}</td><td>${n(g.avg.reach)}</td><td>${n(g.median_reach)}</td><td>${n(g.avg.views)}</td><td>${n(g.avg.reactions, 1)}</td><td>${n(g.avg.comments, 1)}</td><td>${n(g.avg.shares, 1)}</td><td>${n(g.avg.link_clicks, 1)}</td><td>${n(g.engagement_per_100_reached, 2)}</td>${money ? `<td>${n(g.earnings_total, 2)}</td>` : \"\"}</tr>`).join(\"\") || `<tr><td colspan=\"11\" class=\"empty\">No posts old enough yet.</td></tr>`}\n    </tbody></table></div>\n    <h2>Posts</h2>\n    <div class=\"rtable\"><table><thead><tr><th>Published</th><th>Post</th><th>Image</th><th>Link</th><th>Reach</th><th>Views</th><th>Reactions</th><th>Comments</th><th>Shares</th><th>Link clicks</th>${money ? \"<th>Earnings</th>\" : \"\"}</tr></thead><tbody>\n      ${r.posts.map((p) => `<tr title=\"${esc(p.error || \"checked \" + (p.checked || \"never\"))}\"><td>${esc(p.published)}</td><td><a href=\"#post-${p.id}\">${esc(p.title.slice(0, 60))}</a></td><td>${esc(p.image)}${p.variant === \"inferred\" ? \"*\" : \"\"}</td><td>${p.link_comment ? \"comment\" : \"post\"}</td><td>${n(p.reach)}</td><td>${n(p.views)}</td><td>${n(p.reactions)}</td><td>${n(p.comments)}</td><td>${n(p.shares)}</td><td>${n(p.link_clicks)}</td>${money ? `<td>${n(p.earnings, 2)}</td>` : \"\"}</tr>`).join(\"\") || `<tr><td colspan=\"11\" class=\"empty\">No stats yet. Posts are read every 15 minutes.</td></tr>`}\n    </tbody></table></div>\n    <div class=\"small\">Reach = unique viewers (post_total_media_view_unique), views = post_media_view. * = published before tracking, image read from the photo's shape. Earnings: ${esc(r.earnings)}.\n    Last check: ${r.last_check ? esc(r.last_check.at + \" · \" + r.last_check.read + \" read\" + (r.last_check.error ? \" · \" + r.last_check.error : \"\") + (r.last_check.skipped_metrics && r.last_check.skipped_metrics.length ? \" · skipped: \" + r.last_check.skipped_metrics.join(\", \") : \"\")) : \"none yet\"}.\n    Call type moves reach far more than the image does: compare formats within a call type before deciding.</div>`;\n  $(\"#stby\").onchange = (e) => { state.stBy = e.target.value; showStats(); };\n  $(\"#stdays\").onchange = (e) => { state.stDays = Number(e.target.value); showStats(); };\n  $(\"#stnow\").onclick = async () => { $(\"#stnow\").disabled = true; try { await showStats(false, true); toast(\"Checked\"); } catch (e) { toast(e.message, 6000); $(\"#stnow\").disabled = false; } };\n}\n\nasync function showLogs(quiet) {\n  setHeader(\"Run logs\", false, true);\n  const r = await api(\"runlogs\");\n  const sig = JSON.stringify(r.runlogs || []); if (quiet && sig === state.logSig) return; state.logSig = sig;\n  $(\"#main\").innerHTML = `<div class=\"log\"><a href=\"/review/setup\">⚙️ Setup check</a>: what's connected, what the ThinLine key can hear, and talkgroup changes.</div>` + ((r.runlogs || []).map((l) => `<div class=\"log\">${esc(l.text)}</div>`).join(\"\") || `<div class=\"empty\">No run logs yet.</div>`);\n}\nroute();\n</script>\n</body>\n</html>\n";
+const REVIEW_HTML = "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\n<meta name=\"theme-color\" content=\"#0f1115\">\n<meta name=\"apple-mobile-web-app-capable\" content=\"yes\">\n<title>__PAGE_NAME__ · Review</title>\n<style>\n:root{--bg:#0f1115;--card:#181b22;--card2:#14171d;--line:#2a2f38;--line2:#22262e;--text:#e8eaed;--muted:#9aa1ab;--blue:#2f6fed;--red:#ff8a85;--fire:#ff6b66;--crash:#f5a623;--green:#8fd19e}\n*{box-sizing:border-box}\nbody{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,\"Segoe UI\",Inter,sans-serif;-webkit-text-size-adjust:100%}\nbutton,input,select,textarea{font:inherit;color:inherit}\na{color:inherit}\n.wrap{max-width:640px;margin:0 auto;min-height:100vh;display:flex;flex-direction:column}\n.wrap.wide{max-width:1280px}\nheader{position:sticky;top:0;z-index:5;background:var(--bg);padding:14px 16px 10px;border-bottom:1px solid var(--line2);display:flex;align-items:center;gap:10px}\nheader h1{margin:0;font-size:22px;font-weight:700;flex:1}\nheader .sub{font-size:12px;color:var(--muted);letter-spacing:.06em;text-transform:uppercase}\n.iconbtn{width:44px;height:44px;border-radius:22px;border:1px solid var(--line);background:var(--card);display:flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0}\n.tabs{display:flex;gap:8px;padding:10px 16px;overflow-x:auto}\n.tab{height:36px;padding:0 14px;border-radius:18px;border:1px solid var(--line);background:transparent;color:#c9ced6;white-space:nowrap;cursor:pointer}\n.tab.on{background:var(--text);color:var(--bg);border-color:var(--text);font-weight:600}\nmain{flex:1;padding:6px 16px 24px;display:flex;flex-direction:column;gap:12px}\n.card{display:flex;gap:12px;padding:12px;border-radius:14px;background:var(--card);border:1px solid var(--line);text-decoration:none;cursor:pointer}\n.card.new{border-color:var(--crash)}\n.thumb{width:72px;height:72px;border-radius:10px;object-fit:cover;flex-shrink:0;background:var(--card2)}\n.meta{display:flex;flex-direction:column;gap:3px;min-width:0}\n.kicker{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}\n.title{font-size:16px;font-weight:600;line-height:1.25}\n.small{font-size:13px;color:var(--muted)}\n.empty{padding:40px 10px;text-align:center;color:var(--muted)}\n.btn{height:48px;border-radius:12px;border:1px solid var(--line);background:var(--card);font-weight:600;cursor:pointer;padding:0 14px}\n.btn.primary{background:var(--blue);border-color:var(--blue);color:#fff;height:52px;font-size:17px}\n.btn.danger{color:var(--red);border-color:#3a2424}\n.btn:disabled{opacity:.5}\n.row{display:flex;gap:10px}\n.row>*{flex:1}\ntextarea{width:100%;min-height:300px;padding:12px;border-radius:12px;border:1px solid var(--line);background:var(--card);line-height:1.45;resize:vertical}\ninput,select{width:100%;height:48px;padding:0 12px;border-radius:12px;border:1px solid var(--line);background:var(--card)}\ntextarea:focus,input:focus,select:focus{outline:2px solid #4c8dff;outline-offset:-2px}\nlabel{font-size:14px;font-weight:500;display:flex;flex-direction:column;gap:6px}\nh2{margin:6px 0 0;font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}\n.chip{display:inline-flex;align-items:center;height:26px;padding:0 10px;border-radius:13px;background:var(--card);border:1px solid var(--line);font-size:12px;color:#c9ced6;margin:0 6px 6px 0}\n.mapimg{width:100%;border-radius:12px;display:block;background:var(--card2);min-height:120px}\n.seg{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;padding:4px;border-radius:12px;background:var(--card);border:1px solid var(--line)}\n.seg button{height:40px;border-radius:9px;border:none;background:transparent;color:#c9ced6;font-weight:600;cursor:pointer}\n.seg button.on{background:var(--blue);color:#fff}\n.box{padding:14px;border-radius:12px;background:var(--card2);border:1px solid var(--line2);display:flex;flex-direction:column;gap:10px}\n.rtable{overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:var(--card)}\n.rtable table{border-collapse:collapse;width:100%;font-size:14px}\n.rtable th,.rtable td{padding:8px 10px;border-bottom:1px solid var(--line2);text-align:left;vertical-align:top;white-space:nowrap}\n.rtable th{position:sticky;top:0;background:var(--card2);cursor:pointer;user-select:none;font-weight:600}\n.rtable tr:last-child td{border-bottom:0}\n.rbtn{height:32px;padding:0 10px;margin-right:4px;border-radius:8px;border:1px solid var(--line);background:var(--card);font-weight:600;cursor:pointer}\n.rbtn.danger{color:var(--red);border-color:#3a2424}\n.rbtn.rid{font-weight:700;margin:0}\n.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#232833;border:1px solid var(--line);padding:12px 16px;border-radius:12px;max-width:90vw;z-index:20;display:none}\ndetails.sxg{border-top:1px solid var(--line2);padding-top:10px}\ndetails.sxg>summary{cursor:pointer;list-style:none;padding:4px 0}\ndetails.sxg>summary::before{content:\"▸ \";color:var(--muted)}\ndetails.sxg[open]>summary::before{content:\"▾ \"}\n.sxov{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:30;display:flex;align-items:flex-end;justify-content:center}\n.sxdlg{background:var(--bg);border:1px solid var(--line);border-radius:16px 16px 0 0;padding:16px;width:100%;max-width:640px;max-height:88vh;display:flex;flex-direction:column;gap:10px}\n.sxlist{overflow-y:auto;flex:1;min-height:200px;border:1px solid var(--line2);border-radius:12px;padding:6px}\n.sxck{flex-direction:row;align-items:center;gap:10px;padding:8px;font-weight:400}\n.sxck input{width:20px;height:20px}\n.log{white-space:pre-wrap;font-size:13px;padding:12px;border-radius:12px;background:var(--card);border:1px solid var(--line)}\n.ver{font-size:13px;color:var(--muted);border-top:1px solid var(--line2);padding-top:8px}\n</style>\n</head>\n<body>\n<div class=\"wrap\">\n  <header>\n    <button class=\"iconbtn\" id=\"back\" aria-label=\"Back\" style=\"display:none\" onclick=\"goBack()\"><svg width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" aria-hidden=\"true\"><path d=\"M15 18l-6-6 6-6\"/></svg></button>\n    <div style=\"flex:1\"><div class=\"sub\">__PAGE_NAME__</div><h1 id=\"htitle\">Drafts</h1></div>\n    <button class=\"iconbtn\" aria-label=\"Refresh\" onclick=\"route()\"><svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" aria-hidden=\"true\"><path d=\"M21 12a9 9 0 1 1-3-6.7\"/><path d=\"M21 3v6h-6\"/></svg></button>\n  </header>\n  <div class=\"tabs\" id=\"tabs\"></div>\n  <main id=\"main\"><div class=\"empty\">Loading…</div></main>\n</div>\n<div class=\"toast\" id=\"toast\" role=\"status\"></div>\n<script>\n// The sign-in token (?token=) is saved as a cookie by now: drop it from the address bar and history.\nif (new URLSearchParams(location.search).has(\"token\")) { const u = new URL(location.href); u.searchParams.delete(\"token\"); history.replaceState(null, \"\", u.pathname + u.search + u.hash); }\nconst API = location.pathname.replace(/\\/+$/, \"\") + \"/api/\";\nconst $ = (s) => document.querySelector(s);\nconst esc = (x) => String(x == null ? \"\" : x).replace(/[&<>\"']/g, (c) => ({ \"&\": \"&amp;\", \"<\": \"&lt;\", \">\": \"&gt;\", '\"': \"&quot;\", \"'\": \"&#39;\" }[c]));\nlet state = { tab: \"draft\", list: null, post: null };\nfunction toast(msg, ms) { const t = $(\"#toast\"); t.textContent = msg; t.style.display = \"block\"; clearTimeout(t._h); t._h = setTimeout(() => (t.style.display = \"none\"), ms || 3500); }\nasync function api(path, body) {\n  const r = await fetch(API + path, body ? { method: \"POST\", headers: { \"Content-Type\": \"application/json\", \"X-Scribe\": \"1\" }, body: JSON.stringify(body) } : { headers: { \"X-Scribe\": \"1\" } });\n  const j = await r.json().catch(() => ({ error: \"bad response\" }));\n  if (!r.ok || j.error) throw new Error(j.error || (\"HTTP \" + r.status));\n  return j;\n}\nconst HEAD_DATE = /^[A-Z][a-z]{2} \\d{1,2}, \\d{4}, \\d{1,2}:\\d{2} [AP]M$/;\n// Header: one line \"type · location · place · date\" (current) or two lines \"type · place\" + \"location · date\" (older posts).\nfunction parseHead(text) {\n  const lines = String(text).split(\"\\n\");\n  const p0 = (lines[0] || \"\").split(\" · \");\n  if (p0.length >= 3 && HEAD_DATE.test(p0[p0.length - 1].trim())) {\n    return { one: true, n: 1, label: p0[0], loc: p0.slice(1, -2).join(\" · \"), place: p0[p0.length - 2], date: p0[p0.length - 1] };\n  }\n  const [loc, ...rest] = (lines[1] || \"\").split(\" · \");\n  return { one: false, n: 2, label: p0[0], place: p0.slice(1).join(\" · \"), loc: loc || \"\", date: rest.join(\" · \") };\n}\nfunction buildHead(h) {\n  if (h.one) return [[h.label, h.loc, h.place, h.date].map((x) => (x || \"\").trim()).filter(Boolean).join(\" · \")];\n  return [[h.label, h.place].map((x) => (x || \"\").trim()).filter(Boolean).join(\" · \"), [h.loc, h.date].map((x) => (x || \"\").trim()).filter(Boolean).join(\" · \")];\n}\nconst pubName = () => (state.list && state.list.publisher) || \"Facebook\";\nconst noImages = () => !!((state.list && state.list.images === \"none\") || (state.post && state.post.images === \"none\")); // IMAGE_MAP=none: posts go out text only\nfunction imgSrc(image) { if (!image) return \"\"; const q = new URLSearchParams(image); return API + \"image?\" + q.toString(); }\nconst TABS = [[\"draft\", \"Drafts\"], [\"scheduled\", \"Auto-posts\"], [\"published\", \"Live\"], [\"prayers\", \"🙏\"], [\"stats\", \"📊\"], [\"fixes\", \"Fixes\"], [\"radios\", \"Radios\"], [\"logs\", \"Run logs\"], [\"settings\", \"⚙️ Settings\"]];\nfunction setHeader(title, showBack, showTabs) {\n  document.querySelector(\".wrap\").classList.toggle(\"wide\", title === \"Radios\");\n  $(\"#htitle\").textContent = title; $(\"#back\").style.display = showBack ? \"flex\" : \"none\";\n  $(\"#tabs\").style.display = showTabs ? \"flex\" : \"none\";\n  $(\"#tabs\").innerHTML = TABS.filter(([k]) => (k !== \"prayers\" || (state.list && state.list.prayers)) && (k !== \"stats\" || (state.list && state.list.stats))).map(([k, v]) => {\n    const n = state.list && state.list[k] ? \" · \" + state.list[k].length : \"\";\n    return `<button class=\"tab ${state.tab === k ? \"on\" : \"\"}\" onclick=\"state.tab='${k}';location.hash='';route()\">${v}${[\"fixes\", \"logs\", \"prayers\", \"radios\", \"stats\", \"settings\"].includes(k) ? \"\" : n}</button>`;\n  }).join(\"\");\n}\nasync function route() {\n  const m = location.hash.match(/^#post-(\\d+)(\\/fix)?$/);\n  try {\n    if (m) return m[2] ? await showFix(Number(m[1])) : await showPost(Number(m[1]));\n    if (state.tab === \"logs\") return await showLogs();\n    if (state.tab === \"prayers\") return await showPrayers();\n    if (state.tab === \"stats\") return await showStats();\n    if (state.tab === \"fixes\") return await showFixes();\n    if (state.tab === \"radios\") return await showRadios();\n    if (state.tab === \"settings\") return await showSettings();\n    await showList();\n  } catch (e) { $(\"#main\").innerHTML = `<div class=\"empty\">${esc(e.message)}</div>`; }\n}\nwindow.addEventListener(\"hashchange\", () => { state.busy = false; route(); });\n// AUTO-REFRESH: every 20 s while the page is visible, and right away when you come back to it.\n// Lists redraw only when something changed. An open post redraws when the bot or Facebook changed it,\n// unless you are editing it: then a banner offers the newer version instead of wiping your edits.\n// The fix screen is never refreshed underneath you.\nasync function autoRefresh() {\n  if (document.hidden || state.busy) return;\n  const m = location.hash.match(/^#post-(\\d+)(\\/fix)?$/);\n  try {\n    if (m) { if (!m[2]) await showPost(Number(m[1]), true); }\n    else if (state.tab === \"logs\") await showLogs(true);\n    else if (state.tab === \"prayers\") await showPrayers(true);\n    else if (state.tab === \"stats\") await showStats(true);\n    else if (![\"fixes\", \"radios\", \"settings\"].includes(state.tab)) await showList(true);\n  } catch (e) {}\n}\nsetInterval(autoRefresh, 20000);\ndocument.addEventListener(\"visibilitychange\", () => { if (!document.hidden) autoRefresh(); });\n// Back goes UP one level (fix -> post -> list), never through browser history:\n// after a save or publish the history can hold the same post twice.\nfunction goBack() {\n  const m = location.hash.match(/^#post-(\\d+)(\\/fix)?$/);\n  location.hash = m && m[2] ? \"#post-\" + m[1] : \"\";\n}\n\nasync function showList(quiet) {\n  const list = await api(\"list\");\n  const sig = JSON.stringify([state.tab, list]);\n  if (quiet && sig === state.listSig) return;\n  state.list = list; state.listSig = sig;\n  setHeader({ draft: \"Drafts\", scheduled: \"Auto-posts\", published: \"Live posts\" }[state.tab], false, true);\n  const items = state.list[state.tab] || [];\n  const fb = wxBanner(state.list) + (state.list.facebook === \"connected\" ? \"\" : `<div class=\"box small\">${pubName()} is not connected yet, so Publish is off.</div>`);\n  if (!items.length) { $(\"#main\").innerHTML = fb + `<div class=\"empty\">Nothing here right now.</div>`; return; }\n  $(\"#main\").innerHTML = fb + items.map((p) => {\n    const lines = String(p.text).split(\"\\n\");\n    const kick = p.state === \"scheduled\" ? `<span style=\"color:var(--fire)\">Auto-post at ${esc(p.auto_post_at)}</span>`\n      : p.state === \"failed\" ? `<span style=\"color:var(--red)\">Publish failed</span>`\n      : p.state === \"published\" ? `Published ${esc(p.published)}${p.reach != null ? ` · 👁 ${p.reach}` : \"\"}${p.prayers != null ? ` · 🙏 ${p.prayers}/${p.comments}` : \"\"}` : `${p.owner_edited ? \"Edited by you · \" : \"\"}Updated ${esc(p.updated)}`;\n    const thumb = p.image && !noImages() ? `<img class=\"thumb\" loading=\"lazy\" alt=\"\" src=\"${imgSrc(p.image)}\">` : `<div class=\"thumb\"></div>`;\n    const h = parseHead(p.text);\n    const pg = pagesLine(p);\n    return `<a class=\"card\" href=\"#post-${p.id}\">${thumb}<div class=\"meta\"><span class=\"kicker\">${kick}</span><span class=\"title\">${esc([h.label, h.place].filter(Boolean).join(\" · \"))}</span><span class=\"small\">${esc(h.loc)}</span>${pg ? `<span class=\"small\">${pg}</span>` : \"\"}</div></a>`;\n  }).join(\"\");\n}\n\n// WEATHER BANNER: active NWS watches and warnings in covered counties, and the storm tracker.\nfunction wxBanner(l) {\n  if (!l.weather && !l.storm) return \"\";\n  const wx = l.weather ? `<div><b>🌩️ NWS watches and warnings</b><br>${String(l.weather).split(\"\\n\").map(esc).join(\"<br>\")}</div>` : \"\";\n  const st = l.storm ? `<details><summary>Storm tracker: ${esc(l.storm.status.replace(/^🌩️\\s*STORM\\s*·\\s*/, \"\"))} · ${l.storm.calls} call${l.storm.calls === 1 ? \"\" : \"s\"} logged · updated ${esc(l.storm.updated)}</summary><pre style=\"white-space:pre-wrap;margin:6px 0 0\">${esc(l.storm.text)}</pre></details>` : \"\";\n  return `<div class=\"box small\">${wx}${st}</div>`;\n}\n\n// PAGES (only with several Facebook Pages, FB_PAGES): where a draft will go, or where a live post went.\nfunction pagesLine(p) {\n  if (!p.pages || !p.pages.length) return \"\";\n  const verb = p.state === \"published\" ? \"On\" : \"Posts to\";\n  return verb + \" \" + p.pages.map((x) => x.error ? `<span style=\"color:var(--red)\">${esc(x.page)} ⚠</span>` : esc(x.page)).join(\" + \");\n}\nfunction pagesChips(p) {\n  if (!p.pages || !p.pages.length) return p.fb_url ? `<a class=\"chip\" href=\"${esc(p.fb_url)}\" target=\"_blank\" rel=\"noopener\">Open on Facebook</a>` : \"\";\n  if (p.state !== \"published\") return `<span class=\"chip\">Posts to ${p.pages.map((x) => esc(x.page) + (x.error ? \" (\" + esc(x.error) + \")\" : \"\")).join(\" + \")}</span>`;\n  return p.pages.map((x) => x.url ? `<a class=\"chip\" href=\"${esc(x.url)}\" target=\"_blank\" rel=\"noopener\">Open on ${esc(x.page)}</a>`\n    : `<span class=\"chip\" style=\"color:var(--red)\">${esc(x.page)}: ${esc(x.error || \"not posted yet\")}</span>`).join(\"\")\n    + p.pages.filter((x) => x.url && x.error).map((x) => `<span class=\"chip\" style=\"color:var(--red)\">${esc(x.page)}: ${esc(x.error)}</span>`).join(\"\");\n}\n\n// SETTINGS TAB (⚙️): the Worker's settings, saved in its database (secrets encrypted, never shown again).\n// Edits collect in state.sx.changes and are saved together with \"Save changes\".\nconst SRC = { panel: \"Set here\", cloudflare: \"From Cloudflare\", default: \"Default\" };\nasync function showSettings() {\n  setHeader(\"Settings\", false, true);\n  const d = await api(\"settings\");\n  state.sx = { d, changes: {}, adv: state.sx ? state.sx.adv : {} };\n  drawSettings();\n}\nfunction sxItem(key) {\n  const d = state.sx.d;\n  return d.items.find((x) => x.key === key) || d.pages.find((x) => x.key === key)\n    || { key, type: /_TOKEN/.test(key) ? \"secret\" : /_COUNTIES/.test(key) ? \"counties\" : /_ID/.test(key) ? \"pageid\" : \"text\", source: \"default\", value: null, label: key };\n}\nfunction sxVal(key) { const c = state.sx.changes; return key in c ? c[key] : sxItem(key).value; }\nfunction sxSet(key, v) { state.sx.changes[key] = v; sxDirty(); }\nfunction sxDirty() {\n  const n = Object.keys(state.sx.changes).length;\n  const b = $(\"#sxsave\"); if (b) { b.disabled = !n || !state.sx.d.can_write; b.textContent = n ? `Save ${n} change${n > 1 ? \"s\" : \"\"}` : \"No changes\"; }\n}\nfunction sxField(it) {\n  const key = it.key, d = state.sx.d, ro = !d.can_write || it.locked;\n  const v = sxVal(key);\n  const id = \"sx_\" + key;\n  const badge = `<span class=\"chip\">${it.locked ? \"Locked in Cloudflare\" : it.rules && it.source === \"default\" ? \"From LOCALRULES.md\" : SRC[it.source] || it.source}${it.updated ? \" · \" + esc(it.updated) : \"\"}</span>`;\n  let input;\n  if (it.type === \"secret\") {\n    const changed = key in state.sx.changes;\n    input = `<input id=\"${id}\" type=\"password\" autocomplete=\"new-password\" ${ro || !d.encryption ? \"disabled\" : \"\"} placeholder=\"${changed && state.sx.changes[key] ? \"New value entered · not saved yet\" : it.set ? \"Saved · type a new value to replace it\" : \"Not set\"}\" value=\"\" data-secret=\"1\">`;\n  } else if (it.type === \"enum\") {\n    const opts = (it.options || []).slice(); const cur = v ?? it.def ?? \"\";\n    if (it.rules) opts.unshift(\"\");\n    input = `<select id=\"${id}\" ${ro ? \"disabled\" : \"\"}>${opts.map((o) => `<option value=\"${esc(o)}\" ${o === cur ? \"selected\" : \"\"}>${o === \"\" ? \"(as in LOCALRULES.md)\" : esc(o)}</option>`).join(\"\")}</select>`;\n  } else if (it.type === \"wxevents\") {\n    const list = wxEvParse(v ?? it.def);\n    input = `<div class=\"box\" style=\"gap:6px\">${list.length ? `<div>${list.map((x) => `<span class=\"chip\">${esc(x.name)} · ${x.mode ? esc(x.mode) : \"follows Post NWS alerts\"}</span>`).join(\"\")}</div>` : `<div class=\"small\">None</div>`}\n      ${ro ? \"\" : `<button class=\"btn\" type=\"button\" onclick=\"pickWxEvents('${key}')\">Choose alerts (${list.length})</button>`}</div>`;\n  } else if (it.type === \"counties\" || it.type === \"wxcounties\") {\n    const items = String(v || \"\").split(\";\").map((x) => x.trim()).filter(Boolean);\n    const shown = it.type === \"wxcounties\" ? items.map((x) => x.split(\"=\")[1] || x) : items;\n    input = `<div class=\"box\" style=\"gap:6px\">${shown.length ? `<div>${shown.map((x) => `<span class=\"chip\">${esc(x)}</span>`).join(\"\")}</div>` : `<div class=\"small\">${it.type === \"wxcounties\" ? \"None · your Coverage counties are used\" : \"None\"}</div>`}\n      ${ro ? \"\" : `<button class=\"btn\" type=\"button\" onclick=\"pickCounties('${key}')\">Choose counties (${shown.length})</button>`}</div>`;\n  } else {\n    const t = it.type === \"int\" ? \"number\" : it.type === \"email\" ? \"email\" : it.type === \"url\" ? \"url\" : \"text\";\n    input = `<input id=\"${id}\" type=\"${t}\" ${ro ? \"disabled\" : \"\"} value=\"${esc(v ?? \"\")}\" placeholder=\"${esc(it.def != null ? \"Default: \" + it.def : it.rules ? \"As in LOCALRULES.md\" : \"\")}\"${it.min != null ? ` min=\"${it.min}\"` : \"\"}${it.max != null ? ` max=\"${it.max}\"` : \"\"}>`;\n  }\n  const clear = !ro && it.source === \"panel\" ? `<button class=\"rbtn\" type=\"button\" onclick=\"sxSet('${key}', null);sxRedraw()\">${(it.type === \"secret\" ? it.cloudflare_set : it.cloudflare != null) ? \"Use Cloudflare's value\" : it.type === \"secret\" ? \"Remove\" : it.rules ? \"Use LOCALRULES.md\" : \"Use the default\"}</button>` : \"\";\n  return `<div class=\"box sxrow\" style=\"gap:6px\"><div style=\"display:flex;justify-content:space-between;gap:8px;align-items:center\"><b>${esc(it.label || key)}</b><span>${badge}</span></div>\n    ${it.help ? `<div class=\"small\">${esc(it.help)}</div>` : \"\"}${it.unreadable ? `<div class=\"small\" style=\"color:var(--red)\">⚠️ Saved, but it can't be decrypted (SETTINGS_KEY changed). Enter it again.${it.cloudflare_set ? \" Until then Cloudflare's value is used.\" : \"\"}</div>` : \"\"}${input}${clear}${key in state.sx.changes ? `<div class=\"small\" style=\"color:var(--crash)\">Not saved yet${state.sx.changes[key] == null ? \" · will be cleared\" : \"\"}</div>` : \"\"}</div>`;\n}\nfunction sxRedraw() { const y = window.scrollY; drawSettings(); window.scrollTo(0, y); }\nfunction drawSettings() {\n  const { d } = state.sx;\n  const top = [`<div class=\"box small\"><a href=\"/review/setup\">⚙️ Status and setup check</a>: what's connected, recent wakes, the last hour of transcripts, talkgroup changes.</div>`];\n  if (!d.can_write) top.push(`<div class=\"box small\">Read only: settings can be changed when you are signed in through Cloudflare Access.</div>`);\n  if (d.panel_off) top.push(`<div class=\"box small\" style=\"color:var(--red)\">SETTINGS_PANEL=off in Cloudflare: values saved here are ignored.</div>`);\n  if (d.unreadable && d.unreadable.length) top.push(`<div class=\"box small\" style=\"color:var(--red)\">⚠️ ${d.unreadable.length} saved secret(s) can't be decrypted: ${esc(d.unreadable.join(\", \"))}. SETTINGS_KEY was changed or replaced. Enter them again below, or put the previous key back in Cloudflare as SETTINGS_KEY_OLD and they are moved to the new key automatically.</div>`);\n  if (d.rotating) top.push(`<div class=\"box small\">Key change in progress: ${d.rotating} secret(s) are being re-encrypted with the new SETTINGS_KEY (a few each minute). The setup page tells you when to delete SETTINGS_KEY_OLD.</div>`);\n  if (d.can_write && d.importable && d.importable.length) top.push(`<div class=\"box small\">${d.importable.length} setting(s) still come from Cloudflare. Copy them here to manage everything on this page; secrets are encrypted inside the Worker and never shown.\n    <button class=\"btn\" type=\"button\" onclick=\"importSx()\">Copy Cloudflare's values here (${d.importable.length})</button></div>`);\n  for (const [i, c] of (d.checks || []).entries()) top.push(`<div class=\"box small\" style=\"color:var(--crash)\">⚠️ ${esc(c.text)}${c.fix && d.can_write ? ` <button class=\"btn\" type=\"button\" onclick=\"sxFix(${i})\">${esc(c.fix_label || \"Fix\")}</button>` : \"\"}</div>`);\n  if (!d.encryption) top.push(`<div class=\"box small\" style=\"color:var(--crash)\">Secrets (tokens, webhooks) can't be saved here until the Worker has a SETTINGS_KEY secret of 32+ random characters. Everything else works now.</div>`);\n  const groups = d.groups.map((g) => {\n    const all = d.items.filter((x) => x.group === g);\n    const adv = all.filter((x) => x.advanced), basic = all.filter((x) => !x.advanced);\n    const open = state.sx.adv[g];\n    const intro = g === \"Bot rules\" ? `<div class=\"box small\">How the bot judges incidents. A setting left \"as in LOCALRULES.md\" follows the rules file; one set here wins over it from the bot's next run.\n      ${d.can_write ? `<button class=\"rbtn\" type=\"button\" onclick=\"rulesPaste()\">Fill from LOCALRULES.md text</button>` : \"\"}</div>`\n      : g === \"Categories\" ? `<div class=\"box small\">What each kind of incident does. post: a private draft · auto: may auto-post when the rules allow · dry: judged as auto but kept a draft (a trial) · skip: never posted. Locked kinds (self-harm, sexual offenses, child abuse, juvenile suspects) are never posted and can't be switched on.</div>` : \"\";\n    return `<details class=\"sxg\" ${state.sx.open === g ? \"open\" : \"\"} ontoggle=\"if(this.open)state.sx.open='${g}'\"><summary><h2 style=\"display:inline\">${esc(g)}</h2></summary><div style=\"display:flex;flex-direction:column;gap:10px;margin-top:10px\">\n      ${intro}${basic.map(sxField).join(\"\")}\n      ${adv.length ? (open ? adv.map(sxField).join(\"\") + `<button class=\"rbtn\" onclick=\"state.sx.adv['${g}']=false;sxRedraw()\">Hide advanced</button>`\n        : `<button class=\"rbtn\" onclick=\"state.sx.adv['${g}']=true;state.sx.open='${g}';sxRedraw()\">Show ${adv.length} advanced</button>`) : \"\"}\n    </div></details>`;\n  }).join(\"\");\n  $(\"#main\").innerHTML = top.join(\"\") + `\n    <details class=\"sxg\" ${state.sx.open === \"Pages\" ? \"open\" : \"\"} ontoggle=\"if(this.open)state.sx.open='Pages'\"><summary><h2 style=\"display:inline\">Facebook Pages</h2></summary><div id=\"sxpages\" style=\"display:flex;flex-direction:column;gap:10px;margin-top:10px\">${pagesManager()}</div></details>\n    ${groups}\n    <details class=\"sxg\" ontoggle=\"if(this.open)sxHistory()\"><summary><h2 style=\"display:inline\">Change history</h2></summary><div id=\"sxhist\" class=\"small\" style=\"margin-top:10px\">Loading…</div></details>\n    <details class=\"sxg\"><summary><h2 style=\"display:inline\">Safe to delete from Cloudflare (${(d.redundant || []).length})</h2></summary><div class=\"box small\" style=\"margin-top:10px\">${(d.redundant || []).length\n      ? `These are set here too, and the value here is the one used, so you can delete them in Cloudflare (Worker → Settings → Variables and Secrets). Keep a variable there only if you want it as a fallback for SETTINGS_PANEL=off.${d.redundant.map((k) => `<div>• ${esc(k)}</div>`).join(\"\")}`\n      : \"Nothing yet: copy Cloudflare's values here first.\"}</div></details>\n    <details class=\"sxg\"><summary><h2 style=\"display:inline\">Set in Cloudflare only</h2></summary><div class=\"box small\" style=\"margin-top:10px\">These protect the review page, the connector and the webhook, so they are never changed from here.\n      ${d.cloudflare_only.map((x) => `<div>${x.set ? \"✅\" : \"▫️\"} ${esc(x.key)}</div>`).join(\"\")}</div></details>\n    <div style=\"position:sticky;bottom:0;padding:10px 0;background:var(--bg)\"><button class=\"btn primary\" style=\"width:100%\" id=\"sxsave\" disabled onclick=\"saveSx()\">No changes</button></div>`;\n  for (const el of document.querySelectorAll(\".sxrow input, .sxrow select\")) {\n    el.addEventListener(\"change\", () => {\n      const key = el.id.slice(3);\n      if (el.dataset.secret) { if (el.value) state.sx.changes[key] = el.value; else delete state.sx.changes[key]; sxDirty(); return; }\n      if (el.value === \"\" && sxItem(key).source !== \"panel\") { delete state.sx.changes[key]; sxDirty(); return; }\n      sxSet(key, el.value === \"\" ? null : el.value);\n    });\n  }\n  sxDirty();\n}\nfunction sxFix(i) {\n  const c = state.sx.d.checks[i]; if (!c || !c.fix) return;\n  sxSet(c.fix.key, c.fix.value); sxRedraw(); toast(\"Changed below · review it, then Save\");\n}\n// Reads \"- KEY: value   (note)\" and \"- category: value\" lines pasted from LOCALRULES.md into unsaved changes.\nfunction rulesPaste() {\n  const ov = document.createElement(\"div\"); ov.className = \"sxov\";\n  ov.innerHTML = `<div class=\"sxdlg\"><b>Paste the SETTINGS and CATEGORIES sections of LOCALRULES.md</b>\n    <div class=\"small\">Only bot rules and categories are read; nothing is saved until you press Save.</div>\n    <textarea id=\"rpaste\" rows=\"12\" style=\"width:100%\"></textarea>\n    <div style=\"display:flex;gap:8px\"><button class=\"btn primary\" type=\"button\" id=\"rpok\">Fill in</button><button class=\"btn\" type=\"button\" id=\"rpno\">Cancel</button></div></div>`;\n  document.body.appendChild(ov);\n  $(\"#rpno\").onclick = () => ov.remove();\n  $(\"#rpok\").onclick = () => {\n    const items = state.sx.d.items.filter((x) => x.rules);\n    let n = 0; const bad = [];\n    for (const line of $(\"#rpaste\").value.split(\"\\n\")) {\n      const m = /^\\s*-\\s*([A-Za-z_]+):\\s*(.+)$/.exec(line); if (!m) continue;\n      const k = m[1].trim(), v = m[2].split(/\\s{2,}|\\s\\(/)[0].trim();\n      const it = items.find((x) => x.key === k.toUpperCase() && !x.category) || items.find((x) => x.category === k.toLowerCase());\n      if (!it) continue;\n      if (it.options && !it.options.includes(v)) { bad.push(`${k}: ${v}`); continue; }\n      if (sxVal(it.key) !== v) { sxSet(it.key, v); n++; }\n    }\n    ov.remove(); state.sx.open = \"Bot rules\"; sxRedraw();\n    toast(`${n} change${n === 1 ? \"\" : \"s\"} filled in · review, then Save${bad.length ? ` · not allowed here: ${bad.join(\"; \")}` : \"\"}`, bad.length ? 10000 : 4000);\n  };\n}\nfunction sxBusy(b) { state.busy = b; const x = $(\"#sxsave\"); if (x) { x.disabled = b; if (b) x.textContent = \"Saving…\"; } }\nasync function saveSx() {\n  const changes = { ...state.sx.changes };\n  sxBusy(true);\n  try {\n    const r = await api(\"settings/save\", { changes });\n    toast(`Saved${r.cleared && r.cleared.length ? ` · ${r.cleared.length} cleared` : \"\"}`);\n    const open = state.sx.open; await showSettings(); state.sx.open = open; sxRedraw();\n  } catch (e) { toast(e.message, 8000); }\n  sxBusy(false); sxDirty();\n}\nasync function importSx() {\n  if (Object.keys(state.sx.changes).length) { toast(\"Save or discard your changes first.\"); return; }\n  if (!confirm(`Copy ${state.sx.d.importable.length} Cloudflare value(s) into this page? Nothing changes in how the Worker runs: the same values are used.`)) return;\n  sxBusy(true);\n  try {\n    const r = await api(\"settings/import\", {});\n    toast(`Copied ${r.copied.length}${r.skipped.length ? ` · ${r.skipped.length} skipped: ` + r.skipped.map((x) => x.key + \" (\" + x.why + \")\").join(\"; \") : \"\"}`, r.skipped.length ? 12000 : 4000);\n    await showSettings();\n  } catch (e) { toast(e.message, 8000); }\n  sxBusy(false); sxDirty();\n}\nasync function sxHistory() {\n  const h = await api(\"settings/history\");\n  $(\"#sxhist\").innerHTML = h.history.length ? h.history.map((x) => `<div class=\"log\" style=\"margin-bottom:6px\">${esc(x.at)} · ${esc(x.by || \"\")}\\n${esc(x.key)}: ${esc(x.action)}${x.action === \"set\" ? ` → ${esc(String(x.new).slice(0, 200))}` : \"\"}${x.old != null ? `\\n(was ${esc(String(x.old).slice(0, 200))})` : \"\"}</div>`).join(\"\") : \"No changes yet.\";\n}\n\n// PAGES MANAGER: the main Page and each extra Page (FB_PAGES): name, ID, token, counties, and a live test.\nfunction pageKeys() { return String(sxVal(\"FB_PAGES\") || \"\").split(/[,;\\s]+/).map((x) => x.trim().toUpperCase().replace(/[^A-Z0-9_]/g, \"\")).filter((x) => x && x !== \"MAIN\"); }\nfunction pagesManager() {\n  const d = state.sx.d, ro = !d.can_write;\n  const card = (k) => {\n    const sfx = k === \"main\" ? \"\" : \"_\" + k;\n    const title = sxVal(\"FB_PAGE_TITLE\" + sfx) || (k === \"main\" ? \"Main Page\" : k);\n    const f = (name, label, help) => sxField({ ...sxItem(name + sfx), label, help });\n    return `<div class=\"box\"><div style=\"display:flex;justify-content:space-between;align-items:center\"><b>${esc(title)}</b><span class=\"chip\">${k === \"main\" ? \"Main Page\" : esc(k)}</span></div>\n      ${f(\"FB_PAGE_TITLE\", \"Name on the review page\", \"\")}\n      ${f(\"FB_PAGE_ID\", \"Page ID\", \"From me/accounts in the Graph API Explorer, or the Page's About section.\")}\n      ${f(\"FB_PAGE_TOKEN\", \"Page access token\", \"The Page's own token (me/accounts), not your user token. Saved encrypted; never shown again.\")}\n      ${f(\"FB_PAGE_COUNTIES\", \"Counties\", k === \"main\" ? \"Empty = every post no other Page takes. Posts from counties no Page lists always go here.\" : \"Posts from these counties go to this Page. A county on two Pages is posted on both.\")}\n      <div class=\"row\"><button class=\"btn\" type=\"button\" onclick=\"testPage('${k}')\">Test connection</button>${k !== \"main\" && !ro ? `<button class=\"btn danger\" type=\"button\" onclick=\"removePage('${k}')\">Remove</button>` : \"\"}</div>\n      <div class=\"small\" id=\"pt_${k}\"></div></div>`;\n  };\n  return [\"main\", ...pageKeys()].map(card).join(\"\") + (ro ? \"\" : `<button class=\"btn\" type=\"button\" onclick=\"addPage()\">Add a Page</button>`)\n    + `<button class=\"btn\" type=\"button\" onclick=\"previewPages()\">Check where each county's posts go</button><div id=\"sxprev\"></div>`;\n}\nfunction addPage() {\n  const name = prompt(\"Name of the new Page (as it should appear on the review page):\");\n  if (!name) return;\n  let key = name.toUpperCase().replace(/[^A-Z0-9]+/g, \"\").slice(0, 12) || \"PAGE\";\n  const used = new Set([\"MAIN\", ...pageKeys()]);\n  for (let i = 2; used.has(key); i++) key = key.slice(0, 10) + i;\n  state.sx.changes.FB_PAGES = [...pageKeys(), key].join(\", \");\n  state.sx.changes[\"FB_PAGE_TITLE_\" + key] = name.trim().slice(0, 80);\n  state.sx.open = \"Pages\"; sxRedraw();\n  toast(\"Fill in the Page ID, token and counties, then Save.\");\n}\nfunction removePage(k) {\n  if (!confirm(\"Stop posting to this Page? Its settings saved here are cleared; posts already on Facebook stay.\")) return;\n  state.sx.changes.FB_PAGES = pageKeys().filter((x) => x !== k).join(\", \");\n  for (const n of [\"FB_PAGE_TITLE_\", \"FB_PAGE_ID_\", \"FB_PAGE_TOKEN_\", \"FB_PAGE_COUNTIES_\"]) if (sxItem(n + k).source === \"panel\") state.sx.changes[n + k] = null;\n  state.sx.open = \"Pages\"; sxRedraw();\n}\nasync function testPage(k) {\n  const el = $(\"#pt_\" + k); el.textContent = Object.keys(state.sx.changes).length ? \"Save your changes first; testing the saved settings…\" : \"Testing…\";\n  const r = await api(\"settings/test-page\", { page: k }).catch((e) => ({ ok: false, error: e.message }));\n  el.innerHTML = r.ok ? `✅ Facebook answered as \"${esc(r.name)}\"` : `<span style=\"color:var(--red)\">❌ ${esc(r.error)}</span>`;\n}\nasync function previewPages() {\n  const all = new Set();\n  for (const k of [\"COVERAGE_COUNTIES\", \"AUTO_POST_COUNTIES\", \"FB_PAGE_COUNTIES\", ...pageKeys().map((x) => \"FB_PAGE_COUNTIES_\" + x)])\n    for (const c of String(sxVal(k) || \"\").split(\";\").map((x) => x.trim()).filter(Boolean)) all.add(c);\n  if (!all.size) { $(\"#sxprev\").innerHTML = `<div class=\"small\">Choose your counties under Coverage first.</div>`; return; }\n  const r = await api(\"settings/preview?counties=\" + encodeURIComponent([...all].join(\";\")));\n  $(\"#sxprev\").innerHTML = `${Object.keys(state.sx.changes).length ? `<div class=\"small\" style=\"color:var(--crash)\">Shows the saved settings; save first to check your changes.</div>` : \"\"}\n    <div class=\"rtable\"><table><tr><th>County</th><th>Posts go to</th><th>Auto-post</th></tr>${r.preview.map((x) => `<tr><td>${esc(x.county)}</td><td>${esc(x.pages.join(\" + \"))}</td><td>${esc(x.auto_post)}</td></tr>`).join(\"\")}</table></div>`;\n}\n\n// NWS ALERT PICKER: each alert type off, draft or auto. Writes \"Tornado Warning=auto; Flood Warning=draft; ...\".\nfunction wxEvParse(v) {\n  return String(v || \"\").split(/[;,\\n]/).map((x) => x.trim()).filter((x) => x && x.toLowerCase() !== \"none\")\n    .map((x) => { const [name, m] = x.split(\"=\").map((y) => (y || \"\").trim()); return { name, mode: (m || \"\").toLowerCase() }; }).filter((x) => x.mode !== \"off\");\n}\nfunction pickWxEvents(key) {\n  const it = sxItem(key);\n  const base = sxVal(\"WX_POST\") || \"off\";\n  const sel = new Map(wxEvParse(sxVal(key) ?? it.def).map((x) => [x.name.toLowerCase(), x]));\n  const known = new Set((it.catalog || []).flatMap((g) => g[1].map((e) => e.toLowerCase())));\n  const ov = document.createElement(\"div\");\n  ov.className = \"sxov\";\n  document.body.appendChild(ov);\n  const modeOf = (name) => { const x = sel.get(name.toLowerCase()); return x ? x.mode || (base === \"auto\" ? \"auto\" : \"draft\") : \"off\"; };\n  const row = (name) => `<label class=\"sxck\" style=\"justify-content:space-between;display:flex;gap:8px\"><span>${esc(name)}</span><select data-e=\"${esc(name)}\">${[\"off\", \"draft\", \"auto\"].map((m) => `<option ${m === modeOf(name) ? \"selected\" : \"\"}>${m}</option>`).join(\"\")}</select></label>`;\n  function draw() {\n    const extra = [...sel.values()].filter((x) => !known.has(x.name.toLowerCase())).map((x) => x.name);\n    ov.innerHTML = `<div class=\"sxdlg\"><div style=\"display:flex;justify-content:space-between;align-items:center\"><b>${esc(it.label || key)}</b><button class=\"rbtn\" onclick=\"this.closest('.sxov').remove()\">Cancel</button></div>\n      <div class=\"small\">draft = a private draft for you · auto = publishes at once when verified (needs Auto-posting on and a county you auto-post). Special Weather Statements are never posted. Marine alerts cover marine zones, not counties, so they are not offered.</div>\n      <div class=\"sxlist\">${(it.catalog || []).map((g) => `<div class=\"small\" style=\"margin-top:8px\"><b>${esc(g[0])}</b></div>${g[1].map(row).join(\"\")}`).join(\"\")}\n      ${extra.length ? `<div class=\"small\" style=\"margin-top:8px\"><b>Added by hand</b></div>${extra.map(row).join(\"\")}` : \"\"}</div>\n      <div class=\"row\"><input id=\"wxadd\" placeholder=\"Another NWS alert name, e.g. Ashfall Warning\"><button class=\"rbtn\" id=\"wxaddb\">Add</button></div>\n      <button class=\"btn primary\" id=\"wxdone\">Done</button></div>`;\n    for (const sl of ov.querySelectorAll(\"select[data-e]\")) sl.onchange = () => { const n = sl.dataset.e; if (sl.value === \"off\") sel.delete(n.toLowerCase()); else sel.set(n.toLowerCase(), { name: n, mode: sl.value }); };\n    ov.querySelector(\"#wxaddb\").onclick = () => { const n = ov.querySelector(\"#wxadd\").value.trim(); if (n) { sel.set(n.toLowerCase(), { name: n, mode: \"draft\" }); draw(); } };\n    ov.querySelector(\"#wxdone\").onclick = () => {\n      const v = [...sel.values()].map((x) => `${x.name}=${x.mode || (base === \"auto\" ? \"auto\" : \"draft\")}`).join(\"; \");\n      sxSet(key, v || \"none\"); ov.remove(); sxRedraw();\n    };\n  }\n  draw();\n}\n\n// COUNTY PICKER: the built-in county list by state. Writes \"Name County, ST; ...\" or, for weather, \"STC123=Name County, ST;...\".\nasync function pickCounties(key) {\n  const it = sxItem(key), wx = it.type === \"wxcounties\";\n  const parse = (v) => String(v || \"\").split(\";\").map((x) => x.trim()).filter(Boolean).map((x) => (wx ? { code: x.split(\"=\")[0], label: x.split(\"=\")[1] || x } : { label: x }));\n  const sel = new Map(parse(sxVal(key)).map((x) => [x.label, x]));\n  const cov = String(sxVal(\"COVERAGE_COUNTIES\") || \"\").split(\";\").map((x) => x.trim()).filter(Boolean);\n  const stOf = (l) => (l.match(/,\\s*([A-Z]{2})$/) || [])[1];\n  let stc = stOf([...sel.keys()][0] || cov[0] || \"\") || state.sx.d.states[0];\n  const ov = document.createElement(\"div\");\n  ov.className = \"sxov\";\n  document.body.appendChild(ov);\n  const close = () => ov.remove();\n  async function draw() {\n    const list = (await api(\"settings/counties?state=\" + stc)).counties;\n    const q = (ov.querySelector(\"#cq\") || {}).value || \"\";\n    ov.innerHTML = `<div class=\"sxdlg\"><div style=\"display:flex;justify-content:space-between;align-items:center\"><b>${esc(it.label || key)}</b><button class=\"rbtn\" onclick=\"this.closest('.sxov').remove()\">Cancel</button></div>\n      <div class=\"row\"><select id=\"cs\">${state.sx.d.states.map((s) => `<option ${s === stc ? \"selected\" : \"\"}>${s}</option>`).join(\"\")}</select><input id=\"cq\" placeholder=\"Filter\" value=\"${esc(q)}\"></div>\n      <div class=\"row\">${cov.length && key !== \"COVERAGE_COUNTIES\" ? `<button class=\"rbtn\" id=\"cuse\">Use my ${cov.length} coverage counties</button>` : \"\"}<button class=\"rbtn\" id=\"call\">All in ${stc}</button><button class=\"rbtn\" id=\"cnone\">None in ${stc}</button></div>\n      <div class=\"small\">${sel.size} chosen${sel.size ? \": \" + esc([...sel.keys()].slice(0, 12).join(\"; \")) + (sel.size > 12 ? \"…\" : \"\") : \"\"}</div>\n      <div class=\"sxlist\">${list.filter((c) => !q || c.name.toLowerCase().includes(q.toLowerCase())).map((c) => `<label class=\"sxck\"><input type=\"checkbox\" data-l=\"${esc(c.label)}\" data-u=\"${esc(c.ugc)}\" ${sel.has(c.label) ? \"checked\" : \"\"}> ${esc(c.name)}${wx ? ` <span class=\"small\">${esc(c.ugc)}</span>` : \"\"}</label>`).join(\"\")}</div>\n      <button class=\"btn primary\" id=\"cdone\">Done</button></div>`;\n    ov.querySelector(\"#cs\").onchange = (e) => { stc = e.target.value; ov.querySelector(\"#cq\").value = \"\"; draw(); };\n    ov.querySelector(\"#cq\").oninput = () => { clearTimeout(ov._t); ov._t = setTimeout(draw, 250); };\n    for (const cb of ov.querySelectorAll(\".sxck input\")) cb.onchange = () => { if (cb.checked) sel.set(cb.dataset.l, { label: cb.dataset.l, code: cb.dataset.u }); else sel.delete(cb.dataset.l); };\n    const bulk = (on) => { for (const c of list) { if (on) sel.set(c.label, { label: c.label, code: c.ugc }); else sel.delete(c.label); } draw(); };\n    ov.querySelector(\"#call\").onclick = () => bulk(true);\n    ov.querySelector(\"#cnone\").onclick = () => bulk(false);\n    if (ov.querySelector(\"#cuse\")) ov.querySelector(\"#cuse\").onclick = async () => {\n      sel.clear();\n      for (const l of cov) {\n        let code = \"\";\n        if (wx) { const s = stOf(l); const cl = (await api(\"settings/counties?state=\" + s)).counties; code = (cl.find((c) => c.label === l) || {}).ugc || \"\"; }\n        if (!wx || code) sel.set(l, { label: l, code });\n      }\n      draw();\n    };\n    ov.querySelector(\"#cdone\").onclick = () => {\n      const v = [...sel.values()].map((x) => (wx ? `${x.code}=${x.label}` : x.label)).join(wx ? \";\" : \"; \");\n      sxSet(key, v); close(); sxRedraw();\n    };\n  }\n  await draw();\n}\n\n// X VERSION of a post: the header (type · place), the location/time line, then as many whole sentences\n// of the summary as fit in 280 (X counts an emoji as 2). No links. Updates go out as replies (Copy update).\nfunction xLen(t) { let n = 0; for (const ch of t) n += ch.codePointAt(0) > 0x2fff ? 2 : 1; return n; }\nfunction xText(text) {\n  const lines = String(text).split(\"\\n\");\n  const hn = parseHead(text).n;\n  const head = lines.slice(0, hn).filter(Boolean).join(\"\\n\");\n  const body = (lines.slice(hn).find((l) => l.trim() && !/^(🔄|UPDATE)/.test(l.trim())) || \"\").trim();\n  let out = head;\n  for (const sent of body.match(/[^.!?]+[.!?]+(\\s|$)|[^.!?]+$/g) || []) {\n    const next = out + (out === head ? \"\\n\\n\" : \" \") + sent.trim();\n    if (xLen(next) > 280) break;\n    out = next;\n  }\n  return out;\n}\nfunction xUpdate(text) {\n  const ups = String(text).split(\"\\n\").filter((l) => /^(🔄\\s*)?UPDATE\\b/i.test(l.trim()));\n  if (!ups.length) return \"\";\n  let u = ups[ups.length - 1].trim();\n  while (xLen(u) > 275) u = u.replace(/\\s*\\S+$/, \"\") + \"…\";\n  return u;\n}\n\nasync function showPost(id, quiet) {\n  const p0 = await api(\"post?id=\" + id);\n  if (quiet && state.post && state.post.id === p0.id) {\n    const old = state.post;\n    if (p0.version === old.version && p0.state === old.state) return;\n    const t = $(\"#txt\");\n    const editing = t && (t.value !== old.text || document.activeElement === t);\n    if (editing || state.busy) {\n      const n = $(\"#newer\");\n      if (n) { n.style.display = \"block\"; n.textContent = `Newer version (v${p0.version}, ${p0.last_by}) · tap to load it. Your unsaved edits will be lost.`; }\n      return;\n    }\n    toast(`Updated by ${p0.last_by}`);\n  }\n  const p = (state.post = p0);\n  setHeader(p.state === \"published\" ? \"Live post\" : p.state === \"scheduled\" ? \"Auto-post\" : \"Review draft\", true, false);\n  const editable = [\"draft\", \"scheduled\", \"failed\", \"published\"].includes(p.state);\n  const canPublish = [\"draft\", \"scheduled\", \"failed\"].includes(p.state);\n  const img = noImages() ? `<div class=\"box small\">Images are off (IMAGE_MAP=none): this posts as text only. The map point is still checked; see it under Fix location.</div>`\n    : p.image ? `<img class=\"mapimg\" alt=\"Map image for this post\" src=\"${imgSrc(p.image)}\">` : `<div class=\"box small\">No map image.</div>`;\n  $(\"#main\").innerHTML = `\n    <div class=\"box small\" id=\"newer\" style=\"display:none;cursor:pointer;color:var(--fire)\" onclick=\"state.post=null;route()\"></div>\n    ${img}\n    <div>${p.state === \"scheduled\" ? `<span class=\"chip\" style=\"color:var(--fire)\">Auto-post at ${esc(p.auto_post_at)}</span>` : \"\"}\n      <span class=\"chip\">${esc(p.state)}</span><span class=\"chip\">Updated ${esc(p.updated)} by ${esc(p.last_by)}</span>\n      ${pagesChips(p)}\n      ${p.error ? `<span class=\"chip\" style=\"color:var(--red)\">${esc(p.error)}</span>` : \"\"}</div>\n    <a class=\"btn\" style=\"display:flex;align-items:center;justify-content:center;text-decoration:none\" href=\"#post-${p.id}/fix\">${p.state === \"published\" ? \"Fix location &amp; redraw image\" : \"Fix location, label &amp; image\"}</a>\n    <label for=\"txt\">Post text${editable ? \" · tap to edit\" : \"\"}</label>\n    <textarea id=\"txt\" ${editable ? \"\" : \"readonly\"}>${esc(p.text)}</textarea>\n    ${canPublish ? `<button class=\"btn primary\" id=\"pub\" ${state.list && state.list.facebook !== \"connected\" ? \"disabled\" : \"\"}>Publish to ${pubName()}</button>` : \"\"}\n    <div class=\"row\">\n      ${editable ? `<button class=\"btn\" id=\"save\">${p.state === \"published\" ? \"Save to \" + pubName() : \"Save edits\"}</button>` : \"\"}\n      ${p.state === \"scheduled\" ? `<button class=\"btn\" id=\"pull\">Hold as draft</button>` : \"\"}\n      ${canPublish ? `<button class=\"btn danger\" id=\"discard\">Discard</button>` : \"\"}\n    </div>\n    ${p.state === \"published\" ? `<h2>Post to X</h2><div class=\"box\">\n      <div class=\"small\">Short version for X (${xLen(xText(p.text))}/280): type, location and as much of the summary as fits. No links. Share opens your phone's share sheet with the map image attached: pick X.</div>\n      <div class=\"log\" id=\"xtxt\">${esc(xText(p.text))}</div>\n      <div class=\"row\"><button class=\"btn primary\" id=\"xshare\">Share to X</button><button class=\"btn\" id=\"xcopy\">Copy text</button></div>\n      ${xUpdate(p.text) ? `<div class=\"small\">Latest update (post it as a reply under your X post):</div><div class=\"log\" id=\"xupd\">${esc(xUpdate(p.text))}</div><button class=\"btn\" id=\"xcopyupd\">Copy update</button>` : \"\"}\n    </div>` : \"\"}\n    ${p.track ? `<h2>Tracking</h2><div class=\"log\">${esc(p.track)}</div>` : \"\"}\n    <h2>History</h2>${(p.versions || []).map((v) => `<div class=\"ver\">v${v.version} · ${esc(v.at)} · ${esc(v.by)}${v.note ? \" · \" + esc(v.note) : \"\"}</div>`).join(\"\")}`;\n  const txt = () => $(\"#txt\").value;\n  const busy = (b) => { state.busy = b; document.querySelectorAll(\"#main button\").forEach((x) => (x.disabled = b)); };\n  if ($(\"#save\")) $(\"#save\").onclick = async () => { busy(true); try { await api(\"save\", { id: p.id, version: p.version, text: txt() }); toast(\"Saved\"); await showPost(p.id); } catch (e) { toast(e.message, 6000); busy(false); } };\n  if ($(\"#pub\")) $(\"#pub\").onclick = async () => {\n    if (!confirm(\"Publish this post now (via \" + pubName() + \")?\")) return;\n    busy(true);\n    try { const r = await api(\"publish\", { id: p.id, version: p.version, text: txt() }); toast(\"Published\"); location.hash = \"#post-\" + r.id; await showPost(r.id); }\n    catch (e) { toast(e.message, 8000); busy(false); }\n  };\n  if ($(\"#discard\")) $(\"#discard\").onclick = async () => { if (!confirm(\"Discard this draft?\")) return; busy(true); try { await api(\"discard\", { id: p.id }); toast(\"Discarded\"); location.hash = \"\"; } catch (e) { toast(e.message, 6000); busy(false); } };\n  const copy = async (t) => { try { await navigator.clipboard.writeText(t); toast(\"Copied\"); } catch { toast(\"Copy failed; long-press the text instead\"); } };\n  if ($(\"#xcopy\")) $(\"#xcopy\").onclick = () => copy(xText(p.text));\n  if ($(\"#xcopyupd\")) $(\"#xcopyupd\").onclick = () => copy(xUpdate(p.text));\n  if ($(\"#xshare\")) $(\"#xshare\").onclick = async () => {\n    const text = xText(p.text);\n    try {\n      if (p.image && !noImages() && navigator.canShare) {\n        const blob = await (await fetch(imgSrc(p.image))).blob();\n        const file = new File([blob], \"map.png\", { type: blob.type || \"image/png\" });\n        if (navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], text }); return; }\n      }\n    } catch (e) { if (e && e.name === \"AbortError\") return; }\n    window.open(\"https://x.com/intent/post?text=\" + encodeURIComponent(text), \"_blank\", \"noopener\");\n  };\n  if ($(\"#pull\")) $(\"#pull\").onclick = async () => { busy(true); try { await api(\"pullback\", { id: p.id }); toast(\"Held as a draft\"); await showPost(p.id); } catch (e) { toast(e.message, 6000); busy(false); } };\n}\n\nconst MODES = [[\"pin\", \"Pin\", \"Exact address or intersection: a pin at zoom 18.\"], [\"block\", \"Block\", \"A home: a soft circle on the block, no pin.\"], [\"road\", \"Road\", \"A road or interstate exit: a wider circle.\"], [\"mile\", \"MM\", \"Interstate mile marker: wide circle, zoom 14.5.\"], [\"town\", \"Town\", \"Town view, no marker.\"]];\nasync function showFix(id) {\n  const p = (state.post = await api(\"post?id=\" + id));\n  setHeader(\"Fix details\", true, false);\n  const lines = String(p.text).split(\"\\n\");\n  const hd = parseHead(p.text);\n  const labelPart = hd.label, placePart = hd.place, locPart = hd.loc, datePart = hd.date;\n  const img = Object.assign({ e: \"\", l1: \"\", l2: \"\", l3: \"\", mode: \"town\", q: \"\", lat: \"\", lon: \"\", z: \"\" }, p.image || {});\n  $(\"#main\").innerHTML = `\n    <img class=\"mapimg\" id=\"prev\" alt=\"Map preview\" src=\"${p.image ? imgSrc(p.image) : \"\"}\">\n    ${p.state === \"published\" ? `<div class=\"box small\">This post is live. Text changes go to Facebook when you save. A redrawn image is swapped on Facebook automatically for posts published since automatic swaps began; you'll see whether it was when you save. If it wasn't (older posts), tap <b>Download image</b>, then on Facebook edit the post, remove the old photo and add the new one.</div>\n    <a class=\"btn\" id=\"dl\" download=\"map.png\" style=\"display:flex;align-items:center;justify-content:center;text-decoration:none\" href=\"${p.image ? imgSrc(p.image) : \"#\"}\">Download image</a>` : \"\"}\n    <h2>Post header</h2>\n    <div class=\"small\">The first line of the post text, not the image. Fix it here when the location is wrong; Look up coordinates uses it when the search box is empty.</div>\n    <label>Label<input id=\"f_label\" value=\"${esc(labelPart || \"\")}\"></label>\n    <label>Town, county and state<input id=\"f_place\" value=\"${esc(placePart || \"\")}\"></label>\n    <label>Location line<input id=\"f_loc\" value=\"${esc(locPart || \"\")}\"></label>\n    <h2>Map image</h2>\n    ${noImages() ? `<div class=\"box small\">Images are off (IMAGE_MAP=none): posts go out as text only. The map point still has to be found before an auto-post publishes, so fix it here.</div>` : \"\"}\n    <div class=\"seg\" role=\"group\" aria-label=\"How the location is marked\">${MODES.map(([k, v]) => `<button data-m=\"${k}\" class=\"${img.mode === k ? \"on\" : \"\"}\">${v}</button>`).join(\"\")}</div>\n    <div class=\"small\" id=\"modehelp\"></div>\n    <label>Find this place (address, cross streets or town)<input id=\"f_q\" value=\"${esc(img.q)}\"></label>\n    <div class=\"row\"><label>Latitude<input id=\"f_lat\" inputmode=\"decimal\" value=\"${esc(img.lat)}\"></label><label>Longitude<input id=\"f_lon\" inputmode=\"decimal\" value=\"${esc(img.lon)}\"></label></div>\n    <div class=\"small\">Latitude and longitude, when filled, win over the search text (used for mile markers).</div>\n    <button class=\"btn\" id=\"lookup\">Look up coordinates</button>\n    <div id=\"lookres\"></div>\n    <label>Zoom (blank = default for the mode)<input id=\"f_z\" inputmode=\"decimal\" value=\"${esc(img.z)}\"></label>\n    <label>Image line 1<input id=\"f_l1\" value=\"${esc(img.l1)}\"></label>\n    <label>Image line 2<input id=\"f_l2\" value=\"${esc(img.l2)}\"></label>\n    <label>Image line 3<input id=\"f_l3\" value=\"${esc(img.l3)}\"></label>\n    <label style=\"flex-direction:row;align-items:center;justify-content:space-between;min-height:44px\">Attach the image<input type=\"checkbox\" id=\"f_img\" ${p.image ? \"checked\" : \"\"} style=\"width:22px;height:22px\"></label>\n    <button class=\"btn\" id=\"preview\">Preview map</button>\n    <div class=\"box\"><h2 style=\"margin:0\">Teach the bot this fix</h2>\n      <div class=\"small\">Saved as a correction the bot reads every run, like places.md. Example: heard \"GRACELAND\" on Lincoln County fire means Branchland.</div>\n      <label>Heard as<input id=\"c_heard\" placeholder=\"e.g. GRACELAND\"></label>\n      <label>Means<input id=\"c_means\" placeholder=\"e.g. Branchland (Lincoln County, WV)\"></label>\n      <label>Where it applies (optional)<input id=\"c_scope\" placeholder=\"e.g. Lincoln WV fire channels\"></label>\n    </div>\n    <button class=\"btn primary\" id=\"savefix\">Save and redraw</button>`;\n  let mode = img.mode;\n  const help = () => ($(\"#modehelp\").textContent = (MODES.find((x) => x[0] === mode) || [, , \"\"])[2]);\n  help();\n  document.querySelectorAll(\".seg button\").forEach((b) => (b.onclick = () => { mode = b.dataset.m; document.querySelectorAll(\".seg button\").forEach((x) => x.classList.toggle(\"on\", x === b)); help(); }));\n  const curImage = () => {\n    if (!$(\"#f_img\").checked) return null;\n    const o = { e: img.e || (labelPart || \"\").trim().split(\" \")[0], l1: $(\"#f_l1\").value, l2: $(\"#f_l2\").value, l3: $(\"#f_l3\").value, mode, q: $(\"#f_q\").value, lat: $(\"#f_lat\").value, lon: $(\"#f_lon\").value, z: $(\"#f_z\").value };\n    for (const k of Object.keys(o)) if (!String(o[k]).trim()) delete o[k];\n    return o;\n  };\n  // Pasting \"38.23140376988755, -81.91326185060728\" (as Google Maps copies it) into Latitude, Longitude or\n  // \"Find this place\" splits it into both boxes.\n  const splitLatLon = (el) => {\n    const m = String(el.value).match(/^\\s*\\(?\\s*(-?\\d{1,2}(?:\\.\\d+)?)\\s*[,\\s]\\s*(-?\\d{1,3}(?:\\.\\d+)?)\\s*\\)?\\s*$/);\n    if (!m) return;\n    const lat = Number(m[1]), lon = Number(m[2]);\n    if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return;\n    $(\"#f_lat\").value = lat.toFixed(6); $(\"#f_lon\").value = lon.toFixed(6);\n    if (el.id === \"f_q\") el.value = \"\";\n    if (mode === \"town\" || mode === \"county\") { mode = \"pin\"; document.querySelectorAll(\".seg button\").forEach((y) => y.classList.toggle(\"on\", y.dataset.m === \"pin\")); help(); }\n    toast(\"Latitude and longitude filled; tap Preview map\");\n  };\n  [\"#f_lat\", \"#f_lon\", \"#f_q\"].forEach((id) => $(id).addEventListener(\"input\", (e) => splitLatLon(e.target)));\n  // A new search text replaces the saved point: clear the coordinates so the map is looked up again.\n  $(\"#f_q\").addEventListener(\"input\", () => { if ($(\"#f_q\").value.trim()) { $(\"#f_lat\").value = \"\"; $(\"#f_lon\").value = \"\"; } });\n  $(\"#lookup\").onclick = async () => {\n    // Empty search box: look up the post's own location line and town instead.\n    let q = $(\"#f_q\").value.trim();\n    if (!q && $(\"#f_loc\").value.trim()) { q = [$(\"#f_loc\").value.trim(), $(\"#f_place\").value.trim()].filter(Boolean).join(\", \"); $(\"#f_q\").value = q; }\n    if (!q) { toast(\"Type the address in \\u201cFind this place\\u201d first.\"); return; }\n    const btn = $(\"#lookup\"); btn.disabled = true; btn.textContent = \"Looking up\\u2026\";\n    try {\n      const d = await api(\"geocode?q=\" + encodeURIComponent(q) + \"&l3=\" + encodeURIComponent($(\"#f_l3\").value));\n      const c = d.candidates || [];\n      $(\"#lookres\").innerHTML = c.length ? c.map((x, i) => `<div class=\"box small\"><b>${esc(x.source)}</b> ${x.inCounty === true ? \"\\u2705 in the county\" : x.inCounty === false ? \"\\u274c \" + esc(x.county || \"other county\") : \"county unknown\"}<br>${esc(x.name)}<br>${Number(x.lat).toFixed(5)}, ${Number(x.lon).toFixed(5)} <button class=\"btn\" data-use=\"${i}\">Use this</button></div>`).join(\"\") : `<div class=\"box small\">No source found that address.</div>`;\n      document.querySelectorAll(\"[data-use]\").forEach((b) => (b.onclick = () => {\n        const x = c[Number(b.dataset.use)];\n        $(\"#f_lat\").value = Number(x.lat).toFixed(5); $(\"#f_lon\").value = Number(x.lon).toFixed(5);\n        if (mode === \"town\" || mode === \"county\") { mode = \"pin\"; document.querySelectorAll(\".seg button\").forEach((y) => y.classList.toggle(\"on\", y.dataset.m === \"pin\")); help(); }\n        toast(\"Coordinates set; tap Preview map\");\n      }));\n    } catch (e) { toast(e.message, 8000); }\n    finally { btn.disabled = false; btn.textContent = \"Look up coordinates\"; }\n  };\n  $(\"#preview\").onclick = async () => {\n    const o = curImage();\n    if (!o) { toast(\"Turn on \\u201cAttach the image\\u201d first.\"); return; }\n    const btn = $(\"#preview\"); btn.disabled = true; btn.textContent = \"Drawing map\\u2026\"; $(\"#prev\").style.opacity = \".4\";\n    try {\n      const r = await fetch(imgSrc(o) + \"&t=\" + Date.now());\n      if (!r.ok) {\n        const t = await r.text(); let msg = t;\n        try { msg = JSON.parse(t).error || t; } catch {}\n        throw new Error(\"Couldn't draw the map: \" + String(msg).slice(0, 200));\n      }\n      const blob = await r.blob();\n      $(\"#prev\").src = URL.createObjectURL(blob);\n      if ($(\"#dl\")) $(\"#dl\").href = imgSrc(o);\n      toast(\"Preview updated\");\n    } catch (e) { toast(e.message, 8000); }\n    finally { btn.disabled = false; btn.textContent = \"Preview map\"; $(\"#prev\").style.opacity = \"1\"; }\n  };\n  $(\"#savefix\").onclick = async () => {\n    const newLines = buildHead({ one: hd.one, label: $(\"#f_label\").value, place: $(\"#f_place\").value, loc: $(\"#f_loc\").value, date: datePart }).concat(lines.slice(hd.n));\n    try {\n      const heard = $(\"#c_heard\").value.trim(), means = $(\"#c_means\").value.trim();\n      if (heard && means) await api(\"corrections\", { heard, means, scope: $(\"#c_scope\").value.trim() });\n      const sr = await api(\"save\", { id: p.id, version: p.version, text: newLines.join(\"\\n\"), image: curImage(), image_set: true });\n      toast(sr.image ? \"Saved: \" + sr.image : \"Saved\", sr.image ? 9000 : 3500); location.hash = \"#post-\" + p.id;\n    } catch (e) { toast(e.message, 6000); }\n  };\n}\n\nasync function showFixes() {\n  setHeader(\"Bot fixes\", false, true);\n  const r = await api(\"corrections\");\n  $(\"#main\").innerHTML = `<div class=\"box\"><h2 style=\"margin:0\">Add a fix</h2>\n      <label>Heard as<input id=\"c_heard\" placeholder=\"e.g. GRACELAND\"></label>\n      <label>Means<input id=\"c_means\" placeholder=\"e.g. Branchland (Lincoln County, WV)\"></label>\n      <label>Where it applies (optional)<input id=\"c_scope\"></label>\n      <button class=\"btn\" id=\"add\">Save fix</button></div>` +\n    ((r.corrections || []).map((c) => `<div class=\"card\" style=\"cursor:default\"><div class=\"meta\" style=\"flex:1\"><span class=\"title\">${esc(c.heard)} → ${esc(c.means)}</span><span class=\"small\">${esc(c.scope || \"everywhere\")} · added ${esc(c.created)}</span></div><button class=\"btn danger\" data-del=\"${c.id}\" style=\"height:44px\">Remove</button></div>`).join(\"\") || `<div class=\"empty\">No fixes saved yet.</div>`);\n  $(\"#add\").onclick = async () => { try { await api(\"corrections\", { heard: $(\"#c_heard\").value, means: $(\"#c_means\").value, scope: $(\"#c_scope\").value }); toast(\"Saved\"); showFixes(); } catch (e) { toast(e.message); } };\n  document.querySelectorAll(\"[data-del]\").forEach((b) => (b.onclick = async () => { if (!confirm(\"Remove this fix?\")) return; await api(\"corrections/delete\", { id: Number(b.dataset.del) }); showFixes(); }));\n}\n\n// RADIOS: what the Worker learned about each 🆔 radio ID, and the network map. Your choices win and are never relearned.\n// One sortable table row per radio; filters and sorting run in the page. The network map uses dropdowns of the\n// systems and talkgroups ThinLine lists (daily talkgroup check) plus any the Worker has heard.\nfunction radioRole(x) {\n  if (x.owner_state === \"ignored\") return \"ignored\";\n  if (x.owner_state === \"set\") return x.owner_role || \"unit\";\n  return x.learned_role || \"unsure\";\n}\nfunction radioLabel(x, unitLabels) {\n  if (x.owner_state === \"ignored\") return { t: \"(ignored)\", cls: \"small\" };\n  if (x.owner_state === \"set\") return { t: \"✔ \" + (x.owner_label || (x.owner_role === \"dispatch\" ? \"Dispatch\" : \"\")), cls: \"\" };\n  if (x.learned_role === \"dispatch\") return { t: \"~Dispatch\", cls: \"\" };\n  if (x.learned_role === \"unit\") return { t: \"~\" + x.learned_label + (unitLabels ? \"\" : \" (shadow)\"), cls: unitLabels ? \"\" : \"small\" };\n  return { t: \"\", cls: \"small\" };\n}\nasync function showRadios() {\n  setHeader(\"Radios\", false, true);\n  const rf = (state.rf = state.rf || { q: \"\", net: \"\", sys: \"\", tg: \"\", role: \"\", sort: \"heard\", dir: -1 });\n  const [r, ch] = await Promise.all([api(\"radios\"), state.rch ? Promise.resolve(state.rch) : api(\"radios/channels\").catch(() => ({ systems: [], talkgroups: [] }))]);\n  state.rch = ch;\n  const t = r.totals || {}, all = r.radios || [];\n  const sysName = new Map((ch.systems || []).map((s) => [String(s.ref), s.label]));\n  const tgName = new Map((ch.talkgroups || []).map((g) => [g.key, g.label]));\n  const ruleText = (rule) => { const [s, g] = rule.split(\"/\"); return `${esc(sysName.get(s) || \"System \" + s)} [${esc(s)}]` + (g ? ` / ${esc(tgName.get(rule) || \"talkgroup \" + g)} [${esc(g)}]` : \" (whole system)\"); };\n  const uniq = (xs) => [...new Set(xs.filter(Boolean))].sort((a, b) => String(a).localeCompare(String(b)));\n  const nets = uniq(all.map((x) => x.network)), systems = uniq(all.map((x) => x.system));\n  const tgOpts = new Map();\n  // With a System picked, the Talkgroup filter lists only that system's talkgroups (and drops a choice from another system).\n  const sysRefs = new Set(rf.sys ? all.filter((x) => x.system === rf.sys).flatMap((x) => x.talkgroups.map((g) => g.tg.split(\"/\")[0])) : []);\n  for (const x of all) for (const g of x.talkgroups) if (!tgOpts.has(g.tg) && (!rf.sys || sysRefs.has(g.tg.split(\"/\")[0]))) tgOpts.set(g.tg, g.label || tgName.get(g.tg) || g.tg);\n  if (rf.tg && !tgOpts.has(rf.tg)) rf.tg = \"\";\n  const opt = (v, l, cur) => `<option value=\"${esc(v)}\" ${cur === v ? \"selected\" : \"\"}>${esc(l)}</option>`;\n  const sel = (id, label, cur, list) => `<select id=\"${id}\" aria-label=\"${label}\">${opt(\"\", label + \": all\", cur)}${list.map(([v, l]) => opt(v, l, cur)).join(\"\")}</select>`;\n  const COLS = [[\"unit_ref\", \"ID\"], [\"label\", \"Label\"], [\"role\", \"Role\"], [\"network\", \"Network\"], [\"system\", \"System\"], [\"tg\", \"Top talkgroup\"], [\"heard\", \"Heard\"], [\"last\", \"Last heard\"], [\"\", \"\"]];\n  const val = (x, c) => c === \"label\" ? radioLabel(x, r.unitLabels).t : c === \"role\" ? radioRole(x) : c === \"tg\" ? ((x.talkgroups[0] || {}).label || \"\") : c === \"last\" ? x.last_ms : c === \"unit_ref\" ? (Number(x.unit_ref) || x.unit_ref) : x[c];\n  let rows = all.filter((x) => (!rf.net || x.network === rf.net) && (!rf.sys || x.system === rf.sys) && (!rf.tg || x.talkgroups.some((g) => g.tg === rf.tg)) && (!rf.role || (rf.role === \"owner\" ? !!x.owner_state : radioRole(x) === rf.role)));\n  if (rf.q) { const q = rf.q.toLowerCase(); rows = rows.filter((x) => [x.unit_ref, x.network, x.system, x.learned_label, x.owner_label, ...x.talkgroups.map((g) => g.label)].some((v) => String(v || \"\").toLowerCase().includes(q))); }\n  rows.sort((a, b) => { const va = val(a, rf.sort), vb = val(b, rf.sort); return (typeof va === \"number\" && typeof vb === \"number\" ? va - vb : String(va ?? \"\").localeCompare(String(vb ?? \"\"))) * rf.dir; });\n  const shown = rows.slice(0, 500);\n  const act = (x, a, l, cls) => `<button class=\"rbtn ${cls || \"\"}\" data-k=\"${esc(x.k)}\" data-a=\"${a}\">${l}</button>`;\n  const tr = (x) => {\n    const lb = radioLabel(x, r.unitLabels), g = x.talkgroups[0];\n    const learnedTgs = x.learned_role === \"dispatch\" && !x.owner_state ? \" on \" + x.learned_tgs.map((tg) => (x.talkgroups.find((y) => y.tg === tg) || {}).label || tg).join(\", \") : \"\";\n    return `<tr title=\"${esc(x.talkgroups.map((y) => (y.label || y.tg) + \" ×\" + y.n).join(\" · \") + (x.says.length ? \" · says \" + x.says.join(\", \") : \"\"))}\">\n      <td><button class=\"rbtn rid\" data-lines=\"${esc(x.k)}\" title=\"Show this radio's transcripts\">${esc(x.unit_ref)} ▸</button></td><td class=\"${lb.cls}\">${esc(lb.t)}<span class=\"small\">${esc(learnedTgs)}</span></td><td>${esc(radioRole(x))}</td>\n      <td>${esc(x.network)}</td><td>${esc(x.system || \"\")}</td><td>${esc(g ? (g.label || g.tg) + \" ×\" + g.n : \"\")}</td><td style=\"text-align:right\">${x.heard}</td><td class=\"small\">${esc(x.last)}</td>\n      <td style=\"white-space:nowrap\">${!x.owner_state && x.learned_role ? act(x, \"confirm\", \"Confirm\") : \"\"}${act(x, \"rename\", \"Rename\")}${x.owner_state !== \"ignored\" ? act(x, \"ignore\", \"Ignore\", \"danger\") : \"\"}${x.owner_state ? act(x, \"reset\", \"Relearn\") : \"\"}</td></tr>`;\n  };\n  const sugg = (r.suggestions || []).map((s, i) => `<div class=\"small\" style=\"padding:8px 0;border-top:1px solid var(--line2)\"><b>${esc(s.from)}</b> and <b>${esc(s.into)}</b> share ${s.shared} radios (${s.examples.map(esc).join(\", \")}…). Heard on ${esc(s.from)}: ${s.talkgroups.map((g) => esc(g.label || g.tg)).join(\", \") || \"?\"}; on ${esc(s.into)}: ${(s.intoTalkgroups || []).map((g) => esc(g.label || g.tg)).join(\", \") || \"?\"}.\n      <button class=\"rbtn\" data-sugg=\"${i}\">Merge those talkgroups…</button></div>`).join(\"\");\n  const sysList = ch.systems || [];\n  const tgsOf = (sr) => (ch.talkgroups || []).filter((g) => g.key.split(\"/\")[0] === sr);\n  $(\"#main\").innerHTML = `\n    <div class=\"box\"><div class=\"small\">${r.on ? \"\" : \"<b>Learning is off (RADIO_LEARN=off).</b> \"}${t.radios || 0} radios · ${t.dispatch || 0} learned dispatch · ${t.units || 0} learned units · ${t.owner || 0} set by you.\n      \"~\" labels are learned: dispatch ones go to the bot, unit ones ${r.unitLabels ? \"too\" : \"stay here until RADIO_UNIT_LABELS=on\"}. Labels never appear in posts.</div></div>\n    <details class=\"box\" ${state.rmapOpen || !(r.networks || []).length ? \"open\" : \"\"} id=\"rmap\"><summary style=\"cursor:pointer;font-weight:600\">Network map (${(r.networks || []).length} rule${(r.networks || []).length === 1 ? \"\" : \"s\"})${(r.suggestions || []).length ? \" · \" + r.suggestions.length + \" suggestion(s)\" : \"\"}</summary>\n      <div class=\"small\">Radio IDs belong to the radio network, not the ThinLine system. Pick a system (and optionally one talkgroup) and give its network a name. A talkgroup rule beats a system rule; anything unmapped is its own network. Map first: a change restarts learning for those channels.${ch.fromThinLine ? \"\" : \" (Only systems the Worker has heard are listed until the daily talkgroup check runs.)\"}</div>\n      ${(r.networks || []).map((n) => `<div class=\"row\" style=\"gap:8px;align-items:center\"><span style=\"flex:1\">${ruleText(n.rule)} → <b>${esc(n.network)}</b></span><button class=\"rbtn danger\" data-rmnet=\"${esc(n.rule)}\">Remove</button></div>`).join(\"\")}\n      <div class=\"row\" style=\"gap:8px;flex-wrap:wrap\">\n        <select id=\"n_sys\" style=\"flex:2;min-width:180px\"><option value=\"\">System…</option>${sysList.map((s) => `<option value=\"${esc(s.ref)}\">${esc((s.label || \"System\") + \" [\" + s.ref + \"]\")}</option>`).join(\"\")}</select>\n        <select id=\"n_tg\" style=\"flex:2;min-width:180px\" disabled><option value=\"\">Whole system</option></select>\n        <input id=\"n_net\" list=\"n_nets\" placeholder=\"Network, e.g. WVSIRN\" style=\"flex:1;min-width:140px\"><datalist id=\"n_nets\">${uniq((r.networks || []).map((n) => n.network)).map((n) => `<option value=\"${esc(n)}\">`).join(\"\")}</datalist>\n        <button class=\"btn\" id=\"n_add\">Add</button></div>\n      ${sugg}</details>\n    <div class=\"row\" style=\"gap:8px;flex-wrap:wrap\">\n      <input id=\"rq\" placeholder=\"Search\" value=\"${esc(rf.q)}\" style=\"flex:1;min-width:140px\">\n      ${sel(\"rnet\", \"Network\", rf.net, nets.map((n) => [n, n]))}\n      ${sel(\"rsys\", \"System\", rf.sys, systems.map((n) => [n, n]))}\n      ${sel(\"rtg\", \"Talkgroup\", rf.tg, [...tgOpts].sort((a, b) => String(a[1]).localeCompare(String(b[1]))))}\n      ${sel(\"rrole\", \"Role\", rf.role, [[\"dispatch\", \"Dispatch\"], [\"unit\", \"Unit\"], [\"unsure\", \"Not sure yet\"], [\"ignored\", \"Ignored\"], [\"owner\", \"Set by you\"]])}\n    </div>\n    <div class=\"small\">${rows.length} of ${all.length} radios${rows.length > shown.length ? \" (first 500 shown)\" : \"\"}. Tap a column to sort; tap an ID for what that radio said; hover a row for all its talkgroups and the numbers it says.\n      <button class=\"rbtn\" id=\"rexp\">Download labels (CSV)</button><button class=\"rbtn\" id=\"rexpall\">…with learned</button></div>\n    <div class=\"rtable\"><table><thead><tr>${COLS.map(([c, l]) => c ? `<th data-sort=\"${c}\">${l}${rf.sort === c ? (rf.dir > 0 ? \" ▲\" : \" ▼\") : \"\"}</th>` : \"<th></th>\").join(\"\")}</tr></thead>\n      <tbody>${shown.map(tr).join(\"\") || `<tr><td colspan=\"9\" class=\"empty\">${all.length ? \"No radios match.\" : \"No radios yet. They appear a few minutes after traffic with radio IDs comes in.\"}</td></tr>`}</tbody></table></div>`;\n  $(\"#rmap\").ontoggle = () => { state.rmapOpen = $(\"#rmap\").open; };\n  // Transcripts: tap a radio ID to open its recent lines under its row (from the Worker's own saved batches).\n  document.querySelectorAll(\"[data-lines]\").forEach((b) => (b.onclick = async () => {\n    const trEl = b.closest(\"tr\"), next = trEl.nextElementSibling;\n    if (next && next.classList.contains(\"rlines\")) { next.remove(); b.textContent = b.textContent.replace(\"▾\", \"▸\"); return; }\n    b.disabled = true;\n    try {\n      const d = await api(\"radios/lines?k=\" + encodeURIComponent(b.dataset.lines));\n      const row = document.createElement(\"tr\"); row.className = \"rlines\";\n      row.innerHTML = `<td colspan=\"9\" style=\"white-space:normal;background:var(--card2)\">${(d.lines || []).map((l) => `<div style=\"padding:4px 0\"><span class=\"small\">${esc(l.when)} · ${esc(l.channel)}${l.kind === \"alert\" ? \" · alert\" : \"\"}</span><br>${esc(l.text)}</div>`).join(\"\") || `<div class=\"small\">No saved lines from this radio in the last ${d.keep_days} days (only alerts and radio batches the Worker saved are kept; short lines are left out of batches).</div>`}</td>`;\n      trEl.after(row); b.textContent = b.textContent.replace(\"▸\", \"▾\");\n    } catch (e) { toast(e.message, 6000); }\n    b.disabled = false;\n  }));\n  const dl = async (learned) => {\n    try {\n      const r2 = await fetch(API + \"radios/export\" + (learned ? \"?learned=1\" : \"\"), { headers: { \"X-Scribe\": \"1\" } });\n      if (!r2.ok) throw new Error(\"export failed (HTTP \" + r2.status + \")\");\n      const a = document.createElement(\"a\"); a.href = URL.createObjectURL(await r2.blob()); a.download = learned ? \"radio-labels-all.csv\" : \"radio-labels.csv\"; a.click();\n    } catch (e) { toast(e.message, 6000); }\n  };\n  $(\"#rexp\").onclick = () => dl(false); $(\"#rexpall\").onclick = () => dl(true);\n  $(\"#rq\").onchange = () => { rf.q = $(\"#rq\").value.trim(); showRadios(); };\n  for (const [id, key] of [[\"rnet\", \"net\"], [\"rsys\", \"sys\"], [\"rtg\", \"tg\"], [\"rrole\", \"role\"]]) $(\"#\" + id).onchange = () => { rf[key] = $(\"#\" + id).value; showRadios(); };\n  document.querySelectorAll(\"th[data-sort]\").forEach((th) => (th.onclick = () => { const c = th.dataset.sort; rf.dir = rf.sort === c ? -rf.dir : ([\"heard\", \"last\"].includes(c) ? -1 : 1); rf.sort = c; showRadios(); }));\n  $(\"#n_sys\").onchange = () => {\n    const sr = $(\"#n_sys\").value, list = sr ? tgsOf(sr) : [];\n    $(\"#n_tg\").innerHTML = `<option value=\"\">Whole system</option>` + list.map((g) => `<option value=\"${esc(g.key)}\">${esc((g.label || \"Talkgroup\") + \" [\" + g.key.split(\"/\")[1] + \"]\")}</option>`).join(\"\");\n    $(\"#n_tg\").disabled = !sr;\n  };\n  const net = async (body) => { try { await api(\"radios/network\", body); toast(\"Saved\"); showRadios(); } catch (e) { toast(e.message, 6000); } };\n  $(\"#n_add\").onclick = () => { const rule = $(\"#n_tg\").value || $(\"#n_sys\").value; if (!rule) return toast(\"Pick a system first\"); net({ rule, network: $(\"#n_net\").value.trim() }); };\n  document.querySelectorAll(\"[data-rmnet]\").forEach((b) => (b.onclick = () => { if (confirm(\"Remove this rule? Those channels go back to their own network and start learning again.\")) net({ rule: b.dataset.rmnet, remove: true }); }));\n  document.querySelectorAll(\"[data-sugg]\").forEach((b) => (b.onclick = async () => {\n    const s = r.suggestions[Number(b.dataset.sugg)];\n    const named = [s.into, s.from].find((n) => !n.startsWith(\"sys:\")) || \"\";\n    const name = prompt(\"Network these talkgroups share (e.g. WVSIRN). Only the talkgroups listed are mapped; add a whole-system rule yourself if the whole system is on it:\", named);\n    if (!name) return;\n    try {\n      for (const g of [...s.talkgroups, ...(s.intoTalkgroups || [])]) if (!(r.networks || []).some((n) => n.rule === g.tg && n.network === name)) await api(\"radios/network\", { rule: g.tg, network: name });\n      toast(\"Mapped\"); showRadios();\n    } catch (e) { toast(e.message, 6000); }\n  }));\n  document.querySelectorAll(\"[data-a]\").forEach((b) => (b.onclick = async () => {\n    const body = { k: b.dataset.k, action: b.dataset.a };\n    if (body.action === \"rename\") { const l = prompt(\"Unit or role for this radio (e.g. Medic 5, Engine 8, Dispatch). Never a person's name:\", \"\"); if (!l) return; body.label = l; }\n    try { await api(\"radios/set\", body); toast(\"Saved\"); showRadios(); } catch (e) { toast(e.message, 6000); }\n  }));\n}\n\nasync function showPrayers(quiet, refresh, scan) {\n  const r = await api(\"prayers\" + (refresh ? \"?refresh=1\" : scan ? \"?scan=\" + scan : \"\"));\n  const sig = JSON.stringify(r); if (quiet && sig === state.prSig) return; state.prSig = sig;\n  setHeader(\"Prayer meter\", false, true);\n  const pct = (x) => (x.c ? Math.round((100 * x.p) / x.c) + \"% of comments\" : \"no comments yet\");\n  const stat = (label, x) => `<div class=\"box\" style=\"flex:1;align-items:center;gap:2px\"><div class=\"small\">${label}</div><div style=\"font-size:30px;font-weight:700\">🙏 ${x.p}</div><div class=\"small\">${pct(x)}</div></div>`;\n  $(\"#main\").innerHTML = `\n    <div class=\"row\">${stat(\"Today\", r.today)}${stat(\"7 days\", r.week)}</div>\n    ${stat(\"All time\", r.all)}\n    <h2>Most prayed for</h2>\n    ${(r.top || []).map((t, i) => `<div class=\"card\" style=\"cursor:default\"><div class=\"meta\"><span class=\"kicker\">#${i + 1} · ${esc(t.when)}</span><span class=\"title\">${esc(t.title)}</span><span class=\"small\">🙏 ${t.prayers} of ${t.comments} comments</span></div></div>`).join(\"\") || `<div class=\"empty\">No prayers counted yet.</div>`}\n    <h2>Prayers per post, by call type</h2>\n    ${(r.types || []).map((t) => `<div class=\"ver\">${esc(t.type)} · 🙏 ${(t.prayers / t.posts).toFixed(1)} per post · ${t.posts} post${t.posts === 1 ? \"\" : \"s\"}</div>`).join(\"\") || `<div class=\"small\">Nothing yet.</div>`}\n    <div class=\"small\">Last checked ${esc(r.last || \"never\")}. Counts only, no names or comment text are kept.</div>\n    <button class=\"btn\" id=\"prnow\">Check now</button>\n    <div class=\"box small\">${!r.scan ? \"All time counts posts from the last few days until you scan the Page's older posts.\"\n      : r.scan.running ? `Scanning older posts: ${r.scan.posts} so far${r.scan.oldest ? \", back to \" + esc(r.scan.oldest) : \"\"}. About 25 posts a minute; this page updates on its own.`\n      : `Scanned ${r.scan.posts} posts${r.scan.oldest ? \", back to \" + esc(r.scan.oldest) : \"\"}.`}\n      ${r.scan && r.scan.running ? `<button class=\"btn\" id=\"prscan\" data-a=\"stop\">Stop scanning</button>` : `<button class=\"btn\" id=\"prscan\" data-a=\"start\">${r.scan ? \"Scan again\" : \"Count all past posts\"}</button>`}</div>`;\n  $(\"#prscan\").onclick = async () => { const a = $(\"#prscan\").dataset.a; if (a === \"start\" && !confirm(\"Count prayers on every older post? It runs in the background, about 25 posts a minute.\")) return; try { await showPrayers(false, false, a); toast(a === \"start\" ? \"Scan started\" : \"Scan stopped\"); } catch (e) { toast(e.message, 6000); } };\n  $(\"#prnow\").onclick = async () => { $(\"#prnow\").disabled = true; try { await showPrayers(false, true); toast(\"Counted\"); } catch (e) { toast(e.message, 6000); $(\"#prnow\").disabled = false; } };\n}\n\n// 📊 Post stats: averages per group (posts at least a day old) and each post's numbers. Read-only.\nasync function showStats(quiet, refresh) {\n  state.stBy = state.stBy || \"variant\"; state.stDays = state.stDays || 14;\n  const r = await api(`stats?by=${state.stBy}&days=${state.stDays}${refresh ? \"&refresh=1\" : \"\"}`);\n  const sig = JSON.stringify(r); if (quiet && sig === state.stSig) return; state.stSig = sig;\n  setHeader(\"Post stats\", false, true);\n  document.querySelector(\".wrap\").classList.add(\"wide\");\n  const n = (x, d) => (x == null ? \"–\" : d ? Number(x).toFixed(d) : Math.round(x).toLocaleString());\n  const opt = (v, l, cur) => `<option value=\"${v}\" ${String(cur) === String(v) ? \"selected\" : \"\"}>${l}</option>`;\n  const money = r.summary.some((g) => g.earnings_total != null);\n  $(\"#main\").innerHTML = `\n    <div class=\"row\" style=\"gap:8px;flex-wrap:wrap\">\n      <select id=\"stby\">${[[\"variant\", \"Image + link\"], [\"image\", \"Image\"], [\"link_comment\", \"Link placement\"], [\"type\", \"Call type\"], [\"hour\", \"Time of day\"], [\"day\", \"Day\"]].map(([v, l]) => opt(v, l, state.stBy)).join(\"\")}</select>\n      <select id=\"stdays\">${[7, 14, 30, 90].map((d) => opt(d, d + \" days\", state.stDays)).join(\"\")}</select>\n      <button class=\"btn\" id=\"stnow\" style=\"width:auto\">Check now</button>\n    </div>\n    <h2>Average per post (posts at least ${r.min_age_hours} h old)</h2>\n    <div class=\"rtable\"><table><thead><tr><th>Group</th><th>Posts</th><th>Reach</th><th>Median reach</th><th>Views</th><th>Reactions</th><th>Comments</th><th>Shares</th><th>Link clicks</th><th>Eng./100 reached</th>${money ? \"<th>Earnings</th>\" : \"\"}</tr></thead><tbody>\n      ${r.summary.map((g) => `<tr><td>${esc(g.group)}</td><td>${g.posts}</td><td>${n(g.avg.reach)}</td><td>${n(g.median_reach)}</td><td>${n(g.avg.views)}</td><td>${n(g.avg.reactions, 1)}</td><td>${n(g.avg.comments, 1)}</td><td>${n(g.avg.shares, 1)}</td><td>${n(g.avg.link_clicks, 1)}</td><td>${n(g.engagement_per_100_reached, 2)}</td>${money ? `<td>${n(g.earnings_total, 2)}</td>` : \"\"}</tr>`).join(\"\") || `<tr><td colspan=\"11\" class=\"empty\">No posts old enough yet.</td></tr>`}\n    </tbody></table></div>\n    <h2>Posts</h2>\n    <div class=\"rtable\"><table><thead><tr><th>Published</th><th>Post</th><th>Image</th><th>Link</th><th>Reach</th><th>Views</th><th>Reactions</th><th>Comments</th><th>Shares</th><th>Link clicks</th>${money ? \"<th>Earnings</th>\" : \"\"}</tr></thead><tbody>\n      ${r.posts.map((p) => `<tr title=\"${esc(p.error || \"checked \" + (p.checked || \"never\"))}\"><td>${esc(p.published)}</td><td><a href=\"#post-${p.id}\">${esc(p.title.slice(0, 60))}</a></td><td>${esc(p.image)}${p.variant === \"inferred\" ? \"*\" : \"\"}</td><td>${p.link_comment ? \"comment\" : \"post\"}</td><td>${n(p.reach)}</td><td>${n(p.views)}</td><td>${n(p.reactions)}</td><td>${n(p.comments)}</td><td>${n(p.shares)}</td><td>${n(p.link_clicks)}</td>${money ? `<td>${n(p.earnings, 2)}</td>` : \"\"}</tr>`).join(\"\") || `<tr><td colspan=\"11\" class=\"empty\">No stats yet. Posts are read every 15 minutes.</td></tr>`}\n    </tbody></table></div>\n    <div class=\"small\">Reach = unique viewers (post_total_media_view_unique), views = post_media_view. * = published before tracking, image read from the photo's shape. Earnings: ${esc(r.earnings)}.\n    Last check: ${r.last_check ? esc(r.last_check.at + \" · \" + r.last_check.read + \" read\" + (r.last_check.error ? \" · \" + r.last_check.error : \"\") + (r.last_check.skipped_metrics && r.last_check.skipped_metrics.length ? \" · skipped: \" + r.last_check.skipped_metrics.join(\", \") : \"\")) : \"none yet\"}.\n    Call type moves reach far more than the image does: compare formats within a call type before deciding.</div>`;\n  $(\"#stby\").onchange = (e) => { state.stBy = e.target.value; showStats(); };\n  $(\"#stdays\").onchange = (e) => { state.stDays = Number(e.target.value); showStats(); };\n  $(\"#stnow\").onclick = async () => { $(\"#stnow\").disabled = true; try { await showStats(false, true); toast(\"Checked\"); } catch (e) { toast(e.message, 6000); $(\"#stnow\").disabled = false; } };\n}\n\nasync function showLogs(quiet) {\n  setHeader(\"Run logs\", false, true);\n  const r = await api(\"runlogs\");\n  const sig = JSON.stringify(r.runlogs || []); if (quiet && sig === state.logSig) return; state.logSig = sig;\n  $(\"#main\").innerHTML = `<div class=\"log\"><a href=\"/review/setup\">⚙️ Setup check</a>: what's connected, what the ThinLine key can hear, and talkgroup changes.</div>` + ((r.runlogs || []).map((l) => `<div class=\"log\">${esc(l.text)}</div>`).join(\"\") || `<div class=\"empty\">No run logs yet.</div>`);\n}\nroute();\n</script>\n</body>\n</html>\n";

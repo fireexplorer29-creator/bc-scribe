@@ -42,13 +42,36 @@ assert.ok(fired.length >= 1, "next run started right away because work is waitin
 // Tones-only alerts (unreadable transcript) ride along without counting toward RUN_MAX_ITEMS.
 sq.prepare("UPDATE items SET status = 'done' WHERE status = 'new'").run();
 const t0 = Date.now() + 100;
-for (let i = 0; i < 4; i++) sq.prepare("INSERT INTO items (kind, call_id, created_at, status, body) VALUES ('alert', ?1, ?2, 'new', ?3)").run("t" + i, t0 + i, "🚨 Cabell / EMS\n📻 \"(tones were sent, but the transcript was unreadable: empty)\"");
+for (let i = 0; i < 4; i++) sq.prepare("INSERT INTO items (kind, call_id, created_at, status, body) VALUES ('alert', ?1, ?2, 'new', ?3)").run("t" + i, t0 + i, (i % 2 ? "🚨 Cabell / EMS\n📻 \"(tones were sent, but the transcript was unreadable: empty)\"" : "🚨 Cabell / EMS\n📻 \"(tones were sent; no transcript came through within 2 minutes)\""));
 for (let i = 0; i < 4; i++) sq.prepare("INSERT INTO items (kind, call_id, created_at, status, body) VALUES ('alert', ?1, ?2, 'new', ?3)").run("a" + i, t0 + 10 + i, "🚨 Cabell / Fire\n📻 \"MVA WITH INJURY " + i + "\"");
 const w2 = await tool("get_work", {});
-assert.equal(w2.new_alerts.length, 7, "4 tones-only + 3 counted alerts");
+assert.equal(w2.new_alerts.length, 7, "4 tones-only (both wordings) + 3 counted alerts");
 assert.equal(w2.new_alerts.filter((x) => /MVA/.test(x.text)).length, 3);
 assert.equal(w2.more_waiting, true, "the fourth real alert still waits");
 const w3 = await tool("get_work", { max_items: 10 });
 assert.equal(w3.new_alerts.length, 8);
 assert.equal(w3.more_waiting, false);
 console.log("shortruns ok");
+
+// MODULE HINTS: items whose text needs modules/mile-markers.md carry hints ["mile marker"]; others carry none.
+{
+  const base = Date.now() + 1e6;
+  const texts = {
+    "64 EASTBOUND AT THE 181 TWO VEHICLES": true,
+    "MVA I-64 WESTBOUND MILE MARKER 172": true,
+    "CRASH ON THE 185 EXIT RAMP": true,
+    "TREE DOWN ABOUT 2 MILES UP RITTER HOLLOW": true,
+    "UNITS RESPOND ROUTE 23 MM 12": true,
+    "181 YARD IN THE MEDIAN": true,
+    "STRUCTURE FIRE 1200 WINCHESTER AVENUE": false,
+    "CHEST PAIN AT THE 2 STORY HOUSE ON MAIN STREET": false,
+  };
+  sq.prepare("UPDATE items SET status = 'done'").run();
+  let n = 0;
+  for (const t of Object.keys(texts)) sq.prepare("INSERT INTO items (kind, call_id, created_at, status, body, urgent) VALUES ('alert', ?1, ?2, 'new', ?3, 0)").run("h" + n, base + n++, t);
+  const wh = await tool("get_work", { max_items: 20 });
+  assert.equal(wh.new_alerts.length, Object.keys(texts).length);
+  for (const a of wh.new_alerts) assert.equal(!!(a.hints && a.hints.includes("mile marker")), texts[a.text], "hint for: " + a.text);
+  assert.ok(!("hints" in wh.new_alerts.find((a) => a.text.startsWith("STRUCTURE"))), "no empty hints field");
+}
+console.log("module hints ok");

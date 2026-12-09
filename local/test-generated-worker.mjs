@@ -40,7 +40,9 @@ try {
     if (name === "posts") {
       updated = updated.replaceAll("Structure Fire · X\\nY · Z", "Structure Fire · X · Brazoria County, TX · Dec 6, 2026, 10:00 AM")
         .replaceAll("Structure Fire · Q\\nY · Z", "Structure Fire · Q · Brazoria County, TX · Dec 6, 2026, 10:00 AM")
-        .replaceAll("Vehicle Crash · Q\\n\\n", "Vehicle Crash · Q · Brazoria County, TX · Dec 6, 2026, 10:00 AM\\n\\n");
+        .replaceAll("Vehicle Crash · Q\\n\\n", "Vehicle Crash · Q · Brazoria County, TX · Dec 6, 2026, 10:00 AM\\n\\n")
+        .replaceAll("Vehicle Crash · R\\n\\n", "Vehicle Crash · R · Brazoria County, TX · Dec 6, 2026, 10:00 AM\\n\\n")
+        .replaceAll("Shooting · Q\\n\\n", "Shooting · Q · Brazoria County, TX · Dec 6, 2026, 10:00 AM\\n\\n");
     }
     if (name === "security") {
       updated = updated.replace("Structure Fire · ${s}\\nMain Street · Nov 27, 2026, 3:00 AM", "Structure Fire · ${s} · Brazoria County, TX · Nov 27, 2026, 3:00 AM")
@@ -52,6 +54,21 @@ try {
     }
     writeFileSync(path, updated + (name === "mapfill" ? "\n" + readFileSync(join(root, "local/test-classification-gate.mjs"), "utf8") : ""));
   }
+
+  const urgentPath = join(temporary, "tests/urgentrun.mjs");
+  const urgent = readFileSync(urgentPath, "utf8")
+    .replace('const env = { DB, SEEN,', 'const env = { DB, SEEN, COVERAGE_COUNTIES: "Brazoria County, TX", AUTO_POST_COUNTIES: "Brazoria County, TX", CATEGORY_STRUCTURE_FIRE: "auto", CATEGORY_CRASH_INJURY: "auto",')
+    .replaceAll("Ashland, Boyd County, KY", "Alvin, Brazoria County, TX")
+    .replace('const pf = await tool("post_create", {', 'const pf = await tool("post_create", { category: "structure_fire",')
+    .replace('const pc = await tool("post_create", {', 'const pc = await tool("post_create", { category: "crash_injury",');
+  writeFileSync(urgentPath, urgent);
+
+  // The stock suite covers NWS publishing. BC keeps official alerts in review.
+  const nwsPath = join(temporary, "tests/nws.mjs");
+  const nws = readFileSync(nwsPath, "utf8");
+  const liveAssertions = nws.indexOf('assert.equal(p1.state, "published")');
+  if (liveAssertions < 0) throw new Error("Missing upstream NWS publishing fixture");
+  writeFileSync(nwsPath, nws.slice(0, liveAssertions) + 'assert.equal(p1.state, "draft");\nassert.equal(published.length, 0);\n');
 
   // The upstream train unit test directly calls autoPostHold. Give its temporary
   // copy valid BC geography so it still exercises the original train safety rule.

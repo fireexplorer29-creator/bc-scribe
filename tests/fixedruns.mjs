@@ -15,7 +15,9 @@ let fires = 0; globalThis.fetch = async (u) => { if (String(u).startsWith("https
 const slot = 15 * 60000;
 let now = Math.floor(Date.now() / slot) * slot + 2 * 60000; // 2 minutes into a slot
 Date.now = () => now;
-kv.set("wake:last", String(now - 60000)); // already woke in this slot
+// the last wake, in both stores the Worker keeps it in (D1 lock, KV copy)
+const lastWake = (t) => { kv.set("wake:last", String(t)); sq.exec("CREATE TABLE IF NOT EXISTS wake (id INTEGER PRIMARY KEY, last INTEGER NOT NULL)"); sq.prepare("INSERT OR REPLACE INTO wake (id, last) VALUES (1, ?)").run(t); };
+lastWake(now - 60000); // already woke in this slot
 const post = async (id, text) => { await W.fetch(new Request("https://x/", { method: "POST", headers: { "X-Webhook-Secret": "t", "content-type": "application/json" }, body: JSON.stringify({ message: "Boyd / Fire", transcription: text, timestamp: now, metadata: { callId: id, talkgroupLabel: "Fire" } }) }), env, { waitUntil: (p) => p }); await new Promise((r) => setTimeout(r, 50)); };
 const done = () => kv.set("run:done", String(now + 1));
 const flush = async () => { await W.scheduled({}, { ...env, POLL: "off" }, { waitUntil: (p) => p }); await new Promise((r) => setTimeout(r, 80)); };
@@ -50,7 +52,7 @@ now = Math.floor(now / slot) * slot + slot + 10000; await flush();
 assert.ok(fires >= 3, "leftover work runs at the next slot");
 
 // CATCH-UP: work that has already waited a whole slot starts the next run at once (busy hour, 2026-12-03).
-done(); now = Math.floor(now / slot) * slot + 4 * 60000; kv.set("wake:last", String(now - 3 * 60000));
+done(); now = Math.floor(now / slot) * slot + 4 * 60000; lastWake(now - 3 * 60000);
 sq.prepare("UPDATE items SET status = 'new', created_at = ?").run(now - 20 * 60000);
 kv.set("run:kind", "main"); kv.set("run:started", String(now - 30000));
 let f0 = fires;

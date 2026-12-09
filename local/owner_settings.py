@@ -15,7 +15,7 @@ ENUMS = {
 BOUNDS = {"AUTO_POST_DELAY_MINUTES": (1, 120),
           "CRASH_AUTO_POST_DELAY_MINUTES": (1, 120),
           "STORM_END_HOURS": (1, 24)}
-CATEGORIES = set("structure_fire vehicle_fire brush_fire outdoor_burn smoke_investigation gas_leak_hazmat wires_trees_down transformer_arcing crash_injury crash_fire_ems crash_law_only rescue missing_search fight_disturbance burglary_breakin robbery shooting_stabbing weapons_complaint pursuit road_closure public_alert airport_alert train_collision landing_zone".split())
+CATEGORIES = set("structure_fire vehicle_fire brush_fire outdoor_burn smoke_investigation gas_leak hazmat wires_trees_down transformer_arcing crash_injury crash_fire_ems crash_law_only rescue missing_search fight_disturbance burglary_breakin robbery shooting_stabbing weapons_complaint pursuit road_closure public_alert airport_alert train_collision landing_zone".split())
 SENSITIVE = set("medical domestic overdose mental_health death_investigation runaway".split())
 
 
@@ -66,12 +66,16 @@ def validate_work(work):
             raise ValueError("Invalid categories")
         cats = {}
         for key, value in raw["CATEGORIES"].items():
-            if key not in CATEGORIES | SENSITIVE:
+            if key not in CATEGORIES | SENSITIVE and key != "gas_leak_hazmat":
                 continue
             allowed = {"skip", "post"} if key in SENSITIVE else {"skip", "post", "auto", "dry"}
             if not isinstance(value, str) or value not in allowed:
                 raise ValueError("Invalid or restricted category: " + key)
             cats[key] = value
+        legacy_gas = cats.pop("gas_leak_hazmat", None)
+        if legacy_gas is not None:
+            for category in ("gas_leak", "hazmat"):
+                cats.setdefault(category, legacy_gas)
         clean["CATEGORIES"] = cats
     return {**work, "owner_settings": clean}
 
