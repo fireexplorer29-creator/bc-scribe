@@ -4624,7 +4624,7 @@ const stg = (key, group, type, label, help, extra = {}) => ({ key, group, type, 
 const ONOFF = ["on", "off"];
 // The bot's own settings (profiles' LOCALRULES.md SETTINGS and CATEGORIES). get_work hands the ones set here to the bot
 // as owner_settings, and they win over the rules file; one not set here follows LOCALRULES.md (rules: true = no default).
-const BOT_CATEGORIES = ["structure_fire", "vehicle_fire", "brush_fire", "outdoor_burn", "smoke_investigation", "gas_leak_hazmat", "wires_trees_down",
+const BOT_CATEGORIES = ["structure_fire", "vehicle_fire", "brush_fire", "outdoor_burn", "smoke_investigation", "gas_leak", "hazmat", "wires_trees_down",
   "transformer_arcing", "crash_injury", "crash_fire_ems", "crash_law_only", "train_collision", "rescue", "missing_search", "landing_zone",
   "fight_disturbance", "burglary_breakin", "robbery", "shooting_stabbing", "weapons_complaint", "pursuit", "road_closure", "public_alert", "airport_alert"];
 // Sensitive kinds are off unless the owner switches one on, and never auto-post. LOCKED kinds are not settings at all.
@@ -4849,6 +4849,10 @@ function ownerSettings(env) {
     if (!d.rules || val(d.key) == null) continue;
     if (d.category) cats[d.category] = val(d.key); else out[d.key] = val(d.key);
   }
+  // gas_leak_hazmat was split into gas_leak and hazmat (2026-12-09): a value saved under the old name still applies to
+  // whichever of the two has none of its own.
+  const oldGas = val("CATEGORY_GAS_LEAK_HAZMAT");
+  if (oldGas != null) for (const c of ["gas_leak", "hazmat"]) if (cats[c] == null) cats[c] = oldGas;
   if (Object.keys(cats).length) out.CATEGORIES = cats;
   return out;
 }
@@ -4998,6 +5002,7 @@ async function withSettings(env) {
     Object.defineProperty(out, "__base", { value: env, enumerable: false });
     const fromPanel = new Set();
     for (const r of rows) {
+      if (r.key === "CATEGORY_GAS_LEAK_HAZMAT" && !r.secret) { out[r.key] = r.value; continue; } // split category, read by ownerSettings
       if (!panelAllowed(env, r.key)) continue;
       if (r.secret) {
         const { v } = await secretOf(env, r);

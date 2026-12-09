@@ -246,6 +246,14 @@ assert.equal(os.AUTO_POST_COUNTIES, "Scioto County, OH; Pike County, KY");
 assert.equal(os.DRAFT_ONLY_COUNTIES, "every county not in AUTO_POST_COUNTIES");
 assert.ok(!("SERIOUS_AUTO_POST" in os), "a rule not set here follows LOCALRULES.md");
 assert.ok(!("AUTO_POST_DELAY_MINUTES" in os), "an unset delay never replaces LOCALRULES.md's");
+// gas_leak_hazmat was split in two: a value saved under the old name applies to both new categories unless they have their own.
+sq.prepare("INSERT INTO settings (key, value, secret, updated_at, updated_by) VALUES ('CATEGORY_GAS_LEAK_HAZMAT', 'skip', 0, 1, 'owner')").run();
+r = await save({ CATEGORY_HAZMAT: "auto" });
+assert.equal(r[0], 200, JSON.stringify(r));
+const osg = (await mcp("get_work")).owner_settings;
+assert.equal(osg.CATEGORIES.gas_leak, "skip");
+assert.equal(osg.CATEGORIES.hazmat, "auto");
+assert.ok(!("gas_leak_hazmat" in osg.CATEGORIES));
 r = await save({ AUTO_POST_COUNTIES: null });
 const os2 = (await mcp("get_work")).owner_settings;
 assert.ok(!("AUTO_POST_COUNTIES" in os2) && !("DRAFT_ONLY_COUNTIES" in os2), "no county list set: LOCALRULES.md's list applies, never 'all'");

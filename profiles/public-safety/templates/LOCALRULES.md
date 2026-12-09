@@ -59,7 +59,8 @@ post = a private draft for review · auto = a draft that may auto-post when AUTO
 - brush_fire: post
 - outdoor_burn: skip        (burns are still posted when spreading or threatening a structure: BURNS)
 - smoke_investigation: post
-- gas_leak_hazmat: post
+- gas_leak: post            (gas smell, odor or leak; set to auto to auto-post only when it turns serious: an explosion, or people hurt or taken to the hospital, AUTO-POST G)
+- hazmat: post              (chemical, fuel or unknown substance release; set to auto to auto-post once a unit on scene confirms it, AUTO-POST F)
 - wires_trees_down: post    (storm mode rolls these into one post)
 - transformer_arcing: post
 - crash_injury: post        (try dry before auto: crashes auto-post only when dispatched with a location reference)
