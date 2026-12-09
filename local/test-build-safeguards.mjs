@@ -47,8 +47,8 @@ try {
 
   const original = readFileSync(source, "utf8");
   const changed = original.replace(
-    "function localTime(ms)",
-    "function localTime(timestamp)"
+    "function panelAllowed(env, key)",
+    "function panelAllowed(env, setting)"
   );
 
   assert.notEqual(changed, original);

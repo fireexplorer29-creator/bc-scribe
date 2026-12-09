@@ -3,6 +3,14 @@ from owner_settings import validate_work, guard_post_schedule
 
 
 class OwnerSettingsTests(unittest.TestCase):
+    def test_legacy_gas_setting_defaults_to_split_categories(self):
+        result = validate_work({"owner_settings": {"CATEGORIES": {
+            "gas_leak_hazmat": "auto", "hazmat": "post"
+        }}})
+        self.assertEqual(result["owner_settings"]["CATEGORIES"], {
+            "gas_leak": "auto", "hazmat": "post"
+        })
+
     def test_missing(self):
         self.assertEqual(validate_work({"new_alerts": []}), {"new_alerts": []})
 

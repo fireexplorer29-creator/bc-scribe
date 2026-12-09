@@ -101,7 +101,11 @@ sq.prepare("UPDATE posts SET created_at = ? WHERE id = ?").run(Date.now() - 2 * 
 const again = await mcp("post_create", { text: C("Ashland, Boyd County, KY", "Crews responded. UPDATE: cleared."), incident_id: 777, auto_post_minutes: 5 });
 assert.equal(again.state, "draft");
 assert.ok(/older than 60/.test(again.held), JSON.stringify(again));
+sq.prepare("INSERT INTO incidents (id, created_at, updated_at, title) VALUES (778, ?1, ?1, 'Fresh crash')").run(Date.now());
 assert.equal((await mcp("post_create", { text: C("Ashland, Boyd County, KY", "Fresh crash."), incident_id: 778, auto_post_minutes: 5 })).state, "scheduled");
+const ghost = await mcp("post_create", { text: C("Ashland, Boyd County, KY", "Another crash."), incident_id: 99999, auto_post_minutes: 5 });
+assert.equal(ghost.state, "draft");
+assert.ok(/not found/.test(ghost.held), JSON.stringify(ghost));
 // 10. an auto-post's push is normal priority even when urgent, and links to the post so it can be held
 let push = null;
 const realFetch = globalThis.fetch;

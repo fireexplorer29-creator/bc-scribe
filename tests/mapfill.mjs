@@ -91,4 +91,12 @@ assert.equal(fb.filter((x) => x.includes("/photos")).length, nPhotos);
 assert.equal(fb.filter((x) => x.includes("/feed")).length, nFeed + 1);
 const lst = await (await W.fetch(new Request("https://x/review/api/list", { headers: { cookie: "scribe_review=rt", "X-Scribe": "1" } }), none, {})).json();
 assert.equal(lst.images, "none");
+// Weather banner data: NWS watches the Worker saw, and the bot's storm tracker.
+const wl0 = await (await W.fetch(new Request("https://x/review/api/list", { headers: { cookie: "scribe_review=rt", "X-Scribe": "1" } }), env, {})).json();
+assert.equal(wl0.weather, null); assert.equal(wl0.storm, null);
+kv.set("wx:latest", "Adams County, OH: level 1, Severe Thunderstorm Watch (until 2:00 AM)");
+await mcp("storm_save", { text: "🌩️ STORM · watching\n4:22 PM | Ross County, OH | Glen Highway | tree down | open\n5:01 PM | Scioto County, OH | State Route 335 | rock in road | cleared" });
+const wl = await (await W.fetch(new Request("https://x/review/api/list", { headers: { cookie: "scribe_review=rt", "X-Scribe": "1" } }), env, {})).json();
+assert.match(wl.weather, /Severe Thunderstorm Watch/);
+assert.equal(wl.storm.calls, 2); assert.match(wl.storm.status, /watching/);
 console.log("mapfill ok");

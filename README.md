@@ -31,6 +31,7 @@ Claude scheduled task ── scribe connector (MCP) ┘
 - [docs/PUBLISHING.md](docs/PUBLISHING.md): publish to Facebook directly, or through Publer (and its limits).
 - [docs/SETTINGS.md](docs/SETTINGS.md): change settings, counties and Facebook Pages on the review page instead of in Cloudflare.
 - [docs/RUNTIMES.md](docs/RUNTIMES.md): run the agent on Claude (the tested setup) or another AI platform.
+- [docs/ROADMAP.md](docs/ROADMAP.md): planned ideas not built yet (other AI platforms...).
 
 ## Repository layout
 | Path | What |

@@ -17,6 +17,7 @@ const calls = [];
 globalThis.fetch = async (u, init = {}) => { u = String(u); calls.push(u);
   const ok = (o) => new Response(JSON.stringify(o));
   if (u.includes("/P/photos")) return ok({ id: "PH", post_id: "P_9" });
+  if (u.includes("/P/feed")) return ok({ id: "P_9" });
   if (u.includes("/P_9/comments")) return ok({ id: "C1" });
   if (u.includes("/insights")) {
     const m = new URL(u).searchParams.get("metric").split(",");
@@ -45,13 +46,13 @@ sq.prepare(`INSERT INTO posts (id, state, text, created_at, updated_at, publishe
 const pub = await api("publish", { id: 9, version: 1 });
 assert.equal(pub.state, "published", JSON.stringify(pub));
 let s9 = sq.prepare("SELECT * FROM post_stats WHERE post_id = 9").get();
-assert.equal(s9.image, "banner"); assert.equal(s9.link_comment, 1); assert.equal(s9.variant_src, "recorded");
+assert.equal(s9.image, "banner · attached"); assert.equal(s9.link_comment, 1); assert.equal(s9.variant_src, "recorded");
 
 await W.scheduled({}, env, { waitUntil: (p) => p }); await new Promise((r) => setTimeout(r, 300));
 s9 = sq.prepare("SELECT * FROM post_stats WHERE post_id = 9").get();
 assert.equal(s9.reach, 600); assert.equal(s9.views, 900); assert.equal(s9.link_clicks, 12); assert.equal(s9.clicks, 40);
 assert.equal(s9.comments, 4, "the Page's own link comment is not counted"); assert.equal(s9.reactions, 50); assert.equal(s9.shares, 3);
-assert.equal(s9.earnings, null); assert.equal(s9.image, "banner", "recorded variant kept");
+assert.equal(s9.earnings, null); assert.equal(s9.image, "banner · attached", "recorded variant kept");
 const s1 = sq.prepare("SELECT * FROM post_stats WHERE post_id = 1").get();
 assert.equal(s1.image, "map tall"); assert.equal(s1.link_comment, 0); assert.equal(s1.variant_src, "inferred"); assert.equal(s1.comments, 2);
 assert.ok(JSON.parse(kv.get("ins:bad")).content_monetization_earnings, "rejected metric remembered");
@@ -69,8 +70,8 @@ assert.ok(st0.summary.length >= 1);
 const mcp = await (await W.fetch(new Request("http://x/mcp/m", { method: "POST", headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "post_stats", arguments: { min_age_hours: 0, group_by: "image" } } }) }), env, {})).json();
 const out = JSON.parse(mcp.result.content[0].text);
-assert.deepEqual(out.summary.map((g) => g.group).sort(), ["banner", "map tall"]);
-assert.equal(out.summary.find((g) => g.group === "banner").link_clicks_per_100_reached, 2);
+assert.deepEqual(out.summary.map((g) => g.group).sort(), ["banner · attached", "map tall"]);
+assert.equal(out.summary.find((g) => g.group === "banner · attached").link_clicks_per_100_reached, 2);
 console.log("insights ok", JSON.stringify(out.summary));
 // An empty insights answer is reported on the post, not left as silent blanks.
 sq.prepare("UPDATE post_stats SET checked_at = 1 WHERE post_id = 9").run(); kv.delete("ins:last"); kv.delete("ins:bad");

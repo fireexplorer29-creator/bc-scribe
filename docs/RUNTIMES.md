@@ -27,6 +27,10 @@ The Worker keeps **one run at a time**: a run counts as in progress from the wak
 
 **No webhook on your platform?** Run the agent on a schedule instead (every 3 to 5 minutes) and leave `CLAUDE_FIRE_URL` unset. A run with nothing new calls `get_work`, sees nothing and writes "No new alerts." Alerts wait up to one interval longer.
 
+**Backup account** (optional): the same main task on a second Claude account, with its own trigger (`CLAUDE_FIRE_URL_BACKUP` / `CLAUDE_FIRE_TOKEN_BACKUP`) and its own connector secret (`MCP_SECRET_BACKUP`). The Worker switches to it when the main account's trigger refuses a wake or a woken run never starts (SETUP.md step 7).
+
+**Urgent runs**: an urgent alert that arrives while a run is going wakes the main task again; that second run's get_work says `run_as: "urgent"` and holds only the urgent alerts. The platform must allow two runs of the task at once (Claude scheduled tasks do); otherwise set Urgent run to off.
+
 **Light runs** (optional): a second, cheaper agent with the same prompt plus "LIGHT RUN." and its own trigger (`CLAUDE_FIRE_URL_LIGHT` / `CLAUDE_FIRE_TOKEN_LIGHT`). The Worker sends routine radio traffic there, and alerts and ongoing incidents to the main agent.
 
 ## The prompt
@@ -40,7 +44,7 @@ The same on every platform; only the wording of the connector name may change:
 2. Claude Code → scheduled tasks: create a task with no schedule. Attach your instance repo and only that connector. Paste the prompt. Main task on a Sonnet-class model; optional light task on a Haiku-class model.
 3. Add an API trigger to each task and save its URL and token as the Worker secrets above.
 
-## Other platforms (not yet tested)
+## Other platforms (not yet tested; planned support is in [ROADMAP.md](ROADMAP.md))
 These should work in principle, since they meet the needs above, but nobody has run TLR Scribe on them yet. If you get one working, please send the steps upstream so this page can list them.
 - **Agent frameworks with remote MCP support** (for example OpenAI's or Google's agent SDKs): run the agent from a small job (GitHub Actions on a schedule, a cron on any machine, or a relay behind the Worker's webhook) with a checkout of your repo for the files and a shell tool for `grep` and Python.
 - **Coding agents run from cron** (CLI agents that read `AGENTS.md` and support MCP): a machine with your repo checked out runs the agent CLI on a timer with the prompt above. This setup has a real shell, so the road tools work as designed.

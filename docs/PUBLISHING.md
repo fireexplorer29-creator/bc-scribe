@@ -9,6 +9,7 @@ The Worker publishes what you approve on the review page, and the scheduled auto
 | API limit | Facebook's limits, far above what a scanner page uses | **100 calls per 2 minutes for your whole Publer account**, shared with anything else that uses it |
 | Speed | Posted in a second or two | **Asynchronous:** upload the image, wait for the job, publish, wait again, then look up the new post (usually 5–20 s) |
 | Updates to live posts | Yes. Edits you made on Facebook are detected first and kept. | Yes, but **edits made directly on Facebook can't be detected**: the next update from the bot replaces them. Edit on the review page instead. |
+| Redrawn map on a live post | **Swapped on Facebook automatically** (and checked) for posts published with an attached photo (`FB_PHOTO_MODE=attach`, the default). Older posts: download the new image from the review page and replace it by hand. | Not swapped: download it from the review page and replace it by hand |
 | Post link on the review page | Always | When Publer returns one |
 | Other networks | Facebook only | Any network you add to `PUBLER_ACCOUNTS` that accepts long posts with an image |
 | Prayer tracker (🙏, optional, `PRAYERS=on`) | Yes | Only if you also set `FB_PAGE_ID` and `FB_PAGE_TOKEN` |
@@ -25,7 +26,7 @@ The Worker publishes what you approve on the review page, and the scheduled auto
    - **Publer workspace ID** (`PUBLER_WORKSPACE`)
    - **Publer account IDs** (`PUBLER_ACCOUNTS`), comma-separated
    - **Publer posts per day** (`PUBLER_DAILY_LIMIT`): your plan's posts per page per day (12, 24 or 36; default 24)
-3. Open `/status`: it should show `publer: ok (N account(s), daily limit …)`.
+3. Open `/review/setup` (Status): it should show `publer: ok (N account(s), daily limit …)`.
 
 ## How it behaves
 - **Publishing:** the map image is imported into Publer from the image Worker's URL. The post then goes out to every account in `PUBLER_ACCOUNTS`. If the image can't be imported, the post goes out as text only.
@@ -48,7 +49,7 @@ One Worker can publish to several Pages of the same Meta app, choosing the Page 
    - Variable `FB_PAGE_COUNTIES_SEOH` = its counties as written in post headers, separated by `;` (`Scioto County, OH; Gallia County, OH`)
    - Variable `FB_PAGE_TITLE_SEOH` (optional) = its name on the review page
 3. Optionally limit the main Page the same way with `FB_PAGE_COUNTIES` (and name it with `FB_PAGE_TITLE`). Left empty, the main Page takes every post no other Page takes.
-4. Open `/review/setup` or `/status`: each Page should show as connected, with its counties.
+4. Open `/review/setup`: each Page should show as connected, with its counties.
 
 How it behaves:
 - **A county on two Pages is posted in full on both** (photo and text), not as a share: Facebook's API can't create a share of another Page's post.

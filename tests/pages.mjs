@@ -13,7 +13,7 @@ const SEEN = { async get(k) { return kv.get(k) ?? null; }, async put(k, v) { kv.
 
 // Fake Graph API: each Page has its own token; a post id carries its Page ("MAINPAGE_1", "SEOHPAGE_2").
 const TOKENS = { MAINPAGE: "tok-main", SEOHPAGE: "tok-seoh" };
-let fbText = {}, fbLog = [], n = 0, failSeoh = false;
+let fbText = {}, fbLog = [], n = 0, failSeoh = false, failStatus = 400;
 globalThis.fetch = async (u, init = {}) => {
   u = String(u);
   if (u.startsWith("https://graph.facebook.com/")) {
@@ -24,7 +24,7 @@ globalThis.fetch = async (u, init = {}) => {
     fbLog.push(`${init.method || "GET"} ${path} ${tok}`);
     if (TOKENS[page] && TOKENS[page] !== tok) return new Response(JSON.stringify({ error: { message: "wrong token for " + page, code: 200 } }), { status: 400 });
     if (path.endsWith("/photos") || path.endsWith("/feed")) {
-      if (page === "SEOHPAGE" && failSeoh) return new Response(JSON.stringify({ error: { message: "temporary", code: 2 } }), { status: 500 });
+      if (page === "SEOHPAGE" && failSeoh) return new Response(JSON.stringify({ error: { message: "temporary", code: 2 } }), { status: failStatus });
       const id = `${page}_${++n}`; fbText[id] = params.get("message"); return new Response(JSON.stringify({ id }));
     }
     if ((init.method || "GET") === "GET") {
@@ -101,6 +101,17 @@ assert.ok(pagesOf(id5).every((r) => r.fb_id && !r.error));
 const live = (await rv("post?id=" + id5))[1];
 assert.equal(live.pages.length, 2);
 assert.ok(live.pages.every((x) => x.url));
+
+// A copy whose failure is unsure (a 5xx: Facebook may have posted it) is never retried, so it can't post twice.
+failSeoh = true; failStatus = 500;
+const idU = (await mcp("post_create", { text: post("Ironton, Lawrence County, OH") })).id;
+assert.equal((await pub(idU))[0], 200);
+failSeoh = false;
+sq.prepare("UPDATE post_pages SET updated_at = 0 WHERE post_id = ?").run(idU);
+await cron();
+const s6 = pagesOf(idU).find((r) => r.page === "SEOH");
+assert.ok(!s6.fb_id && /check the Page/.test(s6.error), "unsure copy not retried: " + JSON.stringify(s6));
+failStatus = 400;
 
 // The setup page checks each extra Page with its own token.
 const setup = async (e) => (await W.fetch(new Request("https://x/review/setup", { headers: { Cookie: "scribe_review=rt" } }), e, {})).text();

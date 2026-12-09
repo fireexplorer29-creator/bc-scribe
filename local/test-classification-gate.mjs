@@ -82,3 +82,11 @@ await bcCron();
 assert.equal(st(countyQueued.id),"draft");
 env.COVERAGE_COUNTIES = "Brazoria County, TX";
 console.log("BC classification, county scheduling, queue and manual approval gates passed");
+
+// Split categories accept the old setting as a default, while old incident rows stay held.
+env.CATEGORY_GAS_LEAK_HAZMAT = "auto";
+env.CATEGORY_HAZMAT = "post";
+for (const [category, state] of [["gas_leak", "scheduled"], ["hazmat", "draft"], ["gas_leak_hazmat", "draft"]]) {
+  const post = await mcp("post_create", { text: bcText, category, auto_post_minutes: 5 });
+  assert.equal(post.state, state, category);
+}

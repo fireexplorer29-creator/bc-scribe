@@ -112,6 +112,8 @@ if (/\bformatLocalTime\((?!env, )/.test(code)) {
 
 }
 
+// Native upstream deferral checks raw transcript quality before rewriting it.
+if (!code.includes('const noTextYet = webhookJunk === "empty" || webhookJunk === "tone placeholder";') || !code.includes('if (noTextYet && callId != null && canWaitForTranscript(env))')) {
 // Evaluate the original transcript before replacing it with a diagnostic string.
 replaceChecked(
   '  const webhookJunk = junkReason(alert.transcription);\n  if (webhookJunk) alert.transcription = `(tones were sent, but the transcript was unreadable: ${webhookJunk})`;\n  const hasText = String(alert.transcription || "").trim().length > 0;',
@@ -119,9 +121,14 @@ replaceChecked(
   1
 );
 
+}
+
 // Recover only untouched alerts, retaining their original metadata and size limit.
+const nativePollRecovery = '    const junk = junkReason(r.transcript);\n    let kw = null;';
+const legacyPollRecovery = '    const junk = junkReason(r.transcript);\n    if (junk && !pending) continue;';
+const recoveryAnchor = code.includes(nativePollRecovery) ? nativePollRecovery : legacyPollRecovery;
 replaceChecked(
-  '    const junk = junkReason(r.transcript);\n    if (junk && !pending) continue;',
+  recoveryAnchor,
   `    const junk = junkReason(r.transcript);
     if (!junk && r.callId != null && String(env.BC_RECOVER_TRANSCRIPTS || "").toLowerCase() === "on") {
       const db = await store(env);
@@ -141,7 +148,7 @@ replaceChecked(
         continue;
       }
     }
-    if (junk && !pending) continue;`,
+    ` + recoveryAnchor.split("\n").slice(1).join("\n"),
   1
 );
 
@@ -156,7 +163,7 @@ replaceChecked(
   `function settingsLocked(env) {
   const allowed = new Set(["BC_REQUESTED_PROCESSING_MODE", "AUTO_POST", "IMAGE_MAP", "IMAGE_SHAPE", "IMAGES", "STORM_MODE", "STORM_ROUNDUP", "STORM_THRESHOLD", "STORM_END_HOURS", "ROAD_BLOCK_POST"]);
   const locked = new Set(String(env.SETTINGS_LOCK || "").split(",").map((x) => x.trim().toUpperCase()).filter(Boolean));
-  for (const key of ["STRUCTURE_FIRE","VEHICLE_FIRE","BRUSH_FIRE","OUTDOOR_BURN","SMOKE_INVESTIGATION","GAS_LEAK_HAZMAT","WIRES_TREES_DOWN","TRANSFORMER_ARCING","CRASH_INJURY","CRASH_FIRE_EMS","CRASH_LAW_ONLY","TRAIN_COLLISION","RESCUE","MISSING_SEARCH","LANDING_ZONE","FIGHT_DISTURBANCE","BURGLARY_BREAKIN","ROBBERY","SHOOTING_STABBING","WEAPONS_COMPLAINT","PURSUIT","ROAD_CLOSURE","PUBLIC_ALERT","AIRPORT_ALERT","MEDICAL","DOMESTIC","OVERDOSE","MENTAL_HEALTH","DEATH_INVESTIGATION","RUNAWAY"]) allowed.add("CATEGORY_" + key);
+  for (const key of ["STRUCTURE_FIRE","VEHICLE_FIRE","BRUSH_FIRE","OUTDOOR_BURN","SMOKE_INVESTIGATION","GAS_LEAK","HAZMAT","WIRES_TREES_DOWN","TRANSFORMER_ARCING","CRASH_INJURY","CRASH_FIRE_EMS","CRASH_LAW_ONLY","TRAIN_COLLISION","RESCUE","MISSING_SEARCH","LANDING_ZONE","FIGHT_DISTURBANCE","BURGLARY_BREAKIN","ROBBERY","SHOOTING_STABBING","WEAPONS_COMPLAINT","PURSUIT","ROAD_CLOSURE","PUBLIC_ALERT","AIRPORT_ALERT","MEDICAL","DOMESTIC","OVERDOSE","MENTAL_HEALTH","DEATH_INVESTIGATION","RUNAWAY"]) allowed.add("CATEGORY_" + key);
   for (const key of ["AUTO_POST_DELAY_MINUTES","AUTO_POST_MAX_PER_HOUR","AUTO_POST_MAX_PER_DAY","AUTO_POST_MAX_AGE_MINUTES","STALE_DRAFT_HOURS","CRASH_AUTO_POST_DELAY_MINUTES","FB_PAGE_ID","FB_PAGE_TOKEN","FB_PAGE_TITLE"]) allowed.add(key);
   for (const key of ["FB_PAGE_COUNTIES","FB_PAGES"]) locked.add(key);
   for (const def of SETTINGS) if (!allowed.has(def.key)) locked.add(def.key);
@@ -176,27 +183,47 @@ replaceChecked(
   1
 );
 
+// Respect the legacy key's lock when reading grandfathered panel settings.
+const legacyGasPanel = 'if (r.key === "CATEGORY_GAS_LEAK_HAZMAT" && !r.secret)';
+if (code.includes(legacyGasPanel)) {
+  replaceChecked(legacyGasPanel, 'if (r.key === "CATEGORY_GAS_LEAK_HAZMAT" && !r.secret && !String(env.SETTINGS_LOCK || "").toUpperCase().split(",").some(key => key.trim() === r.key))', 1);
+}
+
+// Official weather alerts have no BC incident classification. Keep them in owner review.
+if (code.includes('function wxPostMode(env)')) {
+  const nwsDecision = code.match(/^    const allowed = countyList\(env\.AUTO_POST_COUNTIES\);\n(?:    .*\n){5}    if \(evMode === "auto" && !why\) \{\n(?:      .*\n){2}    \}/m);
+  if (!nwsDecision || !nwsDecision[0].includes('publishPost(env, r.id, "nws")')) {
+    throw new Error("Upstream compatibility check failed: NWS automatic publishing");
+  }
+  replaceChecked(nwsDecision[0], '    const why = events.get(String(last.p.event).toLowerCase()) === "auto" ? "official weather alert requires owner approval" : null;', 1);
+}
+
 // Store model-reported classification separately; it is not publishing authorization.
-replaceChecked("  await postsSchemaReady;\n  return db;", "  await postsSchemaReady;\n  await db.prepare(\"CREATE TABLE IF NOT EXISTS bc_post_classification (post_id INTEGER PRIMARY KEY, category TEXT NOT NULL, post_version INTEGER NOT NULL)\").run();\n  return db;", 1);
+replaceChecked('    postsSchemaReady = db.batch([', '    postsSchemaReady = db.batch([\n      db.prepare("CREATE TABLE IF NOT EXISTS bc_post_classification (post_id INTEGER PRIMARY KEY, category TEXT NOT NULL, post_version INTEGER NOT NULL)"),', 1);
 replaceChecked("text: { type: \"string\" }, incident_id: { type: \"integer\" }, auto_post_minutes: { type: \"integer\" },", "text: { type: \"string\" }, incident_id: { type: \"integer\" }, auto_post_minutes: { type: \"integer\" }, category: { type: \"string\", description: \"Incident category from LOCALRULES; unknown if uncertain. Does not authorize publishing.\" },", 1);
-replaceChecked("    const note = String(a.note || \"\").trim().slice(0, 300);\n    await savePostVersion(db, r.id, 1,", "    const category = typeof a.category === \"string\" && /^(structure_fire|vehicle_fire|brush_fire|outdoor_burn|smoke_investigation|gas_leak_hazmat|wires_trees_down|transformer_arcing|crash_injury|crash_fire_ems|crash_law_only|rescue|missing_search|fight_disturbance|burglary_breakin|robbery|shooting_stabbing|weapons_complaint|pursuit|road_closure|public_alert|airport_alert|train_collision|landing_zone|medical|domestic|overdose|mental_health|death_investigation|runaway)$/.test(a.category) ? a.category : \"unknown\";\n    await db.prepare(\"INSERT INTO bc_post_classification (post_id, category, post_version) VALUES (?1, ?2, 1)\").bind(r.id, category).run();\n    const note = String(a.note || \"\").trim().slice(0, 300);\n    await savePostVersion(db, r.id, 1,", 1);
+replaceChecked("    const note = String(a.note || \"\").trim().slice(0, 300);\n    await savePostVersion(db, r.id, 1,", "    const category = typeof a.category === \"string\" && /^(structure_fire|vehicle_fire|brush_fire|outdoor_burn|smoke_investigation|gas_leak|hazmat|wires_trees_down|transformer_arcing|crash_injury|crash_fire_ems|crash_law_only|rescue|missing_search|fight_disturbance|burglary_breakin|robbery|shooting_stabbing|weapons_complaint|pursuit|road_closure|public_alert|airport_alert|train_collision|landing_zone|medical|domestic|overdose|mental_health|death_investigation|runaway)$/.test(a.category) ? a.category : \"unknown\";\n    await db.prepare(\"INSERT INTO bc_post_classification (post_id, category, post_version) VALUES (?1, ?2, 1)\").bind(r.id, category).run();\n    const note = String(a.note || \"\").trim().slice(0, 300);\n    await savePostVersion(db, r.id, 1,", 1);
 
 
+const nativePublish = code.includes('function autoPostHold(env, text, image = null) {');
+const autoHoldSignature = nativePublish ? 'function autoPostHold(env, text, image = null) {' : 'function autoPostHold(env, text) {';
+const draftHoldCall = nativePublish ? 'autoPostHold(env, text, img)' : 'autoPostHold(env, text)';
+const dueHoldCall = nativePublish ? 'autoPostHold(env, r.text, r.image)' : 'autoPostHold(env, r.text)';
+if (nativePublish && (!code.includes('SELECT id, version, text, image FROM posts') || !code.includes('publishPost(env, r.id, "worker", r.version)') || !code.includes('AND version = ?4 RETURNING id'))) throw new Error("Incomplete native publishing version safeguards");
 // BC classification gate: preserve upstream caps, content and map safeguards.
-replaceChecked("function autoPostHold(env, text) {", "function bcCategoryHold(env, category) {\n  return typeof category === \"string\" && /^(?:structure_fire|vehicle_fire|brush_fire|outdoor_burn|smoke_investigation|gas_leak_hazmat|wires_trees_down|transformer_arcing|crash_injury|crash_fire_ems|crash_law_only|rescue|missing_search|fight_disturbance|burglary_breakin|robbery|shooting_stabbing|weapons_complaint|pursuit|road_closure|public_alert|airport_alert|train_collision|landing_zone)$/.test(category) ? (String(env[\"CATEGORY_\" + category.toUpperCase()] || \"post\") === \"auto\" ? null : \"category is not enabled for automatic publishing\") : \"incident category requires owner approval\";\n}\nasync function bcStoredCategoryHold(env, db, row) {\n  const c = await db.prepare(\"SELECT category, post_version FROM bc_post_classification WHERE post_id = ?1\").bind(row.id).first();\n  if (!c || c.post_version !== row.version) return \"missing or stale incident classification\";\n  return bcCategoryHold(env, c.category);\n}\nfunction autoPostHold(env, text) {", 1);
-replaceChecked("let held = scheduled ? autoPostHold(env, text) : null;", "let held = scheduled ? (bcCategoryHold(env, a.category) || autoPostHold(env, text)) : null;", 1);
-replaceChecked("SELECT id, text, image FROM posts WHERE state = 'scheduled' AND auto_post_at <= ?1 ORDER BY id LIMIT 5", "SELECT id, text, image, version FROM posts WHERE state = 'scheduled' AND auto_post_at <= ?1 ORDER BY id LIMIT 5", 1);
-replaceChecked("const held = autoPostHold(env, r.text) || mapHold(env, r.image);", "const held = (await bcStoredCategoryHold(env, db, r)) || autoPostHold(env, r.text) || mapHold(env, r.image);", 1);
-replaceChecked("try { await publishPost(env, r.id, \"worker\"); console.log(\"auto-post published\", r.id); }", "try { await publishPost(env, r.id, \"worker\", r.version); console.log(\"auto-post published\", r.id); }", 1);
-replaceChecked("  // Claim it so two publishes can't race (cron + button).", "  if (by !== \"owner\") {\n    if (cur.state !== \"scheduled\") throw new Error(\"automatic publication requires a scheduled post\");\n    const held = String(env.AUTO_POST || \"off\").toLowerCase() !== \"on\" ? \"AUTO_POST is off\" : (await bcStoredCategoryHold(env, db, cur)) || autoPostHold(env, cur.text) || mapHold(env, cur.image);\n    if (held) {\n      await changePost(env, cur.id, \"worker\", cur.version, { state: \"draft\", auto_post_at: null }, \"held: \" + held);\n      throw new Error(\"auto-post held: \" + held);\n    }\n  }\n  // Claim it so two publishes can't race (cron + button).", 1);
-replaceChecked("WHERE id = ?2 AND state = ?3 RETURNING id\").bind(Date.now(), cur.id, cur.state).first();", "WHERE id = ?2 AND state = ?3 AND version = ?4 RETURNING id\").bind(Date.now(), cur.id, cur.state, cur.version).first();", 1);
+replaceChecked(autoHoldSignature, "function bcCategoryHold(env, category) {\n  return typeof category === \"string\" && /^(?:structure_fire|vehicle_fire|brush_fire|outdoor_burn|smoke_investigation|gas_leak|hazmat|wires_trees_down|transformer_arcing|crash_injury|crash_fire_ems|crash_law_only|rescue|missing_search|fight_disturbance|burglary_breakin|robbery|shooting_stabbing|weapons_complaint|pursuit|road_closure|public_alert|airport_alert|train_collision|landing_zone)$/.test(category) ? (String(env[\"CATEGORY_\" + category.toUpperCase()] ?? ([\"gas_leak\", \"hazmat\"].includes(category) ? env.CATEGORY_GAS_LEAK_HAZMAT : undefined) ?? \"post\") === \"auto\" ? null : \"category is not enabled for automatic publishing\") : \"incident category requires owner approval\";\n}\nasync function bcStoredCategoryHold(env, db, row) {\n  const c = await db.prepare(\"SELECT category, post_version FROM bc_post_classification WHERE post_id = ?1\").bind(row.id).first();\n  if (!c || c.post_version !== row.version) return \"missing or stale incident classification\";\n  return bcCategoryHold(env, c.category);\n}\n" + autoHoldSignature, 1);
+replaceChecked(`let held = scheduled ? ${draftHoldCall} : null;`, `let held = scheduled ? (bcCategoryHold(env, a.category) || ${draftHoldCall}) : null;`, 1);
+if (!nativePublish) replaceChecked("SELECT id, text, image FROM posts WHERE state = 'scheduled' AND auto_post_at <= ?1 ORDER BY id LIMIT 5", "SELECT id, text, image, version FROM posts WHERE state = 'scheduled' AND auto_post_at <= ?1 ORDER BY id LIMIT 5", 1);
+replaceChecked(`const held = ${dueHoldCall} || mapHold(env, r.image);`, `const held = (await bcStoredCategoryHold(env, db, r)) || ${dueHoldCall} || mapHold(env, r.image);`, 1);
+if (!nativePublish) replaceChecked("try { await publishPost(env, r.id, \"worker\"); console.log(\"auto-post published\", r.id); }", "try { await publishPost(env, r.id, \"worker\", r.version); console.log(\"auto-post published\", r.id); }", 1);
+replaceChecked("  // Claim it so two publishes can't race (cron + button).", "  if (by !== \"owner\") {\n    if (cur.state !== \"scheduled\") throw new Error(\"automatic publication requires a scheduled post\");\n    const held = String(env.AUTO_POST || \"off\").toLowerCase() !== \"on\" ? \"AUTO_POST is off\" : (await bcStoredCategoryHold(env, db, cur)) || autoPostHold(env, cur.text, cur.image) || mapHold(env, cur.image);\n    if (held) {\n      await changePost(env, cur.id, \"worker\", cur.version, { state: \"draft\", auto_post_at: null }, \"held: \" + held);\n      throw new Error(\"auto-post held: \" + held);\n    }\n  }\n  // Claim it so two publishes can't race (cron + button).", 1);
+if (!nativePublish) replaceChecked("WHERE id = ?2 AND state = ?3 RETURNING id\").bind(Date.now(), cur.id, cur.state).first();", "WHERE id = ?2 AND state = ?3 AND version = ?4 RETURNING id\").bind(Date.now(), cur.id, cur.state, cur.version).first();", 1);
 replaceChecked("  const next = { ...cur, ...fields };", "  if (cur.state === \"scheduled\" && fields.text != null && fields.text !== cur.text) {\n    fields = { ...fields, state: \"draft\", auto_post_at: null };\n  }\n  const next = { ...cur, ...fields };", 1);
 
 
 // Fail closed for automatic publishing if either protected county setting or the
 // actual place field is absent, ambiguous, or outside the approved coverage.
 // New auto-posts must use the current one-line header; legacy posts remain drafts.
-replaceChecked("function autoPostHold(env, text) {", String.raw`function bcCountyHold(env, text) {
+replaceChecked(autoHoldSignature, String.raw`function bcCountyHold(env, text) {
   if (env.COVERAGE_COUNTIES !== "Brazoria County, TX" || env.AUTO_POST_COUNTIES !== "Brazoria County, TX") return "Brazoria County publishing limits are not explicitly configured";
   const parts = String(text || "").split("\n", 1)[0].split(" · ").map(p => p.trim());
   if (parts.length !== 3 && parts.length !== 4) return "missing or ambiguous incident place";
@@ -205,7 +232,7 @@ replaceChecked("function autoPostHold(env, text) {", String.raw`function bcCount
   if (!/^(?:[^,·]+, )?Brazoria County, TX$/i.test(place) || /\bcounty\b/i.test(place.slice(0, - "Brazoria County, TX".length)) || parts.slice(0, -2).some(p => /\bcounty,\s*[A-Z]{2}\b/i.test(p))) return "incident place is not unambiguously Brazoria County, TX";
   return null;
 }
-function autoPostHold(env, text) {
+${autoHoldSignature}
   const countyHold = bcCountyHold(env, text);
   if (countyHold) return countyHold;`, 1);
 
@@ -246,9 +273,11 @@ replaceChecked('  // Claim it so two publishes can\'t race (cron + button).', ' 
 
 // Initial Dispatch mode boundary: opt-in, fail closed until its internal
 // event-driven binding is installed. Legacy remains the default.
+const scheduledSetup = code.includes('      loadJunkPhrases(env); setZone(env);')
+  ? '      loadJunkPhrases(env); setZone(env);' : '      loadJunkPhrases(env);';
 replaceChecked(
-  '      loadJunkPhrases(env);\n      await Promise.all([',
-  '      loadJunkPhrases(env);\n      if (env.BC_PROCESSING_MODE === "initial") {\n        await Promise.all([d1Cleanup(env), rotateSettings(env)]);\n        return;\n      }\n      await Promise.all([',
+  scheduledSetup + '\n      await Promise.all([',
+  scheduledSetup + '\n      if (env.BC_PROCESSING_MODE === "initial") {\n        await Promise.all([d1Cleanup(env), rotateSettings(env)]);\n        return;\n      }\n      await Promise.all([',
   1
 );
 replaceChecked(

@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 
 const code = readFileSync(new URL("./generated/worker.mjs", import.meta.url), "utf8");
 const start = code.indexOf('    if (!junk && r.callId != null && String(env.BC_RECOVER_TRANSCRIPTS');
-const end = code.indexOf('    if (junk && !pending) continue;', start);
+const end = code.indexOf(code.includes('    let kw = null;', start) ? '    let kw = null;' : '    if (junk && !pending) continue;', start);
 assert.ok(start >= 0 && end > start);
 const recover = new Function("env", "r", "junk", "store", "refsText", "return (async () => { for (const unused of [0]) {" + code.slice(start,end) + "} })()");
 const sql = new DatabaseSync(":memory:");
@@ -27,5 +27,7 @@ await call(102); assert.equal(get(3),body);
 await call(103); assert.match(get(4),/Already readable/);
 await call(100); assert.equal(get(1),'Dispatch [1/1556]\n📻 "Test dispatch for a vehicle crash"\nTime');
 await call(100); assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM items").get().n,4);
-assert.ok(code.indexOf('const hasText = String(alert.transcription') < code.indexOf('const webhookJunk = junkReason(alert.transcription)'));
+assert.ok(code.includes('if (noTextYet && callId != null && canWaitForTranscript(env))') ||
+  (code.includes('const hasText = String(alert.transcription') &&
+    code.indexOf('const hasText = String(alert.transcription') < code.indexOf('const webhookJunk = junkReason(alert.transcription)')));
 console.log("Transcript recovery regression checks passed");
