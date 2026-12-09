@@ -92,7 +92,7 @@ export async function publishInitialPhoto({db,claim,refs,candidate,map,loadSetti
   form.set("published","true");
   const left=claim.deadline-clock();
   if(left<1000){await finish(db,claim.call_id,"cancelled");return held("deadline before upload");}
-  const response=await fetcher("https://graph.facebook.com/"+page.version+"/"+page.page+"/photos",{method:"POST",headers:{Authorization:"Bearer "+page.token},body:form,redirect:"error",signal:AbortSignal.timeout(Math.min(30000,left))});
+  const response=await fetcher("https://graph.facebook.com/"+page.version+"/"+page.page+"/photos",{method:"POST",headers:{Authorization:"Bearer "+page.token},body:form,redirect:"manual",signal:AbortSignal.timeout(Math.min(30000,left))});
   const result=await boundedJson(response);
   // A photo id alone is not a confirmed Page post id. A timeout, malformed
   // response or any error is uncertain; never retry even on HTTP 429.

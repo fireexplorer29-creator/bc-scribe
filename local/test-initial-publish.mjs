@@ -19,7 +19,7 @@ async function input(road="Example Road"){
 }
 let response=()=>Response.json({id:"98765",post_id:"123456_98765"});
 async function fetcher(url,opts){
- requests++;assert.equal(url,"https://graph.facebook.com/v25.0/123456/photos");assert.equal(opts.method,"POST");assert.equal(opts.redirect,"error");assert.equal(opts.headers.Authorization,"Bearer synthetic-token");assert.equal(opts.body.get("source").type,"image/png");assert.equal(opts.body.get("published"),"true");assert.ok(opts.body.get("message").includes("1000 block of "));assert.ok(!opts.body.get("message").includes("1456"));return response();
+ requests++;assert.equal(url,"https://graph.facebook.com/v25.0/123456/photos");assert.equal(opts.method,"POST");assert.equal(opts.redirect,"manual");assert.equal(opts.headers.Authorization,"Bearer synthetic-token");assert.equal(opts.body.get("source").type,"image/png");assert.equal(opts.body.get("published"),"true");assert.ok(opts.body.get("message").includes("1000 block of "));assert.ok(!opts.body.get("message").includes("1456"));return response();
 }
 const a=await input(),b=await input();
 const result=await Promise.all([publishInitialPhoto(a),publishInitialPhoto(b)]);

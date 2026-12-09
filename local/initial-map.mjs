@@ -65,8 +65,10 @@ export async function prepareInitialMap({payload,refs,candidate,env,deadline,clo
   // house number, or inference from dispatching agency. The Census response
   // must independently report the exact requested block and county FIPS.
   const url=new URL("https://geocoding.geo.census.gov/geocoder/geographies/onelineaddress");
-  for(const [k,v] of Object.entries({address:block.query+", "+COUNTY,benchmark:"Public_AR_Current",vintage:"Current_Current",layers:"Counties",format:"json"}))url.searchParams.set(k,v);
-  const r=await fetcher(url,{redirect:"error",signal:AbortSignal.timeout(Math.min(8000,remaining()))});
+  // The one-line street query accepts state, not county as a city surrogate.
+  // Require an unambiguous statewide match, then check county FIPS below.
+  for(const [k,v] of Object.entries({address:block.query+", TX",benchmark:"Public_AR_Current",vintage:"Current_Current",layers:"Counties",format:"json"}))url.searchParams.set(k,v);
+  const r=await fetcher(url,{redirect:"manual",signal:AbortSignal.timeout(Math.min(8000,remaining()))});
   const data=JSON.parse(new TextDecoder().decode(await boundedBytes(r,256000)));
   const matches=data?.result?.addressMatches;
   if(!Array.isArray(matches)||matches.length!==1)return hold("location not uniquely verified");
@@ -87,7 +89,7 @@ export async function prepareInitialMap({payload,refs,candidate,env,deadline,clo
   if(remaining()<1000)return hold("dispatch deadline");
   // Service binding only. No public image URL fallback, no map=off,
   // no re-geocoding and no retry. A publisher must upload these bytes.
-  const map=await env.IMAGE_WORKER.fetch(new Request(imageUrl,{redirect:"error",signal:AbortSignal.timeout(Math.min(20000,remaining()))}));
+  const map=await env.IMAGE_WORKER.fetch(new Request(imageUrl,{redirect:"manual",signal:AbortSignal.timeout(Math.min(20000,remaining()))}));
   if(!/^image\/png(?:;|$)/i.test(map.headers.get("Content-Type")||""))return hold("map render unavailable");
   const png=await boundedBytes(map,8*1024*1024);
   if(!validPng(png))return hold("map render invalid");

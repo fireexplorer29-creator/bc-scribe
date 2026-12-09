@@ -69,7 +69,7 @@ export async function formatInitial({db,env,claim,clock=Date.now,fetcher=(...a)=
   const request=async(path,body,cap)=>{
     const remaining=claim.deadline-clock();
     if(remaining<=0)throw Error("deadline expired");
-    const res=await fetcher("https://api.openai.com/v1/responses"+path,{method:"POST",redirect:"error",signal:AbortSignal.timeout(Math.min(remaining,cap)),headers:{Authorization:"Bearer "+env.OPENAI_API_KEY,"Content-Type":"application/json"},body:JSON.stringify(body)});
+    const res=await fetcher("https://api.openai.com/v1/responses"+path,{method:"POST",redirect:"manual",signal:AbortSignal.timeout(Math.min(remaining,cap)),headers:{Authorization:"Bearer "+env.OPENAI_API_KEY,"Content-Type":"application/json"},body:JSON.stringify(body)});
     if(!res.ok)throw Error("API request failed");
     const raw=await res.text();if(raw.length>100000)throw Error("oversized response");
     return JSON.parse(raw);

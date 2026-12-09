@@ -53,7 +53,7 @@ export async function publishSecondTone({db,claim,refs,loadSettings,clock=Date.n
  try{
   const remaining=claim.deadline-clock();
   if(remaining<1000){await settle(db,claim.call_id,"cancelled");return hold("dispatch deadline");}
-  const r=await fetcher("https://graph.facebook.com/"+page.version+"/"+original.fb_id+"/comments",{method:"POST",headers:{Authorization:"Bearer "+page.token,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({message:SECOND_TONE_MESSAGE}),redirect:"error",signal:AbortSignal.timeout(Math.min(30000,remaining))});
+  const r=await fetcher("https://graph.facebook.com/"+page.version+"/"+original.fb_id+"/comments",{method:"POST",headers:{Authorization:"Bearer "+page.token,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({message:SECOND_TONE_MESSAGE}),redirect:"manual",signal:AbortSignal.timeout(Math.min(30000,remaining))});
   const data=await boundedJson(r);
   if(!r.ok||data?.error||typeof data?.id!=="string"||!/^[1-9]\d{0,24}(?:_[1-9]\d{0,24})?$/.test(data.id))throw Error("unconfirmed comment");
   await settle(db,claim.call_id,"published",data.id);

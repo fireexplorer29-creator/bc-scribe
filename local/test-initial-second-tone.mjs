@@ -19,7 +19,7 @@ async function fixture(){
  const callId=String(++seq);
  await enqueueInitial(db,{timestamp:now,transcription,metadata:{callId,systemRef:"1",talkgroupRef:tg}},()=>null,now);
  const claim=await claimInitialReady(db,callId,now);
- return {db,claim,refs,loadSettings:async()=>({...env}),clock:()=>now,fetcher:async(url,opts)=>{requests++;assert.equal(url,"https://graph.facebook.com/v25.0/123456_100/comments");assert.equal(opts.method,"POST");assert.equal(opts.body.get("message"),"**second tone**");assert.equal(opts.redirect,"error");return Response.json({id:"100_999"});}};
+ return {db,claim,refs,loadSettings:async()=>({...env}),clock:()=>now,fetcher:async(url,opts)=>{requests++;assert.equal(url,"https://graph.facebook.com/v25.0/123456_100/comments");assert.equal(opts.method,"POST");assert.equal(opts.body.get("message"),"**second tone**");assert.equal(opts.redirect,"manual");return Response.json({id:"100_999"});}};
  }
  return {sq,db,env,original,input,count:()=>requests,setNow:v=>{now=v;}};
 }

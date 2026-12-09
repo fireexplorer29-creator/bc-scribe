@@ -12,7 +12,7 @@ const transcript="Dispatch for a reported vehicle fire at 123 Example Road.";
 let candidate={disposition:"candidate",category:"vehicle_fire",location:"123 Example Road",evidence:"vehicle fire"};
 const fetcher=async(url,opts)=>{
   calls.push({url,body:JSON.parse(opts.body)});
-  assert.equal(opts.redirect,"error");
+  assert.equal(opts.redirect,"manual");
   if(url.endsWith("/input_tokens"))return Response.json({input_tokens:count});
   if(fail)throw Error("synthetic network failure");
   if(late)now+=120000;
