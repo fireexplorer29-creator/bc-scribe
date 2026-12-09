@@ -10,7 +10,7 @@ const alert=(callId,transcription="")=>({timestamp:t,metadata:{callId,systemRef:
 const env={TLR_HOST:"https://scanner.invalid",TLR_API_KEY:"fake-test-key"};
 const row=id=>sq.prepare("SELECT * FROM bc_initial_calls WHERE call_id=?").get(String(id));
 let calls=[], answer=()=>new Response("{}",{status:404});
-const fetcher=async(url,opts)=>{calls.push(url);assert.equal(opts.redirect,"error");assert.equal(opts.headers.Authorization,"Bearer fake-test-key");return answer(url);};
+const fetcher=async(url,opts)=>{calls.push(url);assert.equal(opts.redirect,"manual");assert.equal(opts.headers.Authorization,"Bearer fake-test-key");return answer(url);};
 const tick=now=>recoverInitialDue(db,env,junk,{now,clock:()=>now,fetcher});
 assert.equal((await enqueueInitial(db,alert(1,"Synthetic readable dispatch"),junk,t)).state,"ready");
 assert.equal((await enqueueInitial(db,alert(1),junk,t)).state,"duplicate");
@@ -101,5 +101,19 @@ assert.equal(await reserveInitialPublish(db,14,now),null);
 assert.equal((await finishInitialCall(db,14,"published")).state,"published");
 assert.equal(await finishInitialCall(db,15,"published"),null);
 assert.equal(await reserveInitialPublish(db,15,t+1000),null);
+// Redirects are held without following Location or leaking provider errors.
+for (const [callId, response, reason] of [
+  [17, () => new Response(null, {status:302,headers:{Location:"https://other.invalid"}}), "ThinLine transcript endpoint redirected (HTTP 302)"],
+  [18, () => new Response("not json"), "ThinLine transcript response was not valid JSON"],
+  [19, () => { throw Error("synthetic provider detail"); }, "ThinLine transcript request failed"],
+]) {
+  await enqueueInitial(db,alert(callId),junk,t);
+  answer=response;
+  now=t+30000;
+  const before=calls.length;
+  assert.equal((await advance(callId)).state,"pending");
+  assert.equal(row(callId).reason,reason);
+  assert.equal(calls.length,before+1);
+}
 sq.close();
 console.log("Initial Dispatch intake: exact call lookup, three-attempt limit, deduplication, lease expiry and identity tests passed");

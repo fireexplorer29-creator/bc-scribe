@@ -32,17 +32,46 @@ export async function enqueueInitial(db, alert, junkReason, now = Date.now(), is
   return inserted ? {state,call_id:call} : {state:"duplicate",call_id:call};
 }
 async function exactTranscript(env,row,junkReason,fetcher,remaining) {
-  const host = new URL(String(env.TLR_HOST || ""));
-  if (host.protocol !== "https:" || host.username || host.password || host.search || host.hash || host.pathname !== "/" || !String(env.TLR_API_KEY || "").trim()) throw Error("invalid ThinLine configuration");
-  const response = await fetcher(new URL("/api/public/v1/transcripts/"+row.call_id,host).href,{
-    method:"GET",headers:{Authorization:"Bearer "+String(env.TLR_API_KEY).trim(),Accept:"application/json"},
-    redirect:"error",signal:AbortSignal.timeout(Math.min(8000,remaining))
-  });
-  if (!response.ok) return {reason:"transcript unavailable (HTTP "+response.status+")"};
-  const data = await response.json();
+  let host;
+  try {
+    host = new URL(String(env.TLR_HOST || ""));
+  } catch {
+    return {reason:"ThinLine host is invalid"};
+  }
+  const key = String(env.TLR_API_KEY || "").trim();
+  if (host.protocol !== "https:" || host.username || host.password || host.search || host.hash || host.pathname !== "/") {
+    return {reason:"ThinLine host must be an HTTPS origin"};
+  }
+  if (!key) return {reason:"ThinLine API key is missing"};
+
+  let response;
+  try {
+    response = await fetcher(new URL("/api/public/v1/transcripts/" + row.call_id, host).href, {
+      method:"GET",headers:{Authorization:"Bearer " + key,Accept:"application/json"},
+      redirect:"manual",signal:AbortSignal.timeout(Math.min(8000,remaining))
+    });
+  } catch (error) {
+    const timedOut = error?.name === "TimeoutError" || error?.name === "AbortError";
+    return {reason:timedOut ? "ThinLine transcript request timed out" : "ThinLine transcript request failed"};
+  }
+  if (response.status >= 300 && response.status < 400) {
+    return {reason:"ThinLine transcript endpoint redirected (HTTP " + response.status + ")"};
+  }
+  if (!response.ok) return {reason:"transcript unavailable (HTTP " + response.status + ")"};
+
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    return {reason:"ThinLine transcript response was not valid JSON"};
+  }
   if (id(data?.callId)!==row.call_id || id(data?.systemRef)!==row.system_ref || id(data?.talkgroupRef)!==row.talkgroup_ref) return {reason:"transcript identity mismatch"};
-  const transcript = usable(data.transcript,junkReason);
-  return transcript ? {transcript} : {reason:"transcript missing or unreadable"};
+  try {
+    const transcript = usable(data.transcript,junkReason);
+    return transcript ? {transcript} : {reason:"transcript missing or unreadable"};
+  } catch {
+    return {reason:"transcript screening failed"};
+  }
 }
 // Reserve each attempt atomically BEFORE network access. Crashed reservations
 // consume their attempt; expired leases can never cause a fourth request.
