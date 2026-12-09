@@ -81,6 +81,9 @@ replaceChecked(
   1
 );
 
+// Initialize the shared upstream tables even when legacy routes have never run.
+replaceChecked("async function postsDb(env) {", "export async function postsDb(env) {", 1);
+
 // Reuse upstream transcript quality checks with the current settings on
 // each synchronous invocation; no additional AI or network dependency.
 replaceChecked("function junkReason(text, env) {", `export function bcInitialJunkReason(text, env) {

@@ -1,5 +1,6 @@
 // Isolated direct photo publisher. Not wired into production or the DO.
 // Caller must supply a strict, fresh owner-settings reader (no fallback).
+import { postsDb } from "./generated/worker.mjs";
 import { prepareInitialPost } from "./initial-post.mjs";
 import { finishInitialCall } from "./initial-dispatch.mjs";
 const DUP_MS=10*60000;
@@ -56,7 +57,14 @@ export async function publishInitialPhoto({db,claim,refs,candidate,map,loadSetti
   await finishInitialCall(db,claim.call_id,post.state==="skip"?"skipped":"held");
   return held("automatic publication not authorized");
  }
- await initialPublishSchema(db);
+ // Initial mode can run before any upstream post route initializes its schema.
+ try{
+  await postsDb({DB:db});
+  await initialPublishSchema(db);
+ }catch{
+  await finishInitialCall(db,claim.call_id,"held");
+  return held("publishing database unavailable");
+ }
  const reservation=await reserve(db,claim,post,page.page,env,clock());
  if(!reservation){
   await finishInitialCall(db,claim.call_id,"held");
